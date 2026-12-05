@@ -3,6 +3,7 @@ import { Check, ImagePlus, Sparkles, X } from 'lucide-react';
 import type { ItemRecord } from '../../types/domain';
 import { parseSizeTokens, splitVariantAndSku } from '../../lib/itemParser';
 import { findSiblingStyleItems, resolveItemImageUrl } from '../../lib/itemImage';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
@@ -15,7 +16,9 @@ interface ItemFormSheetProps {
 }
 
 export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormSheetProps) {
+  const { dict, fmt } = useI18n();
   const { snapshot, busyMessage, addItemsToOrder, updateItem, uploadItemImage } = useAppStore();
+  const f = dict.forms.item;
 
   const [name, setName] = useState('');
   const [category, setCategory] = useState('');
@@ -167,8 +170,8 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
     <SheetModal
       open={open}
       onClose={onClose}
-      title={editingItem ? '编辑商品' : '添加商品'}
-      subtitle={editingItem ? editingItem.name : '支持一次输入多个尺码，图片自动复用到同款各尺码'}
+      title={editingItem ? f.editTitle : f.createTitle}
+      subtitle={editingItem ? editingItem.name : f.createSub}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -176,7 +179,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="submit"
@@ -184,7 +187,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
             disabled={!name.trim() || Boolean(busyMessage)}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
-            {editingItem ? '保存修改' : '添加到订单'}
+            {editingItem ? dict.app.saveChanges : f.createSubmit}
           </button>
         </div>
       }
@@ -192,19 +195,21 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
       <form id="item-form" onSubmit={handleSubmit} className="space-y-4">
         <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
           <div className="p-3.5">
-            <label className="block text-[12px] font-medium text-[#8E8E93]">商品名称 *</label>
+            <label className="block text-[12px] font-medium text-[#8E8E93]">{f.nameLabel}</label>
             <input
               type="text"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如 Luxe Jersey Rugby Polo"
+              placeholder="Luxe Jersey Rugby Polo"
               className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
             />
           </div>
           <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">颜色 / 副标题</label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {f.variantLabel}
+              </label>
               <input
                 type="text"
                 value={variant}
@@ -214,7 +219,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
               />
             </div>
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">SKU / 型号</label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">{f.skuLabel}</label>
               <input
                 type="text"
                 value={sku}
@@ -227,7 +232,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
           <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
             <div className="p-3.5">
               <label className="block text-[12px] font-medium text-[#8E8E93]">
-                {editingItem ? '尺码' : '尺码（逗号批量 / *N）'}
+                {editingItem ? f.sizeSingleLabel : f.sizeMultiLabel}
               </label>
               <input
                 type="text"
@@ -239,7 +244,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
             </div>
             <div className="p-3.5">
               <label className="block text-[12px] font-medium text-[#8E8E93]">
-                单价 USD（可选，助部分退货估算）
+                {f.unitPriceLabel}
               </label>
               <div className="mt-1 flex items-center gap-1">
                 <span className="text-[#8E8E93]">$</span>
@@ -248,7 +253,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
                   inputMode="decimal"
                   value={unitPrice}
                   onChange={(e) => setUnitPrice(e.target.value)}
-                  placeholder="可选"
+                  placeholder={dict.app.optional}
                   className="w-full bg-transparent tabular-nums text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
                 />
               </div>
@@ -257,7 +262,9 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
           <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
             {editingItem ? (
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">数量</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.quantityLabel}
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -268,18 +275,22 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
               </div>
             ) : (
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">备注</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.notesLabel}
+                </label>
                 <input
                   type="text"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="可选备注"
+                  placeholder={dict.app.optional}
                   className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
                 />
               </div>
             )}
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">种类（可选）</label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {f.categoryLabel}
+              </label>
               <input
                 type="text"
                 value={category}
@@ -291,12 +302,12 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
           </div>
           {editingItem && (
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">备注</label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">{f.notesLabel}</label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="可选备注"
+                placeholder={dict.app.optional}
                 className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
@@ -306,25 +317,27 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
         {/* Product Image (Optional + Reuse across sizes!) */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            商品图片（可选 · 有则展示，同款不同尺码自动复用）
+            {f.secImage}
           </h3>
           <div className="ios-card space-y-3 p-3.5">
             <div className="flex items-center gap-3">
-              {previewUrl && <ItemThumbnail imageUrl={previewUrl} alt={name || '预览'} size="lg" />}
+              {previewUrl && (
+                <ItemThumbnail imageUrl={previewUrl} alt={name || 'Preview'} size="lg" />
+              )}
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={imageUrl}
                     onChange={(e) => setImageUrl(e.target.value)}
-                    placeholder="粘贴官网图片链接 https://... 或点击右侧上传"
+                    placeholder={f.imageUrlPlaceholder}
                     className="w-full rounded-xl bg-[#F2F2F7] px-3 py-2 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                   />
                   {imageUrl && (
                     <button
                       type="button"
                       onClick={() => setImageUrl('')}
-                      aria-label="清除图片"
+                      aria-label={dict.app.delete}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#F2F2F7] text-[#8E8E93]"
                     >
                       <X className="h-4 w-4" />
@@ -339,7 +352,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
                     className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF]/10 px-3 py-1 text-[12px] font-semibold text-[#007AFF]"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
-                    从相册 / 文件上传
+                    {f.uploadFromFiles}
                   </button>
                   <input
                     ref={fileInputRef}
@@ -351,7 +364,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
                   {inheritedImageUrl && !imageUrl && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#34C759]">
                       <Sparkles className="h-3 w-3" />
-                      已自动匹配同款图片
+                      {f.autoMatchedImage}
                     </span>
                   )}
                 </div>
@@ -374,13 +387,13 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
                   {syncToSiblings && <Check className="h-3 w-3 stroke-[3]" />}
                 </span>
                 <span>
-                  同时将此图片复用到本单同款同色其余{' '}
-                  <strong>{siblingItemsInOrder.length}</strong> 个尺码（
-                  {siblingItemsInOrder
-                    .map((s) => s.size || '默认')
-                    .slice(0, 4)
-                    .join('、')}
-                  ）
+                  {fmt(f.syncSiblings, {
+                    count: siblingItemsInOrder.length,
+                    sizes: siblingItemsInOrder
+                      .map((s) => s.size || '—')
+                      .slice(0, 4)
+                      .join(', '),
+                  })}
                 </span>
               </button>
             )}

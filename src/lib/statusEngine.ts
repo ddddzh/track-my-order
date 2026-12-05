@@ -8,23 +8,16 @@ import type {
   ShipmentRecord,
   ShipmentStatus,
 } from '../types/domain';
+import { fmt, getDict, type Locale } from '../i18n';
 import { computeReturnWindow, type ReturnWindowInfo } from './returnWindow';
 
-export const SHIPMENT_STATUS_LABELS: Record<ShipmentStatus, string> = {
-  pending: '待发货',
-  shipped: '已发货',
-  delivered: '已送达',
-};
+export function getShipmentStatusLabel(status: ShipmentStatus, locale?: Locale): string {
+  return getDict(locale).status.shipment[status];
+}
 
-export const RETURN_STATUS_LABELS: Record<ReturnStatus, string> = {
-  pending: '待处理',
-  requested: '已申请退货',
-  packed: '已打包',
-  shipped: '已邮寄',
-  delivered: '已送达',
-  return_completed: '已完成退货',
-  refunded: '已退款',
-};
+export function getReturnStatusLabel(status: ReturnStatus, locale?: Locale): string {
+  return getDict(locale).status.returnStatus[status];
+}
 
 export const MAIL_RETURN_STEPS: ReturnStatus[] = [
   'pending',
@@ -55,7 +48,12 @@ export function deriveOrderSummary(
   orderItems: ItemRecord[],
   orderShipments: ShipmentRecord[],
   orderReturns: ReturnRecord[],
+  locale?: Locale,
 ): DerivedOrderSummary {
+  const dict = getDict(locale);
+  const stOrder = dict.status.order;
+  const stDetail = dict.status.orderDetail;
+
   const shipmentById = new Map<string, ShipmentRecord>();
   for (const s of orderShipments) {
     shipmentById.set(s.shipment_id, s);
@@ -132,8 +130,8 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'cancelled',
-      label: '已取消',
-      detail: '手动标记取消',
+      label: stOrder.cancelled,
+      detail: stDetail.manualCancelled,
       isSettled: true,
     };
   }
@@ -141,8 +139,8 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'archived',
-      label: '已归档',
-      detail: '手动归档完结',
+      label: stOrder.archived,
+      detail: stDetail.manualArchived,
       isSettled: true,
     };
   }
@@ -152,16 +150,16 @@ export function deriveOrderSummary(
       return {
         ...baseCounts,
         code: 'cancelled',
-        label: '已取消',
-        detail: '全部商品已取消',
+        label: stOrder.cancelled,
+        detail: stDetail.allCancelled,
         isSettled: true,
       };
     }
     return {
       ...baseCounts,
       code: 'ordered',
-      label: '已下单',
-      detail: '尚未录入商品',
+      label: stOrder.ordered,
+      detail: stDetail.noItems,
       isSettled: false,
     };
   }
@@ -170,20 +168,27 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'ordered',
-      label: '已下单',
-      detail: `${activeUnits} 件待发货`,
+      label: stOrder.ordered,
+      detail: fmt(stDetail.awaitingShip, { units: activeUnits }),
       isSettled: false,
     };
   }
 
   if (unshippedUnits > 0 || shippedUnits > 0) {
     if (deliveredUnits > 0) {
-      const parts = [`${deliveredShipmentCount}/${shipmentCount} 包裹送达`];
-      if (unshippedUnits > 0) parts.push(`${unshippedUnits} 件待发`);
+      const parts = [
+        fmt(stDetail.partialDelivered, {
+          delivered: deliveredShipmentCount,
+          total: shipmentCount,
+        }),
+      ];
+      if (unshippedUnits > 0) {
+        parts.push(fmt(stDetail.partialUnshippedSuffix, { units: unshippedUnits }));
+      }
       return {
         ...baseCounts,
         code: 'partially_delivered',
-        label: '部分送达',
+        label: stOrder.partially_delivered,
         detail: parts.join(' · '),
         isSettled: false,
       };
@@ -192,19 +197,23 @@ export function deriveOrderSummary(
       return {
         ...baseCounts,
         code: 'partially_shipped',
-        label: '部分发货',
-        detail: `${shippedUnits}/${activeUnits} 件运输中 · ${unshippedUnits} 件待发`,
+        label: stOrder.partially_shipped,
+        detail: fmt(stDetail.partialShipped, {
+          shipped: shippedUnits,
+          active: activeUnits,
+          unshipped: unshippedUnits,
+        }),
         isSettled: false,
       };
     }
     return {
       ...baseCounts,
       code: 'in_transit',
-      label: '已发货',
+      label: stOrder.in_transit,
       detail:
         shipmentCount > 1
-          ? `${shipmentCount} 个包裹运输中 (0/${shipmentCount} 送达)`
-          : '1 个包裹运输中',
+          ? fmt(stDetail.multiInTransit, { count: shipmentCount })
+          : stDetail.singleInTransit,
       isSettled: false,
     };
   }
@@ -213,8 +222,8 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'delivered_pending_decision',
-      label: '已送达 · 待决定',
-      detail: `${undecidedUnits}/${activeUnits} 件待决定留/退`,
+      label: stOrder.delivered_pending_decision,
+      detail: fmt(stDetail.pendingDecision, { undecided: undecidedUnits, active: activeUnits }),
       isSettled: false,
     };
   }
@@ -229,13 +238,13 @@ export function deriveOrderSummary(
 
     let detail = '';
     if (unboundReturnUnits > 0) {
-      detail = `${unboundReturnUnits} 件待创建退货单`;
+      detail = fmt(stDetail.unboundReturns, { count: unboundReturnUnits });
     } else if (waitingDropoff > 0 && waitingRefund > 0) {
-      detail = `${waitingDropoff} 笔待退回 · ${waitingRefund} 笔待退款`;
+      detail = fmt(stDetail.returnMix, { dropoff: waitingDropoff, refund: waitingRefund });
     } else if (waitingDropoff > 0) {
-      detail = `${waitingDropoff} 笔待寄出/到店退货`;
+      detail = fmt(stDetail.returnDropoff, { count: waitingDropoff });
     } else {
-      detail = `${waitingRefund} 笔等待信用卡退款`;
+      detail = fmt(stDetail.returnRefund, { count: waitingRefund });
     }
 
     return {
@@ -243,8 +252,8 @@ export function deriveOrderSummary(
       code: 'return_in_progress',
       label:
         waitingRefund > 0 && waitingDropoff === 0 && unboundReturnUnits === 0
-          ? '退货待退款'
-          : '退货进行中',
+          ? stOrder.return_awaiting_refund
+          : stOrder.return_in_progress,
       detail,
       isSettled: false,
     };
@@ -254,8 +263,8 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'settled_kept',
-      label: '已完结 · 全部留下',
-      detail: `${keepUnits} 件全部自留`,
+      label: stOrder.settled_kept,
+      detail: fmt(stDetail.allKept, { units: keepUnits }),
       isSettled: true,
     };
   }
@@ -264,8 +273,8 @@ export function deriveOrderSummary(
     return {
       ...baseCounts,
       code: 'settled_partial_return_refunded',
-      label: '已完结 · 部分退货已退款',
-      detail: `留 ${keepUnits} 件 · 退 ${returnUnits} 件已退款`,
+      label: stOrder.settled_partial_return_refunded,
+      detail: fmt(stDetail.partialRefunded, { kept: keepUnits, returned: returnUnits }),
       isSettled: true,
     };
   }
@@ -273,14 +282,13 @@ export function deriveOrderSummary(
   return {
     ...baseCounts,
     code: 'settled_full_return_refunded',
-    label: '已完结 · 全部退货已退款',
-    detail: `${returnUnits} 件全部退货并已退款`,
+    label: stOrder.settled_full_return_refunded,
+    detail: fmt(stDetail.fullRefunded, { returned: returnUnits }),
     isSettled: true,
   };
 }
 
 export interface ActionInboxBuckets {
-  /** Orders entering N-10 warning window or expired, with undecided items or unshipped returns */
   returnWindowAlerts: Array<{
     order: OrderRecord;
     summary: DerivedOrderSummary;
@@ -303,6 +311,7 @@ export function buildActionInbox(
   shipments: ShipmentRecord[],
   returns: ReturnRecord[],
   nowMs: number = Date.now(),
+  locale?: Locale,
 ): ActionInboxBuckets {
   const orderMap = new Map(orders.map((o) => [o.order_id, o]));
   const itemsByOrder = new Map<string, ItemRecord[]>();
@@ -358,8 +367,8 @@ export function buildActionInbox(
     const orderItems = itemsByOrder.get(order.order_id) ?? [];
     const orderShipments = shipmentsByOrder.get(order.order_id) ?? [];
     const orderReturns = returnsByOrder.get(order.order_id) ?? [];
-    const summary = deriveOrderSummary(order, orderItems, orderShipments, orderReturns);
-    const windowInfo = computeReturnWindow(order, orderShipments, nowMs);
+    const summary = deriveOrderSummary(order, orderItems, orderShipments, orderReturns, locale);
+    const windowInfo = computeReturnWindow(order, orderShipments, nowMs, locale);
 
     const hasPendingDropoffReturn = orderReturns.some(
       (r) => r.status === 'pending' || r.status === 'requested' || r.status === 'packed',
@@ -386,7 +395,6 @@ export function buildActionInbox(
     }
   }
 
-  // Sort alerts by most urgent (lowest daysRemaining first)
   returnWindowAlerts.sort(
     (a, b) => (a.windowInfo.daysRemaining ?? 999) - (b.windowInfo.daysRemaining ?? 999),
   );

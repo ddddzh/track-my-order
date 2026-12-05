@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileDown,
   FolderOpen,
+  Globe,
   KeyRound,
   LogOut,
   RotateCcw,
@@ -15,12 +16,14 @@ import {
 } from 'lucide-react';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { DatabaseInspector } from '../workspace/DatabaseInspector';
 import { SetupGuidePanel } from '../workspace/SetupGuidePanel';
 import { StatsPanel } from './StatsPanel';
 
 export function SettingsView() {
+  const { locale, dict, setLocale } = useI18n();
   const {
     activeWorkspace,
     snapshot,
@@ -45,7 +48,7 @@ export function SettingsView() {
           onClick={() => setSubPage('main')}
           className="text-[14px] font-semibold text-[#007AFF]"
         >
-          ← 返回数据库与设置
+          {dict.stats.back}
         </button>
         <StatsPanel />
       </div>
@@ -60,7 +63,7 @@ export function SettingsView() {
           onClick={() => setSubPage('main')}
           className="text-[14px] font-semibold text-[#007AFF]"
         >
-          ← 返回数据库与设置
+          {dict.stats.back}
         </button>
         <DatabaseInspector />
       </div>
@@ -75,7 +78,7 @@ export function SettingsView() {
           onClick={() => setSubPage('main')}
           className="text-[14px] font-semibold text-[#007AFF]"
         >
-          ← 返回数据库与设置
+          {dict.stats.back}
         </button>
         <SetupGuidePanel onOpenConfig={() => setConfigModalOpen(true)} />
       </div>
@@ -87,16 +90,14 @@ export function SettingsView() {
   return (
     <div className="space-y-6">
       <div className="hidden lg:block">
-        <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">数据库与设置</h1>
-        <p className="mt-0.5 text-[14px] text-[#8E8E93]">
-          切换订单数据库、导入历史 Markdown 笔记、查看用卡统计与 6 表底层数据
-        </p>
+        <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">{dict.nav.settings}</h1>
+        <p className="mt-0.5 text-[14px] text-[#8E8E93]">{dict.settings.subtitle}</p>
       </div>
 
       {/* Active Database Card */}
       <section>
         <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          当前数据库
+          {dict.settings.secActiveDb}
         </h2>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
@@ -107,9 +108,9 @@ export function SettingsView() {
               <div className="mt-0.5 text-[12px] text-[#8E8E93]">
                 {activeWorkspace.mode === 'google'
                   ? activeWorkspace.canEdit
-                    ? 'Google Sheets · 可读写 (Editor/Owner)'
-                    : 'Google Sheets · 只读共享 (Viewer)'
-                  : '本地演示数据库 (localStorage)'}
+                    ? dict.settings.googleRw
+                    : dict.settings.googleRo
+                  : dict.settings.demoDesc}
               </div>
             </div>
             <button
@@ -117,7 +118,7 @@ export function SettingsView() {
               onClick={closeWorkspace}
               className="shrink-0 rounded-full bg-[#007AFF]/10 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF]"
             >
-              切换库
+              {dict.settings.switchDb}
             </button>
           </div>
 
@@ -131,7 +132,7 @@ export function SettingsView() {
               >
                 <span className="flex items-center gap-2.5">
                   <Database className="h-4 w-4 text-[#34C759]" />
-                  在 Google Sheets 打开 / 管理分享权限
+                  {dict.settings.openSheetShare}
                 </span>
                 <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
               </a>
@@ -144,7 +145,7 @@ export function SettingsView() {
                 >
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="h-4 w-4 text-[#FF9500]" />
-                    打开数据库根文件夹（含 attachments/）
+                    {dict.settings.openRootFolder}
                   </span>
                   <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
                 </a>
@@ -160,7 +161,7 @@ export function SettingsView() {
             >
               <span className="flex items-center gap-2.5">
                 <RotateCcw className="h-4 w-4" />
-                重置演示库为初始 4 个示例订单
+                {dict.settings.resetDemo}
               </span>
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
             </button>
@@ -168,10 +169,45 @@ export function SettingsView() {
         </div>
       </section>
 
+      {/* Language Switcher */}
+      <section>
+        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+          {dict.settings.secLanguage}
+        </h2>
+        <div className="ios-card flex items-center justify-between gap-3 px-4 py-3">
+          <span className="flex items-center gap-2.5 text-[14px] font-medium text-[#1C1C1E]">
+            <Globe className="h-4 w-4 text-[#007AFF]" />
+            {dict.app.language}
+          </span>
+          <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
+            <button
+              type="button"
+              onClick={() => setLocale('en')}
+              className={`rounded-[8px] px-3 py-1 transition ${
+                locale === 'en' ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm' : 'text-[#6E6E73]'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setLocale('zh-CN')}
+              className={`rounded-[8px] px-3 py-1 transition ${
+                locale === 'zh-CN'
+                  ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                  : 'text-[#6E6E73]'
+              }`}
+            >
+              简体中文
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Tools, Import & Stats */}
       <section>
         <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          数据导入、统计与配置
+          {dict.settings.secTools}
         </h2>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           {activeWorkspace.canEdit && (
@@ -182,7 +218,7 @@ export function SettingsView() {
             >
               <span className="flex items-center gap-2.5">
                 <FileDown className="h-4 w-4 text-[#007AFF]" />
-                批量导入现有 Markdown 订单笔记
+                {dict.settings.importMarkdownRow}
               </span>
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
             </button>
@@ -195,7 +231,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <BarChart3 className="h-4 w-4 text-[#5856D6]" />
-              消费、退货率与用卡统计
+              {dict.settings.statsRow}
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -207,7 +243,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <Table2 className="h-4 w-4 text-[#FF9500]" />
-              6 表底层数据检查器（_Meta / Orders / Items / ...）
+              {dict.settings.inspectorRow}
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -219,7 +255,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <KeyRound className="h-4 w-4 text-[#5856D6]" />
-              Google Cloud Client ID / API Key 配置
+              {dict.settings.gcpConfigRow}
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -231,7 +267,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <BookOpen className="h-4 w-4 text-[#34C759]" />
-              Google Cloud Console 5 步配置清单
+              {dict.settings.gcpGuideRow}
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -241,19 +277,16 @@ export function SettingsView() {
       {/* iOS Safari PWA Info */}
       <section>
         <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          iPhone Safari PWA 提示
+          {dict.settings.secPwa}
         </h2>
         <div className="ios-card p-4 text-[13px] leading-relaxed text-[#6E6E73]">
           <div className="flex items-start gap-2.5">
             <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#007AFF]" />
             <div>
               <p className="font-semibold text-[#1C1C1E]">
-                {iosPwa ? '当前正运行于 iOS 主屏幕 PWA 独立模式' : '支持添加到 iPhone 主屏幕'}
+                {iosPwa ? dict.settings.pwaActive : dict.settings.pwaHintTitle}
               </p>
-              <p className="mt-1">
-                在 iPhone Safari 点击底部分享按钮 → <strong>添加到主屏幕</strong>，即可获得原生毛玻璃底栏与全屏沉浸体验。
-                PWA 模式下 Google 登录自动切换为全页重定向流以规避 Safari 弹窗拦截。
-              </p>
+              <p className="mt-1">{dict.settings.pwaHintBody}</p>
             </div>
           </div>
         </div>
@@ -265,7 +298,7 @@ export function SettingsView() {
           <div className="flex items-center justify-between px-4 py-3.5">
             <div className="min-w-0">
               <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">
-                {userProfile?.name || 'Google 账号'}
+                {userProfile?.name || 'Google'}
               </div>
               <div className="truncate text-[12px] text-[#8E8E93]">{userProfile?.email}</div>
             </div>
@@ -275,7 +308,7 @@ export function SettingsView() {
               className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/10 px-3 py-1.5 text-[13px] font-semibold text-[#FF3B30]"
             >
               <LogOut className="h-3.5 w-3.5" />
-              退出登录
+              {dict.settings.signOut}
             </button>
           </div>
         </section>

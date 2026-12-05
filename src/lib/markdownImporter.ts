@@ -12,6 +12,7 @@ import type {
 import { cleanPlaceholder, detectCarrier, normalizeTrackingUrl } from './carrier';
 import { parseSizeTokens, splitVariantAndSku } from './itemParser';
 import { isValidIsoDate } from './returnWindow';
+import { fmt, getDict } from '../i18n';
 
 export interface ParsedImportItem {
   tempId: string;
@@ -95,7 +96,7 @@ export function parseCleanDate(raw: string | undefined, notices?: string[], labe
   // was an incomplete placeholder (2026-11-2x) and "2026-12-0" was (2026-12-0x), so we MUST treat
   // non-YYYY-MM-DD strings as incomplete placeholders and clear them!
   if (notices && label) {
-    notices.push(`${label} 中的未填完日期 "${cleaned}" 已自动留空`);
+    notices.push(fmt(getDict().forms.markdownImport.noticePartialDate, { label, raw: cleaned }));
   }
   return '';
 }
@@ -269,7 +270,11 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
     } else if (t.includes('order number') || t.includes('order #') || t.includes('订单号')) {
       orderNumber = cleanPlaceholder(firstValueLine(sec.lines));
     } else if (t === 'date' || t.includes('order date') || t.includes('日期')) {
-      orderDate = parseCleanDate(firstValueLine(sec.lines), notices, '下单日期');
+      orderDate = parseCleanDate(
+        firstValueLine(sec.lines),
+        notices,
+        getDict().forms.markdownImport.dateOrder,
+      );
     } else if (t.includes('item') || t.includes('商品')) {
       rawOrderItems = flattenItemTree(sec.lines);
     } else if (t.includes('purchase') || t.includes('payment') || t.includes('付款')) {
@@ -360,7 +365,12 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
         decision: 'undecided',
         returnTempId: '',
       });
-      notices.push(`包裹中发现未列在商品清单的条目「${leaf.name} (${leaf.size})」，已自动补入`);
+      notices.push(
+        fmt(getDict().forms.markdownImport.noticeUnlistedItem, {
+          name: leaf.name,
+          size: leaf.size || '-',
+        }),
+      );
     }
   };
 
@@ -396,7 +406,11 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
               }
             }
           } else if (st.includes('ship date')) {
-            shipDate = parseCleanDate(firstValueLine(sub.lines), notices, `${sec.title} 发货日`);
+            shipDate = parseCleanDate(
+              firstValueLine(sub.lines),
+              notices,
+              `${sec.title} ${getDict().forms.markdownImport.dateShip}`,
+            );
           } else if (
             st.includes('deliver') ||
             st.includes('received')
@@ -404,7 +418,7 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
             deliverDate = parseCleanDate(
               firstValueLine(sub.lines),
               notices,
-              `${sec.title} 送达日`,
+              `${sec.title} ${getDict().forms.markdownImport.dateDeliver}`,
             );
           }
         }
@@ -459,9 +473,17 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
             }
           }
         } else if (st.includes('ship date')) {
-          shipDate = parseCleanDate(firstValueLine(sec.lines), notices, '发货日');
+          shipDate = parseCleanDate(
+            firstValueLine(sec.lines),
+            notices,
+            getDict().forms.markdownImport.dateShip,
+          );
         } else if (st.includes('received') || st.includes('deliver')) {
-          deliverDate = parseCleanDate(firstValueLine(sec.lines), notices, '送达日');
+          deliverDate = parseCleanDate(
+            firstValueLine(sec.lines),
+            notices,
+            getDict().forms.markdownImport.dateDeliver,
+          );
         }
       }
 
@@ -553,9 +575,17 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
           else if (!retTracking) retTracking = line;
         }
       } else if (st.includes('ship date')) {
-        retShipDate = parseCleanDate(firstValueLine(sec.lines), notices, '退货寄出日');
+        retShipDate = parseCleanDate(
+          firstValueLine(sec.lines),
+          notices,
+          getDict().forms.markdownImport.dateReturnShip,
+        );
       } else if (st.includes('deliver') || st.includes('received')) {
-        retDeliverDate = parseCleanDate(firstValueLine(sec.lines), notices, '退货送达日');
+        retDeliverDate = parseCleanDate(
+          firstValueLine(sec.lines),
+          notices,
+          getDict().forms.markdownImport.dateReturnDeliver,
+        );
       }
     }
 
@@ -594,7 +624,7 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
   }
 
   return {
-    merchant: merchant || '未命名商家',
+    merchant: merchant || getDict().app.unknownMerchant,
     order_number: orderNumber,
     order_date: orderDate,
     total_amount: totalAmount,

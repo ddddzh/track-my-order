@@ -1,30 +1,60 @@
-# OrderVault — 无服务器个人订单追踪系统
+# OrderVault — Serverless Personal Order Tracker
 
-基于 **GitHub Pages（纯静态前端） + Google Drive 文件夹工作区（6 表 Google Sheets + `attachments/` 附件目录）** 的个人购物订单全生命周期追踪工具。零后端运维，权限完全复用 Google 账号与 Google Drive 原生文件分享机制，全面适配桌面端与 **iPhone Safari PWA**。
+**English** | [简体中文](README.zh-CN.md)
 
-## 核心特性
-- **一文件夹一数据库（`drive.file` 非敏感最小权限）**：在 Google Drive 指定一个文件夹，自动初始化 6 张规范化工作表（`_Meta`、`Orders`、`Items`、`Shipments`、`Returns`、`Attachments`）与 `attachments/` 附件子目录；强制 `RAW` 写入与纯文本列格式，保护前导零订单号与 22 位快递单号永不截断。
-- **全链路状态与单号分组演进**：商品清单按「待寄出 → 运输中（按正向快递单号）→ 已送达·待决定 → 已自留 / 退货流程（按退货单号/门店）」演进，支持多数量商品按需自动拆行（Split-on-Demand）。
-- **商品图片三层自动复用**：可选配置商品图片（粘贴官网链接或相册上传至 Drive），无图不占位，同款不同尺码（相同 SKU 或款式+颜色）自动共享同一张图片。
-- **退货窗口 `N` 天 / `N-10` 提醒**：支持按 `下单日 / 发货日 / 送达日` 自动计算提前 10 天提醒日与最终截止日，置顶待办清单。
-- **双路径退货 + 信用卡对账**：支持邮寄退货与到店退货，允许跳过中间日期直达终点，严格以「已退款」完结；针对部分退货金额难算痛点提供可选留空、同款均摊、含税折扣比例估算与到账补录。
-- **离线快递单号识别**：不连通任何物流官网，客户端离线识别 USPS / FedEx / UPS / DHL / OnTrac 单号并自动生成可点击官网追踪链接。
-- **历史 Markdown 笔记批量导入 / 导出**：直接粘贴现有 `# Order / # Shipping / # Return` 笔记（兼容单运单与多运单 `## Shipment N` 格式、自动清洗未填完占位符与拆分货号/数量）。
-- **iPhone Safari PWA 兼容**：支持添加到主屏幕独立运行、安全区毛玻璃底栏、16px 防缩放表单、iOS Standalone 模式 OAuth 全页跳转登录与免 Picker 云盘一键建库。
+A **100% serverless** personal shopping, multi-shipment logistics, and return/refund tracking web app hosted on **GitHub Pages**, using **Google Drive folders (Google Sheets + `attachments/` directory)** as your private database. Zero backend servers, zero subscriptions, native Google Drive sharing ACLs, and full **iPhone Safari PWA** support.
 
-## 本地启动
+## Key Features
+
+- **1 Drive Folder = 1 Self-Contained Database (`drive.file` Least Privilege)**
+  - Pick any Google Drive folder and OrderVault initializes a normalized 6-tab Google Sheet (`_Meta`, `Orders`, `Items`, `Shipments`, `Returns`, `Attachments`) alongside an `attachments/` subfolder for receipts, PDF return labels, store QR codes, and photos.
+  - Uses Google's **non-sensitive `drive.file` scope** (no CASA audit, no access to unrelated personal files) and respects native Google Drive sharing permissions (Owner/Editor = Read-Write, Viewer = Read-Only).
+  - Enforces `valueInputOption: "RAW"` + Plain Text (`@`) column formatting so leading-zero order numbers (e.g. `0438256363`) and 22-digit USPS tracking numbers are never truncated.
+- **Lifecycle & Tracking-Number Grouped Order View**
+  - Items flow naturally through **Unshipped → In Transit (grouped by forward tracking#) → Delivered · Pending Decision → Kept / Return Flow (grouped by return tracking# or in-store drop-off)** with inline status steppers.
+  - **Split-on-Demand**: Multi-quantity items (`S *2`, etc.) split atomically when partially shipped or partially returned—strictly preserving `1 Item Row → ≤1 Forward Shipment & ≤1 Return`.
+- **Optional Product Images with 3-Layer Reuse**
+  - Paste an image URL or upload from camera/files (hidden cleanly when absent). Images automatically reuse across different sizes of the same SKU or product + colorway without duplicating Drive files.
+- **Return Window Calculator (`N` days & `N - 10` Reminder)**
+  - Configure return policies anchored to **order date**, **ship date**, or **delivery date**; automatically surfaces `N - 10` reminder & expiration alerts at the top of the Action Inbox.
+- **Dual-Path Returns & Honest Partial-Refund Reconciliation**
+  - Supports both **Mail Returns** (`Pending → Requested / Packed → Shipped → Delivered → Completed → Refunded`) and **In-Store Returns** (`Pending → Completed → Refunded`).
+  - Non-blocking jump-step transitions (skip unrecorded intermediate dates like return delivery date); strictly settles only on **Refunded** to keep credit-card reconciliation accurate.
+  - Partial return amounts can be left blank until the statement credit posts, or filled with 1-tap pro-rated / equal-split helpers.
+- **Offline Carrier Recognition (Zero Carrier API Calls)**
+  - Automatically detects USPS, FedEx, UPS, DHL, and OnTrac tracking numbers client-side and synthesizes clickable official tracking URLs.
+- **Markdown Note Batch Importer & Exporter**
+  - Paste single or multiple `# Order / # Shipping / # Return` Markdown notes (2-level or 3-level item trees, single or multi-shipment format, `*N` quantities, and partial date placeholders) with interactive pre-import preview.
+- **Bilingual UI (English default + 简体中文) & iOS Safari PWA**
+  - Clean light iOS-native interface with frosted bottom tab bar, safe-area support, 16px no-zoom mobile inputs, OAuth redirect fallback for iOS standalone mode, and Picker-free quick database creation.
+
+## Local Development
+
 ```bash
 npm install
 npm run dev
 ```
-打开页面后可直接点击 **「进入本地演示库」** 体验预置的 4 个真实范例订单，或按 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) 配置自己的 Google Cloud Client ID 与 API Key 连接真实云盘。
 
-## 部署到 GitHub Pages
-1. 将仓库推送至 GitHub `main` 分支；
-2. 在仓库 `Settings → Pages` 中将 Source 设为 **GitHub Actions**；
-3. （可选）在 `Settings → Secrets and variables → Actions → Variables` 中配置 `VITE_GOOGLE_CLIENT_ID` 与 `VITE_GOOGLE_API_KEY`（也可以不配置，部署后直接在页面内「Google 配置」中填写并保存在本地浏览器）；
-4. 推送 `main` 后 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 会自动执行类型检查、单元测试、构建并发布。
+Open the local URL and click **Try Local Demo** to explore 4 pre-loaded real-world sample orders immediately, or follow [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) to connect your own Google Cloud OAuth Client ID and Picker API Key.
 
-## 文档索引
-- 系统架构与 6 表设计方案：[`docs/design.md`](docs/design.md)
-- Google Cloud Console 5 步最小化配置清单：[`docs/google-cloud-setup.md`](docs/google-cloud-setup.md)
+## Deploying to GitHub Pages (`release` branch)
+
+This repository uses two GitHub Actions workflows:
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): runs typecheck, unit tests, and build verification on pushes/PRs to `main`.
+- [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): builds and deploys to GitHub Pages whenever changes are pushed to the **`release`** branch (or triggered manually via `workflow_dispatch`).
+
+Setup steps:
+1. In GitHub repo **Settings → Pages**, set **Source** to **GitHub Actions**.
+2. *(Optional)* In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY` so every device is pre-configured automatically (you can also enter/override them in-app via **Google Config**).
+3. Merge `main` into `release` and push `release` to publish:
+   ```bash
+   git checkout release
+   git merge main
+   git push origin release
+   ```
+
+## Documentation
+
+- Google Cloud Console 5-Step Setup Guide: [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md)
+- System Architecture & 6-Tab Schema Design: [`docs/design.md`](docs/design.md)
+- License: [MIT](LICENSE)

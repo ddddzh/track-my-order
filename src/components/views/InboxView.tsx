@@ -15,11 +15,13 @@ import { formatUsd } from '../../lib/id';
 import { resolveTracking } from '../../lib/carrier';
 import { buildActionInbox } from '../../lib/statusEngine';
 import { summarizePendingRefunds } from '../../lib/refundEstimator';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { ReturnStatusBadge, ReturnWindowBadge } from '../orders/StatusBadge';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
 
 export function InboxView() {
+  const { locale, dict, fmt } = useI18n();
   const {
     activeWorkspace,
     snapshot,
@@ -36,8 +38,15 @@ export function InboxView() {
 
   const inbox = useMemo(() => {
     if (!snapshot) return null;
-    return buildActionInbox(snapshot.orders, snapshot.items, snapshot.shipments, snapshot.returns);
-  }, [snapshot]);
+    return buildActionInbox(
+      snapshot.orders,
+      snapshot.items,
+      snapshot.shipments,
+      snapshot.returns,
+      undefined,
+      locale,
+    );
+  }, [snapshot, locale]);
 
   const refundsByCard = useMemo(() => {
     if (!inbox) return [];
@@ -46,16 +55,19 @@ export function InboxView() {
       { card: string; entries: typeof inbox.awaitingRefundReturns }
     >();
     for (const entry of inbox.awaitingRefundReturns) {
-      const card = entry.order.card || '未填写信用卡';
+      const card = entry.order.card || dict.app.unknownCard;
       const bucket = grouped.get(card) ?? { card, entries: [] };
       bucket.entries.push(entry);
       grouped.set(card, bucket);
     }
     return Array.from(grouped.values()).map((g) => ({
       ...g,
-      agg: summarizePendingRefunds(g.entries.map((e) => e.ret)),
+      agg: summarizePendingRefunds(
+        g.entries.map((e) => e.ret),
+        locale,
+      ),
     }));
-  }, [inbox]);
+  }, [inbox, locale, dict.app.unknownCard]);
 
   if (!activeWorkspace || !snapshot || !inbox) return null;
 
@@ -71,13 +83,11 @@ export function InboxView() {
     <div className="space-y-6">
       <div className="hidden lg:flex lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">待办清单</h1>
-          <p className="mt-0.5 text-[14px] text-[#8E8E93]">
-            按紧急度排列：退货窗口 N-10 提醒 → 待试穿决定 → 在途包裹 → 信用卡退款核对
-          </p>
+          <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">{dict.nav.inbox}</h1>
+          <p className="mt-0.5 text-[14px] text-[#8E8E93]">{dict.inbox.subtitle}</p>
         </div>
         <span className="rounded-full bg-white px-3 py-1 text-[13px] font-semibold text-[#6E6E73] shadow-sm ring-1 ring-black/[0.06]">
-          {totalActions} 项待处理
+          {fmt(dict.inbox.pendingCount, { count: totalActions })}
         </span>
       </div>
 
@@ -86,10 +96,10 @@ export function InboxView() {
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#34C759]/15 text-[#34C759]">
             <Sparkles className="h-6 w-6" />
           </div>
-          <h2 className="mt-3 text-[17px] font-semibold text-[#1C1C1E]">所有订单均已处理完毕</h2>
-          <p className="mt-1 text-[13px] text-[#8E8E93]">
-            没有在途包裹、待试穿商品或待入账退款
-          </p>
+          <h2 className="mt-3 text-[17px] font-semibold text-[#1C1C1E]">
+            {dict.inbox.allClearTitle}
+          </h2>
+          <p className="mt-1 text-[13px] text-[#8E8E93]">{dict.inbox.allClearSub}</p>
         </div>
       )}
 
@@ -98,7 +108,7 @@ export function InboxView() {
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#FF9500]">
             <AlertTriangle className="h-4 w-4" />
-            <span>退货窗口提醒（N-10 / 即将到期）</span>
+            <span>{dict.inbox.sectionAlerts}</span>
             <span className="ml-auto text-[12px] font-medium tabular-nums">
               {inbox.returnWindowAlerts.length}
             </span>
@@ -134,7 +144,7 @@ export function InboxView() {
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
             <Package className="h-4 w-4 text-[#FF9500]" />
-            <span>已送达 · 待试穿决定</span>
+            <span>{dict.inbox.sectionDecide}</span>
             <span className="ml-auto text-[12px] tabular-nums">
               {inbox.pendingDecisionOrders.length}
             </span>
@@ -164,7 +174,7 @@ export function InboxView() {
                       <ReturnWindowBadge info={windowInfo} />
                     </div>
                     <p className="mt-0.5 truncate text-[13px] text-[#6E6E73]">
-                      {summary.undecidedUnits} 件待决定留/退 · 点进逐件处理
+                      {fmt(dict.inbox.undecidedHint, { count: summary.undecidedUnits })}
                     </p>
                   </button>
 
@@ -175,7 +185,7 @@ export function InboxView() {
                       onClick={() => setItemsDecision(undecidedIds, 'keep')}
                       className="shrink-0 rounded-full bg-[#34C759]/14 px-3 py-1.5 text-[12px] font-semibold text-[#1E8739] transition hover:bg-[#34C759]/22 active:scale-95"
                     >
-                      全留
+                      {dict.inbox.keepAll}
                     </button>
                   )}
                 </div>
@@ -190,7 +200,7 @@ export function InboxView() {
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
             <Truck className="h-4 w-4 text-[#007AFF]" />
-            <span>在途正向包裹</span>
+            <span>{dict.inbox.sectionInTransit}</span>
             <span className="ml-auto text-[12px] tabular-nums">
               {inbox.inTransitShipments.length}
             </span>
@@ -209,8 +219,8 @@ export function InboxView() {
                       type="button"
                       disabled={Boolean(busyMessage)}
                       onClick={() => updateShipmentStatus(shipment.shipment_id, 'delivered')}
-                      title="点击确认已送达"
-                      aria-label="确认送达"
+                      title={dict.inbox.markDeliveredTitle}
+                      aria-label={dict.inbox.markDeliveredTitle}
                       className="group flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#007AFF]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
                     >
                       <Check className="h-3.5 w-3.5 stroke-[3]" />
@@ -231,11 +241,14 @@ export function InboxView() {
                         {order.merchant}
                       </span>
                       <span className="rounded-md bg-[#F2F2F7] px-1.5 py-0.5 text-[11px] font-medium text-[#48484A]">
-                        {shipment.label || '包裹'} · {itemCount} 件
+                        {fmt(dict.inbox.parcelSummary, {
+                          label: shipment.label || dict.detail.parcelFallback,
+                          count: itemCount,
+                        })}
                       </span>
                       {shipment.ship_date && (
                         <span className="text-[12px] tabular-nums text-[#8E8E93]">
-                          {shipment.ship_date} 发出
+                          {fmt(dict.inbox.shippedOn, { date: shipment.ship_date })}
                         </span>
                       )}
                     </div>
@@ -256,7 +269,7 @@ export function InboxView() {
                         </a>
                       ) : (
                         <span className="font-mono text-[#8E8E93]">
-                          {tracking.trackingNumber || '无单号'}
+                          {tracking.trackingNumber || dict.app.noTracking}
                         </span>
                       )}
                     </div>
@@ -278,7 +291,7 @@ export function InboxView() {
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
             <RotateCcw className="h-4 w-4 text-[#5856D6]" />
-            <span>退货待寄出 / 待到店</span>
+            <span>{dict.inbox.sectionDropoff}</span>
             <span className="ml-auto text-[12px] tabular-nums">
               {inbox.pendingDropoffReturns.length}
             </span>
@@ -299,10 +312,13 @@ export function InboxView() {
                     <ReturnStatusBadge status={ret.status} />
                   </div>
                   <p className="mt-0.5 text-[13px] text-[#6E6E73]">
-                    {ret.return_method === 'in_store' ? '到店退货' : '邮寄退货'} · {itemCount} 件
+                    {ret.return_method === 'in_store'
+                      ? dict.status.returnMethod.in_store
+                      : dict.status.returnMethod.mail}{' '}
+                    · {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
                     {ret.refund_amount !== null
-                      ? ` · 估退 ${formatUsd(ret.refund_amount)}`
-                      : ' · 金额待核对'}
+                      ? fmt(dict.inbox.returnEstAmount, { amount: formatUsd(ret.refund_amount) })
+                      : dict.inbox.returnTbdAmount}
                   </p>
                 </div>
                 <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
@@ -317,7 +333,7 @@ export function InboxView() {
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
             <CreditCard className="h-4 w-4 text-[#5856D6]" />
-            <span>待核对信用卡退款</span>
+            <span>{dict.inbox.sectionRefunds}</span>
             <span className="ml-auto text-[12px] tabular-nums">
               {inbox.awaitingRefundReturns.length}
             </span>
@@ -337,8 +353,8 @@ export function InboxView() {
                           type="button"
                           disabled={Boolean(busyMessage)}
                           onClick={() => setConfirmRefund({ order, ret })}
-                          title="确认信用卡已退款（可顺手填入实际入账金额）"
-                          aria-label="确认已退款"
+                          title={dict.inbox.confirmRefundTitle}
+                          aria-label={dict.inbox.confirmRefundTitle}
                           className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#5856D6]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
                         >
                           <Check className="h-3.5 w-3.5 stroke-[3]" />
@@ -356,8 +372,10 @@ export function InboxView() {
                           <ReturnStatusBadge status={ret.status} />
                         </div>
                         <p className="mt-0.5 text-[12px] text-[#6E6E73]">
-                          {order.order_number} · {itemCount} 件 ·{' '}
-                          {ret.refund_amount !== null ? formatUsd(ret.refund_amount) : '金额待入账核对'}
+                          {order.order_number} · {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
+                          {ret.refund_amount !== null
+                            ? formatUsd(ret.refund_amount)
+                            : dict.inbox.returnTbdAmount}
                         </p>
                       </button>
                       <ChevronRight

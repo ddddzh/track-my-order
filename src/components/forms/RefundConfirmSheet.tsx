@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, CreditCard } from 'lucide-react';
 import type { OrderRecord, ReturnRecord } from '../../types/domain';
 import { todayDateString } from '../../lib/id';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 
@@ -13,6 +14,7 @@ interface RefundConfirmSheetProps {
 }
 
 export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmSheetProps) {
+  const { dict } = useI18n();
   const { busyMessage, updateReturnStatus } = useAppStore();
   const [actualAmount, setActualAmount] = useState('');
   const [refundedDate, setRefundedDate] = useState(todayDateString());
@@ -24,6 +26,7 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
   }, [open, ret]);
 
   if (!order || !ret) return null;
+  const f = dict.forms.refundConfirm;
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +45,7 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
     <SheetModal
       open={open}
       onClose={onClose}
-      title="确认信用卡已退款"
+      title={f.title}
       subtitle={`${order.merchant} · ${order.order_number}`}
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -51,7 +54,7 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="submit"
@@ -60,7 +63,7 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#34C759] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm hover:bg-[#2DB84E] disabled:opacity-40 sm:flex-none"
           >
             <CheckCircle2 className="h-4.5 w-4.5" />
-            确认已退款并归档
+            {f.submit}
           </button>
         </div>
       }
@@ -69,15 +72,13 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
         <div className="flex items-center gap-2.5 rounded-2xl bg-[#5856D6]/10 px-4 py-3 text-[13px] text-[#5856D6]">
           <CreditCard className="h-4 w-4 shrink-0" />
           <span>
-            退款目标卡：<strong>{order.card || '未填写信用卡'}</strong>
+            {f.targetCard} <strong>{order.card || dict.app.unknownCard}</strong>
           </span>
         </div>
 
         <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
           <div className="p-3.5">
-            <label className="block text-[12px] font-medium text-[#8E8E93]">
-              实际到账退款金额 (USD，可选 — 看到账单再填或留空)
-            </label>
+            <label className="block text-[12px] font-medium text-[#8E8E93]">{f.amountLabel}</label>
             <div className="mt-1 flex items-center gap-1">
               <span className="text-[#8E8E93]">$</span>
               <input
@@ -85,16 +86,14 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
                 inputMode="decimal"
                 value={actualAmount}
                 onChange={(e) => setActualAmount(e.target.value)}
-                placeholder="例如 218.47（可留空直接确认）"
+                placeholder={f.amountPlaceholder}
                 className="w-full bg-transparent tabular-nums text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="p-3.5">
-            <label className="block text-[12px] font-medium text-[#8E8E93]">
-              退款到账日期（可选）
-            </label>
+            <label className="block text-[12px] font-medium text-[#8E8E93]">{f.dateLabel}</label>
             <input
               type="date"
               value={refundedDate}

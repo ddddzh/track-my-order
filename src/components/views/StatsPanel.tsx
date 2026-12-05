@@ -2,9 +2,11 @@ import { useMemo } from 'react';
 import { CreditCard, ShoppingBag } from 'lucide-react';
 import { formatUsd } from '../../lib/id';
 import { isReturnSettled } from '../../lib/statusEngine';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
 export function StatsPanel() {
+  const { dict, fmt } = useI18n();
   const { snapshot } = useAppStore();
 
   const stats = useMemo(() => {
@@ -30,7 +32,7 @@ export function StatsPanel() {
       const amt = o.total_amount ?? 0;
       grossSpend += amt;
 
-      const cardKey = o.card || '未填写信用卡';
+      const cardKey = o.card || dict.app.unknownCard;
       const c = byCard.get(cardKey) ?? {
         card: cardKey,
         orders: 0,
@@ -42,7 +44,7 @@ export function StatsPanel() {
       c.spend += amt;
       byCard.set(cardKey, c);
 
-      const mKey = o.merchant || '未命名商家';
+      const mKey = o.merchant || dict.app.unknownMerchant;
       const m = byMerchant.get(mKey) ?? {
         merchant: mKey,
         orders: 0,
@@ -63,7 +65,7 @@ export function StatsPanel() {
       totalUnits += qty;
       if (it.decision === 'return') returnedUnits += qty;
 
-      const mKey = o.merchant || '未命名商家';
+      const mKey = o.merchant || dict.app.unknownMerchant;
       const m = byMerchant.get(mKey);
       if (m) {
         m.units += qty;
@@ -74,7 +76,7 @@ export function StatsPanel() {
     for (const r of snapshot.returns) {
       const o = orderMap.get(r.order_id);
       if (!o) continue;
-      const cardKey = o.card || '未填写信用卡';
+      const cardKey = o.card || dict.app.unknownCard;
       const c = byCard.get(cardKey);
       if (isReturnSettled(r)) {
         const ref = r.refund_amount ?? 0;
@@ -95,7 +97,7 @@ export function StatsPanel() {
       cards: Array.from(byCard.values()).sort((a, b) => b.spend - a.spend),
       merchants: Array.from(byMerchant.values()).sort((a, b) => b.spend - a.spend),
     };
-  }, [snapshot]);
+  }, [snapshot, dict.app.unknownCard, dict.app.unknownMerchant]);
 
   if (!stats) return null;
 
@@ -104,26 +106,28 @@ export function StatsPanel() {
       {/* KPI strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="ios-card p-4">
-          <div className="text-[12px] text-[#8E8E93]">有效订单</div>
+          <div className="text-[12px] text-[#8E8E93]">{dict.stats.activeOrders}</div>
           <div className="mt-1 text-[22px] font-bold tabular-nums text-[#1C1C1E]">
             {stats.orderCount}
           </div>
-          <div className="text-[11px] text-[#8E8E93]">共 {stats.totalUnits} 件商品</div>
+          <div className="text-[11px] text-[#8E8E93]">
+            {fmt(dict.stats.totalUnits, { count: stats.totalUnits })}
+          </div>
         </div>
         <div className="ios-card p-4">
-          <div className="text-[12px] text-[#8E8E93]">总下单支出</div>
+          <div className="text-[12px] text-[#8E8E93]">{dict.stats.grossSpend}</div>
           <div className="mt-1 text-[22px] font-bold tabular-nums text-[#1C1C1E]">
             {formatUsd(stats.grossSpend)}
           </div>
         </div>
         <div className="ios-card p-4">
-          <div className="text-[12px] text-[#8E8E93]">已到账退款</div>
+          <div className="text-[12px] text-[#8E8E93]">{dict.stats.refunded}</div>
           <div className="mt-1 text-[22px] font-bold tabular-nums text-[#34C759]">
             {formatUsd(stats.refundedTotal)}
           </div>
         </div>
         <div className="ios-card p-4">
-          <div className="text-[12px] text-[#8E8E93]">当前净支出</div>
+          <div className="text-[12px] text-[#8E8E93]">{dict.stats.netSpend}</div>
           <div className="mt-1 text-[22px] font-bold tabular-nums text-[#007AFF]">
             {formatUsd(stats.netSpend)}
           </div>
@@ -134,7 +138,7 @@ export function StatsPanel() {
       <section>
         <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
           <CreditCard className="h-3.5 w-3.5" />
-          按信用卡统计
+          {dict.stats.byCard}
         </h3>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           {stats.cards.map((c) => (
@@ -142,9 +146,13 @@ export function StatsPanel() {
               <div className="min-w-0">
                 <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">{c.card}</div>
                 <div className="text-[12px] text-[#8E8E93]">
-                  {c.orders} 单
-                  {c.refunded > 0 ? ` · 已退 ${formatUsd(c.refunded)}` : ''}
-                  {c.pendingReturns > 0 ? ` · ${c.pendingReturns} 笔退货待入账` : ''}
+                  {fmt(dict.stats.cardOrders, { count: c.orders })}
+                  {c.refunded > 0
+                    ? fmt(dict.stats.cardRefunded, { amount: formatUsd(c.refunded) })
+                    : ''}
+                  {c.pendingReturns > 0
+                    ? fmt(dict.stats.cardPendingReturns, { count: c.pendingReturns })
+                    : ''}
                 </div>
               </div>
               <div className="shrink-0 text-right">
@@ -161,7 +169,7 @@ export function StatsPanel() {
       <section>
         <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
           <ShoppingBag className="h-3.5 w-3.5" />
-          按商家统计
+          {dict.stats.byMerchant}
         </h3>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           {stats.merchants.map((m) => {
@@ -173,8 +181,13 @@ export function StatsPanel() {
                     {m.merchant}
                   </div>
                   <div className="text-[12px] text-[#8E8E93]">
-                    {m.orders} 单 · {m.units} 件
-                    {m.returnedUnits > 0 ? ` · 退货 ${m.returnedUnits} 件 (${returnRate}%)` : ''}
+                    {fmt(dict.stats.merchantSummary, { orders: m.orders, units: m.units })}
+                    {m.returnedUnits > 0
+                      ? fmt(dict.stats.merchantReturnRate, {
+                          returned: m.returnedUnits,
+                          rate: returnRate,
+                        })
+                      : ''}
                   </div>
                 </div>
                 <div className="shrink-0 text-[14px] font-bold tabular-nums text-[#1C1C1E]">

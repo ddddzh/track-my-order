@@ -17,6 +17,7 @@ import type {
   WorkspaceDescriptor,
 } from '../types/domain';
 import { createSeedDemoDatabase } from '../lib/demoData';
+import { getDict } from '../i18n';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
 import { compressImageToDataUrl } from '../lib/itemImage';
@@ -108,7 +109,7 @@ export function resetDemoSnapshot(): DatabaseSnapshot {
 export function createDemoWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
     id: DEMO_WORKSPACE_ID,
-    name: '演示订单库（4 个真实示例）',
+    name: getDict().messages.demoWorkspaceName,
     mode: 'demo',
     rootFolderId: 'demo_folder_root',
     attachmentsFolderId: 'demo_folder_attachments',
@@ -201,7 +202,7 @@ export async function openGoogleWorkspace(
 
   if (!hasAllSchemaTabs(structure)) {
     if (!canEdit) {
-      throw new Error('该 Google Sheet 尚未初始化 OrderVault 数据表结构，且当前账号仅有只读权限。');
+      throw new Error('This Google Sheet has not been initialized for OrderVault and your account only has read-only access.');
     }
     await initializeDatabaseSpreadsheet(spreadsheetId, {
       rootFolderId,
@@ -520,7 +521,7 @@ export async function persistUploadItemImage(
   if (!attachmentsRootId) {
     const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
     if (!rootFolderId) {
-      throw new Error('尚未绑定附件目录，无法上传商品图片。');
+      throw new Error('Attachments folder is not linked yet. Unable to upload product image.');
     }
     const createdRoot = await createSubfolder(
       rootFolderId,
@@ -1063,7 +1064,7 @@ export async function persistUploadOrderAttachment(
     const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
     if (!rootFolderId) {
       throw new Error(
-        'NEED_ATTACHMENTS_FOLDER: 尚未绑定附件目录，请通过 Picker 选择此数据库的 attachments 文件夹。',
+        'NEED_ATTACHMENTS_FOLDER: Attachments folder is not configured yet.',
       );
     }
     const createdRoot = await createSubfolder(

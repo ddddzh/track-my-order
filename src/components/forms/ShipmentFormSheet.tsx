@@ -3,6 +3,7 @@ import { Check, Minus, Plus, Truck } from 'lucide-react';
 import type { ItemRecord, ShipmentRecord, ShipmentStatus } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
 import { todayDateString } from '../../lib/id';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 
@@ -25,7 +26,9 @@ export function ShipmentFormSheet({
   editingShipment,
   preselectedItemIds,
 }: ShipmentFormSheetProps) {
+  const { dict, fmt } = useI18n();
   const { busyMessage, createShipmentForOrder, updateShipment } = useAppStore();
+  const f = dict.forms.shipment;
 
   const [label, setLabel] = useState('');
   const [trackingNumber, setTrackingNumber] = useState('');
@@ -157,11 +160,9 @@ export function ShipmentFormSheet({
     <SheetModal
       open={open}
       onClose={onClose}
-      title={editingShipment ? '编辑正向快递' : '添加正向快递'}
+      title={editingShipment ? f.editTitle : f.createTitle}
       subtitle={
-        editingShipment
-          ? editingShipment.tracking_number || editingShipment.label
-          : '仅从未发货池勾选商品；多数量支持按需自动拆行'
+        editingShipment ? editingShipment.tracking_number || editingShipment.label : f.createSub
       }
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -170,7 +171,7 @@ export function ShipmentFormSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="submit"
@@ -179,8 +180,10 @@ export function ShipmentFormSheet({
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingShipment
-              ? '保存修改'
-              : `保存包裹（绑定 ${selectedBindings.reduce((s, b) => s + b.bindQty, 0)} 件）`}
+              ? dict.app.saveChanges
+              : fmt(f.createSubmit, {
+                  units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
+                })}
           </button>
         </div>
       }
@@ -189,16 +192,18 @@ export function ShipmentFormSheet({
         {/* Tracking info */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            物流信息
+            {f.secLogistics}
           </h3>
           <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
             <div className="p-3.5">
               <div className="flex items-center justify-between">
-                <label className="text-[12px] font-medium text-[#8E8E93]">快递单号</label>
+                <label className="text-[12px] font-medium text-[#8E8E93]">
+                  {f.trackingNumberLabel}
+                </label>
                 {detectedCarrier && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
                     <Truck className="h-3 w-3" />
-                    自动识别: {detectedCarrier}
+                    {fmt(f.autoCarrier, { carrier: detectedCarrier })}
                   </span>
                 )}
               </div>
@@ -206,14 +211,14 @@ export function ShipmentFormSheet({
                 type="text"
                 value={trackingNumber}
                 onChange={(e) => setTrackingNumber(e.target.value)}
-                placeholder="粘贴 UPS / USPS / FedEx / DHL 单号"
+                placeholder={f.trackingNumberPlaceholder}
                 className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
 
             <div className="p-3.5">
               <label className="block text-[12px] font-medium text-[#8E8E93]">
-                官网追踪链接（留空则自动按单号合成）
+                {f.trackingUrlLabel}
               </label>
               <input
                 type="text"
@@ -226,7 +231,9 @@ export function ShipmentFormSheet({
 
             <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">包裹别名</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.labelField}
+                </label>
                 <input
                   type="text"
                   value={label}
@@ -237,7 +244,7 @@ export function ShipmentFormSheet({
               </div>
               <div className="p-3.5">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  承运商（自动）
+                  {f.carrierField}
                 </label>
                 <input
                   type="text"
@@ -250,29 +257,25 @@ export function ShipmentFormSheet({
             </div>
 
             <div className="p-3.5">
-              <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">包裹状态</label>
+              <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
+                {f.statusLabel}
+              </label>
               <div className="grid grid-cols-3 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
-                {(
-                  [
-                    { id: 'pending', label: '待发货' },
-                    { id: 'shipped', label: '已发货' },
-                    { id: 'delivered', label: '已送达' },
-                  ] as const
-                ).map((opt) => (
+                {(['pending', 'shipped', 'delivered'] as const).map((step) => (
                   <button
-                    key={opt.id}
+                    key={step}
                     type="button"
                     onClick={() => {
-                      setStatus(opt.id);
-                      if (opt.id === 'delivered' && !deliverDate) setDeliverDate(todayDateString());
+                      setStatus(step);
+                      if (step === 'delivered' && !deliverDate) setDeliverDate(todayDateString());
                     }}
                     className={`rounded-[8px] py-1.5 transition ${
-                      status === opt.id
+                      status === step
                         ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
                         : 'text-[#6E6E73]'
                     }`}
                   >
-                    {opt.label}
+                    {dict.status.shipment[step]}
                   </button>
                 ))}
               </div>
@@ -280,7 +283,9 @@ export function ShipmentFormSheet({
 
             <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">发货日期</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.shipDateLabel}
+                </label>
                 <input
                   type="date"
                   value={shipDate}
@@ -289,7 +294,9 @@ export function ShipmentFormSheet({
                 />
               </div>
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">送达日期</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.deliverDateLabel}
+                </label>
                 <input
                   type="date"
                   value={deliverDate}
@@ -304,7 +311,7 @@ export function ShipmentFormSheet({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="备注（可选）"
+                placeholder={f.notesPlaceholder}
                 className="w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
@@ -316,7 +323,7 @@ export function ShipmentFormSheet({
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                选择此包裹包含的未发货商品 ({unshippedItems.length})
+                {fmt(f.secPool, { count: unshippedItems.length })}
               </h3>
               {unshippedItems.length > 0 && (
                 <button
@@ -332,14 +339,14 @@ export function ShipmentFormSheet({
                   }}
                   className="text-[13px] font-semibold text-[#007AFF]"
                 >
-                  {allSelected ? '清空选择' : '全选剩余'}
+                  {allSelected ? f.clearAll : f.selectAll}
                 </button>
               )}
             </div>
 
             {unshippedItems.length === 0 ? (
               <div className="ios-card px-4 py-6 text-center text-[13px] text-[#8E8E93]">
-                当前订单所有商品均已绑定包裹（仍可先建空包裹备用）
+                {f.emptyPool}
               </div>
             ) : (
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
@@ -371,7 +378,9 @@ export function ShipmentFormSheet({
                           </div>
                           <div className="truncate text-[12px] text-[#8E8E93]">
                             {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
-                            {item.quantity > 1 ? ` · 共 ${item.quantity} 件` : ''}
+                            {item.quantity > 1
+                              ? ` · ${fmt(f.qtyTotal, { qty: item.quantity })}`
+                              : ''}
                           </div>
                         </div>
                       </button>

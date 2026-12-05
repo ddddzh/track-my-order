@@ -35,10 +35,9 @@ import {
   deriveOrderSummary,
   getReturnSteps,
   isReturnSettled,
-  RETURN_STATUS_LABELS,
-  SHIPMENT_STATUS_LABELS,
 } from '../../lib/statusEngine';
 import { getDrivePreviewUrl } from '../../lib/google/driveClient';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
@@ -57,6 +56,7 @@ import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
 const SHIPMENT_STEPS: ShipmentStatus[] = ['pending', 'shipped', 'delivered'];
 
 export function OrderDetailSheet() {
+  const { locale, dict, fmt } = useI18n();
   const {
     activeWorkspace,
     snapshot,
@@ -109,10 +109,10 @@ export function OrderDetailSheet() {
     const shipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const returns = snapshot.returns.filter((r) => r.order_id === order.order_id);
     const attachments = snapshot.attachments.filter((a) => a.order_id === order.order_id);
-    const summary = deriveOrderSummary(order, items, shipments, returns);
-    const windowInfo = computeReturnWindow(order, shipments);
+    const summary = deriveOrderSummary(order, items, shipments, returns, locale);
+    const windowInfo = computeReturnWindow(order, shipments, undefined, locale);
     return { order, items, shipments, returns, attachments, summary, windowInfo };
-  }, [snapshot, selectedOrderId]);
+  }, [snapshot, selectedOrderId, locale]);
 
   // Partition every item cleanly into lifecycle & tracking-number groups (zero duplication!)
   const lifecycleGroups = useMemo(() => {
@@ -209,7 +209,10 @@ export function OrderDetailSheet() {
   const { order, items, shipments, returns, attachments, summary, windowInfo } = data;
   const canEdit = activeWorkspace.canEdit;
   const allDbItems = snapshot.items;
-  const shipmentLabelMap = new Map(shipments.map((s) => [s.shipment_id, s.label || '包裹']));
+  const d = dict.detail;
+  const shipmentLabelMap = new Map(
+    shipments.map((s) => [s.shipment_id, s.label || d.parcelFallback]),
+  );
 
   const handleClose = () => {
     setSelectedItemIds([]);
@@ -280,7 +283,7 @@ export function OrderDetailSheet() {
           <button
             type="button"
             onClick={() => toggleSelectItem(item.item_id)}
-            aria-label="勾选商品"
+            aria-label={item.name}
             className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
               checked ? 'border-[#007AFF] bg-[#007AFF] text-white' : 'border-[#C7C7CC] bg-white'
             }`}
@@ -301,7 +304,7 @@ export function OrderDetailSheet() {
                 type="button"
                 onClick={() => setItemSheetState({ open: true, editing: item })}
                 className="shrink-0 rounded-lg p-1 text-[#8E8E93] hover:bg-[#F2F2F7] hover:text-[#1C1C1E]"
-                title="编辑商品 / 添加图片"
+                title={d.editItemTooltip}
               >
                 <Pencil className="h-3.5 w-3.5" />
               </button>
@@ -339,10 +342,24 @@ export function OrderDetailSheet() {
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'keep', label: '留下', activeCls: 'bg-[#34C759] text-white' },
-                  { id: 'return', label: '退货', activeCls: 'bg-[#5856D6] text-white' },
+                  {
+                    id: 'keep',
+                    label: dict.status.decision.keep,
+                    activeCls: 'bg-[#34C759] text-white',
+                  },
+                  {
+                    id: 'return',
+                    label: dict.status.decision.return,
+                    activeCls: 'bg-[#5856D6] text-white',
+                  },
                   ...(item.decision !== 'undecided'
-                    ? [{ id: 'undecided', label: '改回待决定', activeCls: 'bg-[#FF9500] text-white' }]
+                    ? [
+                        {
+                          id: 'undecided',
+                          label: d.backToUndecided,
+                          activeCls: 'bg-[#FF9500] text-white',
+                        },
+                      ]
                     : []),
                 ] as Array<{ id: ItemDecision; label: string; activeCls: string }>
               ).map((btn) => {
@@ -395,10 +412,14 @@ export function OrderDetailSheet() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-bold text-[#1C1C1E]">
-                  {shipment.label || '正向包裹'}
+                  {shipment.label || d.parcelFallback}
                 </span>
                 <ShipmentStatusBadge status={shipment.status} />
-                <span className="text-[12px] text-[#8E8E93]">{units} 件</span>
+                {units > 0 && (
+                  <span className="text-[12px] text-[#8E8E93]">
+                    {fmt(dict.inbox.itemsCount, { count: units })}
+                  </span>
+                )}
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
                 {tracking.carrier && (
@@ -411,12 +432,12 @@ export function OrderDetailSheet() {
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 break-all font-mono text-[#007AFF] hover:underline"
                   >
-                    {tracking.trackingNumber || '官网查件'}
+                    {tracking.trackingNumber || d.trackParcel}
                     <ExternalLink className="h-3 w-3 shrink-0" />
                   </a>
                 ) : (
                   <span className="font-mono text-[#8E8E93]">
-                    {tracking.trackingNumber || '暂未填单号'}
+                    {tracking.trackingNumber || dict.app.noTracking}
                   </span>
                 )}
               </div>
@@ -428,7 +449,7 @@ export function OrderDetailSheet() {
                   type="button"
                   onClick={() => setShipmentSheetState({ open: true, editing: shipment })}
                   className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-black/[0.05]"
-                  title="编辑快递"
+                  title={d.editParcelTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -436,7 +457,7 @@ export function OrderDetailSheet() {
                   type="button"
                   onClick={() => deleteShipment(shipment.shipment_id)}
                   className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
-                  title="删除包裹并释放商品"
+                  title={d.deleteParcelTooltip}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -444,7 +465,7 @@ export function OrderDetailSheet() {
             )}
           </div>
 
-          {/* Inline Shipment Status Evolution Stepper (c. 快递状态演进) */}
+          {/* Inline Shipment Status Evolution Stepper */}
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center rounded-full bg-[#E5E5EA]/70 p-0.5 text-[11px] font-semibold">
               {SHIPMENT_STEPS.map((step) => {
@@ -465,22 +486,26 @@ export function OrderDetailSheet() {
                         : 'text-[#6E6E73] hover:text-[#1C1C1E]'
                     }`}
                   >
-                    {SHIPMENT_STATUS_LABELS[step]}
+                    {dict.status.shipment[step]}
                   </button>
                 );
               })}
             </div>
 
             <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-[#8E8E93]">
-              {shipment.ship_date && <span>发 {shipment.ship_date}</span>}
-              {shipment.deliver_date && <span>达 {shipment.deliver_date}</span>}
+              {shipment.ship_date && (
+                <span>{fmt(d.shipDateShort, { date: shipment.ship_date })}</span>
+              )}
+              {shipment.deliver_date && (
+                <span>{fmt(d.deliverDateShort, { date: shipment.deliver_date })}</span>
+              )}
             </div>
           </div>
 
           {/* Batch quick-decision bar when parcel is delivered and items await decision */}
           {isDeliveredPendingDecision && canEdit && groupItems.length > 1 && (
             <div className="mt-2.5 flex items-center gap-2 border-t border-black/[0.05] pt-2.5">
-              <span className="text-[11px] text-[#8E8E93]">整包快捷决策：</span>
+              <span className="text-[11px] text-[#8E8E93]">{d.parcelBatchAction}</span>
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
@@ -492,7 +517,7 @@ export function OrderDetailSheet() {
                 }
                 className="rounded-full bg-[#34C759]/14 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8739]"
               >
-                全部留下
+                {d.parcelKeepAll}
               </button>
               <button
                 type="button"
@@ -506,7 +531,7 @@ export function OrderDetailSheet() {
                 }
                 className="rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6]"
               >
-                整包退货
+                {d.parcelReturnAll}
               </button>
             </div>
           )}
@@ -524,7 +549,7 @@ export function OrderDetailSheet() {
     );
   };
 
-  // Reusable Return Group Card (e. 退货单号 + 退货快递演进 + 退回商品)
+  // Reusable Return Group Card
   const renderReturnCard = (ret: ReturnRecord, boundItems: ItemRecord[]) => {
     const steps = getReturnSteps(ret.return_method);
     const settled = isReturnSettled(ret);
@@ -550,11 +575,15 @@ export function OrderDetailSheet() {
                   ) : (
                     <Mail className="h-4 w-4 text-[#5856D6]" />
                   )}
-                  {ret.return_method === 'in_store' ? '到店退货' : '邮寄退货'}
+                  {ret.return_method === 'in_store'
+                    ? dict.status.returnMethod.in_store
+                    : dict.status.returnMethod.mail}
                 </span>
                 <ReturnStatusBadge status={ret.status} />
                 <span className="text-[12px] font-semibold tabular-nums text-[#5856D6]">
-                  {ret.refund_amount !== null ? formatUsd(ret.refund_amount) : '金额待核对'}
+                  {ret.refund_amount !== null
+                    ? formatUsd(ret.refund_amount)
+                    : dict.inbox.returnTbdAmount}
                 </span>
               </div>
 
@@ -570,7 +599,7 @@ export function OrderDetailSheet() {
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 break-all font-mono text-[#007AFF] hover:underline"
                     >
-                      {tracking.trackingNumber || '查看退货物流'}
+                      {tracking.trackingNumber || d.trackReturn}
                       <ExternalLink className="h-3 w-3 shrink-0" />
                     </a>
                   ) : (
@@ -581,7 +610,7 @@ export function OrderDetailSheet() {
 
               {ret.rma_number && (
                 <p className="mt-0.5 text-[12px] text-[#6E6E73]">
-                  {ret.return_method === 'in_store' ? '门店/凭据：' : 'RMA：'}
+                  {ret.return_method === 'in_store' ? d.storeReceiptLabel : d.rmaLabel}
                   {ret.rma_number}
                 </p>
               )}
@@ -593,7 +622,7 @@ export function OrderDetailSheet() {
                   type="button"
                   onClick={() => setReturnSheetState({ open: true, editing: ret })}
                   className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-black/[0.05]"
-                  title="编辑退货单 / 补充金额与单号"
+                  title={d.editReturnTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -601,7 +630,7 @@ export function OrderDetailSheet() {
                   type="button"
                   onClick={() => deleteReturn(ret.return_id)}
                   className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
-                  title="删除退货单"
+                  title={d.deleteReturnTooltip}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -609,7 +638,7 @@ export function OrderDetailSheet() {
             )}
           </div>
 
-          {/* Return Evolution Stepper (ii. 退货快递演进 — jump-step enabled!) */}
+          {/* Return Evolution Stepper — jump-step enabled */}
           <div className="mt-3 flex flex-wrap gap-1.5">
             {steps.map((step) => {
               const active = ret.status === step;
@@ -633,7 +662,7 @@ export function OrderDetailSheet() {
                       : 'bg-white text-[#48484A] ring-1 ring-black/[0.07] hover:bg-[#F2F2F7]'
                   }`}
                 >
-                  {RETURN_STATUS_LABELS[step]}
+                  {dict.status.returnStatus[step]}
                 </button>
               );
             })}
@@ -643,9 +672,7 @@ export function OrderDetailSheet() {
         {/* Returned items */}
         {boundItems.length > 0 && (
           <div className="divide-y divide-black/[0.06]">
-            {boundItems.map((item) =>
-              renderItemRow(item, { showOriginShipment: true }),
-            )}
+            {boundItems.map((item) => renderItemRow(item, { showOriginShipment: true }))}
           </div>
         )}
       </div>
@@ -659,16 +686,16 @@ export function OrderDetailSheet() {
         onClose={handleClose}
         variant="drawer"
         title={order.merchant}
-        subtitle={`${order.order_date || '无日期'} · ${formatUsd(order.total_amount)}`}
+        subtitle={`${order.order_date || dict.app.noDate} · ${formatUsd(order.total_amount)}`}
         headerAction={
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={copyMarkdownBackup}
               className="rounded-full bg-black/[0.05] px-2.5 py-1.5 text-[12px] font-medium text-[#48484A] hover:bg-black/[0.09]"
-              title="复制为 Markdown 笔记备份"
+              title={d.copyMd}
             >
-              {copiedMd ? '已复制 MD' : '复制 MD'}
+              {copiedMd ? d.copiedMd : d.copyMd}
             </button>
             {canEdit && (
               <button
@@ -676,7 +703,7 @@ export function OrderDetailSheet() {
                 onClick={() => setEditOrderOpen(true)}
                 className="rounded-full bg-[#007AFF]/10 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF] hover:bg-[#007AFF]/15"
               >
-                编辑
+                {dict.app.edit}
               </button>
             )}
           </div>
@@ -697,7 +724,7 @@ export function OrderDetailSheet() {
 
             <div className="mt-3 grid grid-cols-1 gap-2 text-[13px] text-[#6E6E73] sm:grid-cols-2">
               <div className="flex items-center gap-1.5">
-                <span className="text-[#8E8E93]">订单号：</span>
+                <span className="text-[#8E8E93]">{d.orderNoLabel}</span>
                 <span className="truncate font-mono text-[#1C1C1E]">
                   {order.order_number || '—'}
                 </span>
@@ -706,7 +733,7 @@ export function OrderDetailSheet() {
                     type="button"
                     onClick={copyOrderNo}
                     className="rounded-md p-1 text-[#007AFF] hover:bg-[#007AFF]/10"
-                    title="复制订单号"
+                    title={d.copyOrderNo}
                   >
                     {copiedOrderNo ? (
                       <Check className="h-3.5 w-3.5 text-[#34C759]" />
@@ -718,7 +745,9 @@ export function OrderDetailSheet() {
               </div>
               <div className="flex items-center gap-1.5">
                 <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#8E8E93]" />
-                <span className="truncate text-[#1C1C1E]">{order.card || '未填写信用卡'}</span>
+                <span className="truncate text-[#1C1C1E]">
+                  {order.card || dict.app.unknownCard}
+                </span>
               </div>
             </div>
 
@@ -744,7 +773,7 @@ export function OrderDetailSheet() {
                 </span>
                 {windowInfo.reminderDate && (
                   <span className="tabular-nums text-[11px] opacity-80">
-                    N-10 提醒: {windowInfo.reminderDate}
+                    {fmt(dict.returnWindow.reminderPrefix, { date: windowInfo.reminderDate })}
                   </span>
                 )}
               </div>
@@ -760,7 +789,7 @@ export function OrderDetailSheet() {
                 className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#007AFF] active:scale-[0.98]"
               >
                 <Plus className="h-4 w-4" />
-                添加商品
+                {d.addItem}
               </button>
               <button
                 type="button"
@@ -768,7 +797,7 @@ export function OrderDetailSheet() {
                 className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#007AFF] active:scale-[0.98]"
               >
                 <Truck className="h-4 w-4" />
-                添加快递
+                {d.addShipment}
                 {unshippedItemIds.length > 0 && (
                   <span className="rounded-full bg-[#007AFF] px-1.5 text-[10px] text-white">
                     {summary.unshippedUnits}
@@ -781,7 +810,7 @@ export function OrderDetailSheet() {
                 className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#5856D6] active:scale-[0.98]"
               >
                 <RotateCcw className="h-4 w-4" />
-                发起退货
+                {d.startReturn}
               </button>
               <button
                 type="button"
@@ -789,7 +818,7 @@ export function OrderDetailSheet() {
                 className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#3A3A3C] active:scale-[0.98]"
               >
                 <Upload className="h-4 w-4" />
-                上传附件
+                {d.uploadFile}
               </button>
               <input
                 ref={fileInputRef}
@@ -804,7 +833,7 @@ export function OrderDetailSheet() {
           {/* View Mode Switcher: Unified Lifecycle Groups (Default) vs Flat Multi-select */}
           <div className="flex items-center justify-between gap-2">
             <h3 className="px-1 text-[13px] font-semibold text-[#6E6E73]">
-              商品与物流演进（共 {summary.totalUnits} 件）
+              {fmt(d.lifecycleTitle, { units: summary.totalUnits })}
             </h3>
             <div className="grid grid-cols-2 rounded-[9px] bg-[#E5E5EA]/70 p-0.5 text-[12px] font-medium">
               <button
@@ -819,7 +848,7 @@ export function OrderDetailSheet() {
                     : 'text-[#6E6E73]'
                 }`}
               >
-                按状态/单号分组
+                {d.viewGrouped}
               </button>
               <button
                 type="button"
@@ -830,7 +859,7 @@ export function OrderDetailSheet() {
                     : 'text-[#6E6E73]'
                 }`}
               >
-                平铺多选
+                {d.viewFlat}
               </button>
             </div>
           </div>
@@ -840,7 +869,9 @@ export function OrderDetailSheet() {
             <section className="space-y-2.5">
               {canEdit && selectedItemIds.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#1C1C1E] p-2.5 text-[12px] text-white shadow-md">
-                  <span className="px-1.5 font-medium">已选 {selectedItemIds.length} 项：</span>
+                  <span className="px-1.5 font-medium">
+                    {fmt(d.bulkSelected, { count: selectedItemIds.length })}
+                  </span>
                   <button
                     type="button"
                     onClick={async () => {
@@ -849,7 +880,7 @@ export function OrderDetailSheet() {
                     }}
                     className="rounded-lg bg-[#34C759] px-2.5 py-1 font-semibold text-white"
                   >
-                    留下
+                    {dict.status.decision.keep}
                   </button>
                   <button
                     type="button"
@@ -863,7 +894,7 @@ export function OrderDetailSheet() {
                     }}
                     className="rounded-lg bg-[#007AFF] px-2.5 py-1 font-semibold text-white"
                   >
-                    分配快递
+                    {d.bulkAssignParcel}
                   </button>
                   <button
                     type="button"
@@ -877,7 +908,7 @@ export function OrderDetailSheet() {
                     }}
                     className="rounded-lg bg-[#5856D6] px-2.5 py-1 font-semibold text-white"
                   >
-                    发起退货
+                    {d.startReturn}
                   </button>
                   <button
                     type="button"
@@ -887,13 +918,15 @@ export function OrderDetailSheet() {
                     }}
                     className="ml-auto rounded-lg bg-[#FF3B30] px-2.5 py-1 font-semibold text-white"
                   >
-                    删除
+                    {dict.app.delete}
                   </button>
                 </div>
               )}
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
                 {items.length === 0 ? (
-                  <div className="px-4 py-8 text-center text-[13px] text-[#8E8E93]">暂无商品</div>
+                  <div className="px-4 py-8 text-center text-[13px] text-[#8E8E93]">
+                    {d.emptyOrder}
+                  </div>
                 ) : (
                   items.map((item) =>
                     renderItemRow(item, {
@@ -908,13 +941,13 @@ export function OrderDetailSheet() {
           ) : (
             /* UNIFIED LIFECYCLE & TRACKING-NUMBER GROUPED VIEW */
             <div className="space-y-5">
-              {/* Group A: 待寄出 (Unshipped items + pending shipments) */}
+              {/* Group A: Unshipped */}
               {(lifecycleGroups.unshippedItems.length > 0 ||
                 lifecycleGroups.pendingShipmentGroups.length > 0) && (
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between px-1">
                     <h4 className="text-[12px] font-bold uppercase tracking-wide text-[#8E8E93]">
-                      待寄出（{summary.unshippedUnits} 件）
+                      {fmt(d.groupUnshipped, { units: summary.unshippedUnits })}
                     </h4>
                     {canEdit && lifecycleGroups.unshippedItems.length > 0 && (
                       <button
@@ -928,7 +961,7 @@ export function OrderDetailSheet() {
                         }
                         className="text-[12px] font-semibold text-[#007AFF]"
                       >
-                        + 分配快递单号
+                        {d.assignTracking}
                       </button>
                     )}
                   </div>
@@ -936,7 +969,7 @@ export function OrderDetailSheet() {
                   {lifecycleGroups.unshippedItems.length > 0 && (
                     <div className="ios-card overflow-hidden">
                       <div className="flex items-center justify-between border-b border-black/[0.06] bg-[#FAFAFC] px-4 py-2.5 text-[12px] text-[#6E6E73]">
-                        <span>尚未出快递单号</span>
+                        <span>{d.noTrackingYet}</span>
                         {canEdit && (
                           <button
                             type="button"
@@ -949,7 +982,7 @@ export function OrderDetailSheet() {
                             }
                             className="rounded-full bg-[#007AFF] px-2.5 py-0.5 text-[11px] font-semibold text-white"
                           >
-                            填写快递
+                            {d.addTrackingBtn}
                           </button>
                         )}
                       </div>
@@ -965,11 +998,13 @@ export function OrderDetailSheet() {
                 </section>
               )}
 
-              {/* Group B: 运输中 · 按正向快递单号分组 */}
+              {/* Group B: In Transit · By Tracking */}
               {lifecycleGroups.inTransitShipmentGroups.length > 0 && (
                 <section className="space-y-2.5">
                   <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#007AFF]">
-                    运输中 · 按快递单号（{lifecycleGroups.inTransitShipmentGroups.length} 个包裹）
+                    {fmt(d.groupInTransit, {
+                      count: lifecycleGroups.inTransitShipmentGroups.length,
+                    })}
                   </h4>
                   {lifecycleGroups.inTransitShipmentGroups.map(({ shipment, items: gItems }) =>
                     renderShipmentCard(shipment, gItems, false),
@@ -977,11 +1012,13 @@ export function OrderDetailSheet() {
                 </section>
               )}
 
-              {/* Group C: 已送达 · 待决定（留/退）· 按正向快递单号分组 */}
+              {/* Group C: Delivered · Decide */}
               {lifecycleGroups.deliveredUndecidedGroups.length > 0 && (
                 <section className="space-y-2.5">
                   <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#FF9500]">
-                    已送达 · 待试穿决定（{lifecycleGroups.deliveredUndecidedGroups.length} 个包裹）
+                    {fmt(d.groupDeliveredDecide, {
+                      count: lifecycleGroups.deliveredUndecidedGroups.length,
+                    })}
                   </h4>
                   {lifecycleGroups.deliveredUndecidedGroups.map(({ shipment, items: gItems }) =>
                     renderShipmentCard(shipment, gItems, true),
@@ -989,23 +1026,25 @@ export function OrderDetailSheet() {
                 </section>
               )}
 
-              {/* Group E: 选择退货（待建退货单 + 按退货单号/门店分组 + 退货快递演进） */}
+              {/* Group E: Returns */}
               {(lifecycleGroups.unfiledReturnItems.length > 0 ||
                 lifecycleGroups.activeReturnGroups.length > 0 ||
                 lifecycleGroups.settledReturnGroups.length > 0) && (
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between px-1">
                     <h4 className="text-[12px] font-bold uppercase tracking-wide text-[#5856D6]">
-                      退货流程（{summary.returnUnits} 件 · {returns.length} 笔退货单）
+                      {fmt(d.groupReturns, {
+                        units: summary.returnUnits,
+                        count: returns.length,
+                      })}
                     </h4>
                   </div>
 
-                  {/* Unfiled return items -> needs Return Tracking / Store Return */}
                   {lifecycleGroups.unfiledReturnItems.length > 0 && (
                     <div className="ios-card overflow-hidden ring-1 ring-[#5856D6]/25">
                       <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-[#5856D6]/[0.08] px-4 py-2.5">
                         <span className="text-[13px] font-semibold text-[#5856D6]">
-                          待填写退货单 / 选择到店退货
+                          {d.unfiledReturnsHeader}
                         </span>
                         {canEdit && (
                           <button
@@ -1021,7 +1060,7 @@ export function OrderDetailSheet() {
                             }
                             className="shrink-0 rounded-full bg-[#5856D6] px-3 py-1 text-[12px] font-semibold text-white"
                           >
-                            创建退货单
+                            {d.createReturnRecord}
                           </button>
                         )}
                       </div>
@@ -1036,19 +1075,17 @@ export function OrderDetailSheet() {
                     </div>
                   )}
 
-                  {/* Active return cards */}
                   {lifecycleGroups.activeReturnGroups.map(({ ret, items: rItems }) =>
                     renderReturnCard(ret, rItems),
                   )}
 
-                  {/* Settled (refunded) return cards */}
                   {lifecycleGroups.settledReturnGroups.map(({ ret, items: rItems }) =>
                     renderReturnCard(ret, rItems),
                   )}
                 </section>
               )}
 
-              {/* Group D: 已自留（留下组） */}
+              {/* Group D: Kept */}
               {lifecycleGroups.keptItems.length > 0 && (
                 <section className="space-y-2">
                   <button
@@ -1058,7 +1095,7 @@ export function OrderDetailSheet() {
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <PackageCheck className="h-4 w-4" />
-                      已自留（{summary.keepUnits} 件）
+                      {fmt(d.groupKept, { units: summary.keepUnits })}
                     </span>
                     {keptExpanded ? (
                       <ChevronUp className="h-4 w-4" />
@@ -1079,11 +1116,11 @@ export function OrderDetailSheet() {
                 </section>
               )}
 
-              {/* Cancelled items (if any) */}
+              {/* Cancelled items */}
               {lifecycleGroups.cancelledItems.length > 0 && (
                 <section className="space-y-2">
                   <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#FF3B30]">
-                    已取消商品（{lifecycleGroups.cancelledItems.length} 条）
+                    {fmt(d.groupCancelled, { count: lifecycleGroups.cancelledItems.length })}
                   </h4>
                   <div className="ios-card divide-y divide-black/[0.06] overflow-hidden opacity-80">
                     {lifecycleGroups.cancelledItems.map((item) =>
@@ -1093,7 +1130,7 @@ export function OrderDetailSheet() {
                 </section>
               )}
 
-              {/* Settled forward shipment archive (keeps historical tracking links accessible!) */}
+              {/* Completed Forward Parcels */}
               {lifecycleGroups.settledShipments.length > 0 && (
                 <section>
                   <button
@@ -1103,7 +1140,9 @@ export function OrderDetailSheet() {
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <CheckCircle2 className="h-3.5 w-3.5 text-[#34C759]" />
-                      已完成正向快递记录（{lifecycleGroups.settledShipments.length} 个包裹）
+                      {fmt(d.completedShipments, {
+                        count: lifecycleGroups.settledShipments.length,
+                      })}
                     </span>
                     {settledShipmentsExpanded ? (
                       <ChevronUp className="h-4 w-4" />
@@ -1123,7 +1162,7 @@ export function OrderDetailSheet() {
 
               {items.length === 0 && shipments.length === 0 && returns.length === 0 && (
                 <div className="ios-card px-4 py-8 text-center text-[13px] text-[#8E8E93]">
-                  暂无商品记录，点击上方「添加商品」开始追踪
+                  {d.emptyOrder}
                 </div>
               )}
             </div>
@@ -1133,7 +1172,7 @@ export function OrderDetailSheet() {
           <section>
             <div className="mb-2 flex items-center justify-between px-1">
               <h3 className="text-[13px] font-semibold text-[#6E6E73]">
-                附件（发票 / 退货面单 / 二维码 · {attachments.length}）
+                {fmt(d.attachmentsTitle, { count: attachments.length })}
               </h3>
               {canEdit && (
                 <button
@@ -1141,13 +1180,13 @@ export function OrderDetailSheet() {
                   onClick={() => fileInputRef.current?.click()}
                   className="text-[13px] font-semibold text-[#007AFF]"
                 >
-                  + 上传文件
+                  {d.uploadBtn}
                 </button>
               )}
             </div>
             {attachments.length === 0 ? (
               <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">
-                暂无附件（上传后自动归档至该订单 Drive 专属子目录）
+                {d.attachmentsEmpty}
               </div>
             ) : (
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
@@ -1176,7 +1215,7 @@ export function OrderDetailSheet() {
                           rel="noreferrer"
                           className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#007AFF]/10 px-2.5 py-1 text-[12px] font-semibold text-[#007AFF]"
                         >
-                          查看
+                          {d.viewAttachment}
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
@@ -1197,25 +1236,25 @@ export function OrderDetailSheet() {
                   className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-white py-3 text-[14px] font-semibold text-[#FF3B30] shadow-sm ring-1 ring-black/[0.06] hover:bg-[#FF3B30]/[0.04]"
                 >
                   <Trash2 className="h-4 w-4" />
-                  删除此订单
+                  {d.deleteOrder}
                 </button>
               ) : (
                 <div className="flex items-center justify-between gap-3 rounded-2xl bg-[#FF3B30]/10 p-3.5 text-[13px] text-[#D70015]">
-                  <span className="font-medium">将同时删除关联商品、包裹与退货记录</span>
+                  <span className="font-medium">{d.deleteOrderWarn}</span>
                   <div className="flex shrink-0 gap-2">
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteOrder(false)}
                       className="rounded-lg bg-white px-3 py-1.5 text-[12px] font-medium text-[#3A3A3C]"
                     >
-                      取消
+                      {dict.app.cancel}
                     </button>
                     <button
                       type="button"
                       onClick={() => deleteOrder(order.order_id)}
                       className="rounded-lg bg-[#FF3B30] px-3 py-1.5 text-[12px] font-semibold text-white"
                     >
-                      确认删除
+                      {dict.app.confirmDelete}
                     </button>
                   </div>
                 </div>

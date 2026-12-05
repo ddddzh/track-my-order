@@ -46,7 +46,7 @@ async function driveFetch<T>(
   }
 
   if (!res.ok) {
-    let message = `Drive API 错误 (${res.status})`;
+    let message = `Drive API error (${res.status})`;
     try {
       const errBody = (await res.json()) as { error?: { message?: string } };
       if (errBody?.error?.message) {

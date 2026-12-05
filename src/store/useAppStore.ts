@@ -51,6 +51,7 @@ import {
   type NewOrderInput,
 } from '../services/workspaceService';
 import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
+import { fmt, getDict } from '../i18n';
 
 export type ActiveTab = 'inbox' | 'orders' | 'refunds' | 'settings';
 
@@ -216,8 +217,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           userProfile: redirected.profile,
           sessionExpired: false,
           toastMessage: redirected.profile
-            ? `已登录 ${redirected.profile.email}`
-            : 'Google 授权成功',
+            ? fmt(getDict().messages.signedInAs, { email: redirected.profile.email })
+            : getDict().messages.signedInOk,
         });
         await get().refreshDiscoveredWorkspaces();
         return;
@@ -250,7 +251,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   signInWithGoogle: async (preferRedirect = false) => {
-    set({ busyMessage: '正在连接 Google 账号...', errorMessage: null });
+    set({ busyMessage: getDict().messages.connectingGoogle, errorMessage: null });
     try {
       const { profile } = await requestGoogleAccessToken({
         interactive: true,
@@ -261,7 +262,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         isAuthenticated: true,
         userProfile: profile,
         sessionExpired: false,
-        toastMessage: profile ? `已登录 ${profile.email}` : 'Google 授权成功',
+        toastMessage: profile
+          ? fmt(getDict().messages.signedInAs, { email: profile.email })
+          : getDict().messages.signedInOk,
       });
       await get().refreshDiscoveredWorkspaces();
     } catch (err) {
@@ -273,7 +276,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   reconnectGoogle: async () => {
-    set({ busyMessage: '正在重新授权 Google 会话...', errorMessage: null });
+    set({ busyMessage: getDict().messages.reconnecting, errorMessage: null });
     try {
       const { profile } = await requestGoogleAccessToken({
         interactive: true,
@@ -283,7 +286,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         isAuthenticated: true,
         userProfile: profile ?? get().userProfile,
         sessionExpired: false,
-        toastMessage: 'Google 会话已续期',
+        toastMessage: getDict().messages.sessionRefreshed,
       });
     } catch (err) {
       const { message } = handleErrorMessage(err);
@@ -304,7 +307,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeWorkspace: null,
       snapshot: null,
       selectedOrderId: null,
-      toastMessage: '已退出 Google 账号',
+      toastMessage: getDict().messages.signedOut,
     });
   },
 
@@ -337,12 +340,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       snapshot,
       selectedOrderId: null,
-      toastMessage: '已重置为 4 个真实示例订单',
+      toastMessage: getDict().messages.demoReset,
     });
   },
 
   createWorkspaceInPickedFolder: async (customName?: string) => {
-    set({ busyMessage: '请在弹窗中选择目标 Google Drive 文件夹...', errorMessage: null });
+    set({ busyMessage: getDict().messages.pickingFolder, errorMessage: null });
     try {
       const folder = await pickDriveFolder();
       if (!folder) {
@@ -351,7 +354,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       set({
-        busyMessage: `正在文件夹「${folder.name}」中初始化数据库与附件目录...`,
+        busyMessage: fmt(getDict().messages.initializingFolder, { name: folder.name }),
       });
       const { workspace, snapshot } = await createGoogleFolderWorkspace({
         rootFolderId: folder.id,
@@ -365,7 +368,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot,
         activeTab: 'inbox',
         recentWorkspaces: loadRecentWorkspaces(),
-        toastMessage: `已在「${folder.name}」创建订单数据库`,
+        toastMessage: fmt(getDict().messages.createdDbInFolder, { name: folder.name }),
       });
       await get().refreshDiscoveredWorkspaces();
     } catch (err) {
@@ -377,7 +380,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createQuickWorkspaceFolder: async (folderName: string) => {
-    set({ busyMessage: `正在云盘创建「${folderName || 'OrderVault'}」目录并建库...`, errorMessage: null });
+    set({
+      busyMessage: fmt(getDict().messages.creatingQuickFolder, {
+        name: folderName || 'OrderVault',
+      }),
+      errorMessage: null,
+    });
     try {
       const { workspace, snapshot } = await createQuickGoogleFolderWorkspace(folderName);
       window.location.hash = `#/db/${workspace.id}`;
@@ -386,7 +394,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot,
         activeTab: 'inbox',
         recentWorkspaces: loadRecentWorkspaces(),
-        toastMessage: `已创建数据库「${workspace.name}」`,
+        toastMessage: fmt(getDict().messages.createdQuickDb, { name: workspace.name }),
       });
       await get().refreshDiscoveredWorkspaces();
     } catch (err) {
@@ -398,7 +406,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openWorkspaceViaPicker: async () => {
-    set({ busyMessage: '请在弹窗中选择订单数据库 Sheet...', errorMessage: null });
+    set({ busyMessage: getDict().messages.pickingSheet, errorMessage: null });
     try {
       const file = await pickDriveSpreadsheet();
       if (!file) {
@@ -414,7 +422,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openGoogleWorkspaceById: async (spreadsheetId: string) => {
-    set({ busyMessage: '正在同步数据库...', errorMessage: null });
+    set({ busyMessage: getDict().messages.syncingDb, errorMessage: null });
     try {
       const { workspace, snapshot } = await openGoogleWorkspace(spreadsheetId);
       window.location.hash = `#/db/${workspace.id}`;
@@ -424,8 +432,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         recentWorkspaces: loadRecentWorkspaces(),
         selectedOrderId: null,
         toastMessage: workspace.canEdit
-          ? `已打开「${workspace.name}」`
-          : `已以只读模式打开「${workspace.name}」`,
+          ? fmt(getDict().messages.openedDb, { name: workspace.name })
+          : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -439,7 +447,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const ws = get().activeWorkspace;
     if (!ws) return;
     if (ws.mode === 'demo') {
-      set({ snapshot: loadDemoSnapshot(), toastMessage: '已刷新' });
+      set({ snapshot: loadDemoSnapshot(), toastMessage: getDict().messages.refreshed });
       return;
     }
     await get().openGoogleWorkspaceById(ws.id);
@@ -453,7 +461,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   addOrder: async (input) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
-    set({ busyMessage: '正在保存新订单...', errorMessage: null });
+    set({ busyMessage: getDict().messages.savingOrder, errorMessage: null });
     try {
       const { order, items, nextMeta } = await persistNewOrder(activeWorkspace, snapshot, input);
       const nextSnapshot: DatabaseSnapshot = {
@@ -467,7 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot: nextSnapshot,
         selectedOrderId: order.order_id,
         newOrderSheetOpen: false,
-        toastMessage: `已创建 ${order.merchant} 订单`,
+        toastMessage: fmt(getDict().messages.createdOrder, { merchant: order.merchant }),
       });
       return order.order_id;
     } catch (err) {
@@ -484,7 +492,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || parsedOrders.length === 0) {
       return 0;
     }
-    set({ busyMessage: `正在批量导入 ${parsedOrders.length} 笔 Markdown 订单...`, errorMessage: null });
+    set({
+      busyMessage: fmt(getDict().messages.importingOrders, { count: parsedOrders.length }),
+      errorMessage: null,
+    });
     try {
       const { orders, items, shipments, returns, nextMeta } = await persistImportedMarkdownOrders(
         activeWorkspace,
@@ -504,7 +515,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot: nextSnapshot,
         importSheetOpen: false,
         selectedOrderId: orders.length === 1 ? orders[0].order_id : get().selectedOrderId,
-        toastMessage: `已导入 ${orders.length} 笔订单（${items.length} 条商品 · ${shipments.length} 个包裹）`,
+        toastMessage: fmt(getDict().messages.importedOrders, {
+          orders: orders.length,
+          items: items.length,
+          shipments: shipments.length,
+        }),
       });
       return orders.length;
     } catch (err) {
@@ -522,7 +537,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const existing = snapshot.orders.find((o) => o.order_id === orderId);
     if (!existing) return;
 
-    set({ busyMessage: '正在更新订单信息...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingOrder, errorMessage: null });
     try {
       const { order, nextMeta } = await persistUpdateOrder(activeWorkspace, snapshot, existing, patch);
       const nextSnapshot: DatabaseSnapshot = {
@@ -531,7 +546,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         orders: snapshot.orders.map((o) => (o.order_id === orderId ? order : o)),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '订单信息已更新' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedOrder });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -543,7 +558,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteOrder: async (orderId) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
-    set({ busyMessage: '正在删除订单...', errorMessage: null });
+    set({ busyMessage: getDict().messages.deletingOrder, errorMessage: null });
     try {
       await persistDeleteOrderCascade(activeWorkspace, snapshot, orderId);
       const nextSnapshot: DatabaseSnapshot = {
@@ -558,7 +573,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         snapshot: nextSnapshot,
         selectedOrderId: get().selectedOrderId === orderId ? null : get().selectedOrderId,
-        toastMessage: '订单已删除',
+        toastMessage: getDict().messages.deletedOrder,
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -571,7 +586,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   addItemsToOrder: async (orderId, newItems) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
-    set({ busyMessage: '正在添加商品...', errorMessage: null });
+    set({ busyMessage: getDict().messages.addingItems, errorMessage: null });
     try {
       const created = await persistAddItemsToOrder(activeWorkspace, orderId, newItems);
       const nextSnapshot: DatabaseSnapshot = {
@@ -579,7 +594,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: [...snapshot.items, ...created],
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: `已添加 ${created.length} 条商品` });
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.addedItems, { count: created.length }),
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -597,7 +615,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const siblingIdSet = new Set(syncImageToSiblingIds);
     const siblings = snapshot.items.filter((i) => siblingIdSet.has(i.item_id));
 
-    set({ busyMessage: '正在保存商品修改...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingItem, errorMessage: null });
     try {
       const updatedRows = await persistUpdateItem(activeWorkspace, existing, patch, siblings);
       const updatedMap = new Map(updatedRows.map((u) => [u.item_id, u]));
@@ -610,8 +628,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot: nextSnapshot,
         toastMessage:
           updatedRows.length > 1
-            ? `商品已更新，图片已同步至其余 ${updatedRows.length - 1} 个同款尺码`
-            : '商品已更新',
+            ? fmt(getDict().messages.updatedItemSyncedImage, { count: updatedRows.length - 1 })
+            : getDict().messages.updatedItem,
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -625,7 +643,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     const order = orderId ? snapshot.orders.find((o) => o.order_id === orderId) : undefined;
-    set({ busyMessage: '正在处理并上传商品图片...', errorMessage: null });
+    set({ busyMessage: getDict().messages.uploadingImage, errorMessage: null });
     try {
       const { imageUrl, updatedOrder, updatedMeta } = await persistUploadItemImage(
         activeWorkspace,
@@ -644,7 +662,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         syncDemoIfNeeded(activeWorkspace, nextSnapshot);
         set({ snapshot: nextSnapshot });
       }
-      set({ toastMessage: '商品图片已就绪' });
+      set({ toastMessage: getDict().messages.imageReady });
       return imageUrl;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -659,7 +677,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || itemIds.length === 0) return;
     const idSet = new Set(itemIds);
-    set({ busyMessage: '正在删除商品...', errorMessage: null });
+    set({ busyMessage: getDict().messages.deletingItems, errorMessage: null });
     try {
       await persistDeleteItems(activeWorkspace, itemIds);
       const nextSnapshot: DatabaseSnapshot = {
@@ -667,7 +685,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.filter((i) => !idSet.has(i.item_id)),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: `已删除 ${itemIds.length} 条商品` });
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.deletedItems, { count: itemIds.length }),
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -683,7 +704,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const targets = snapshot.items.filter((i) => idSet.has(i.item_id));
     if (targets.length === 0) return;
 
-    set({ busyMessage: '正在保存商品决策...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingDecisions, errorMessage: null });
     try {
       const updated = await persistItemDecisions(activeWorkspace, targets, decision);
       const updatedMap = new Map(updated.map((u) => [u.item_id, u]));
@@ -692,7 +713,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '商品状态已更新' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedDecisions });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -704,7 +725,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   createShipmentForOrder: async (orderId, input, bindings) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
-    set({ busyMessage: '正在添加正向快递...', errorMessage: null });
+    set({ busyMessage: getDict().messages.creatingShipment, errorMessage: null });
     try {
       const { shipment, updatedItems, splitNewItems } = await persistCreateShipmentWithBinding(
         activeWorkspace,
@@ -723,8 +744,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot: nextSnapshot,
         toastMessage:
           splitNewItems.length > 0
-            ? `已添加包裹并自动拆分 ${splitNewItems.length} 项剩余数量`
-            : '已添加快递包裹',
+            ? fmt(getDict().messages.createdShipmentSplit, { count: splitNewItems.length })
+            : getDict().messages.createdShipment,
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -740,7 +761,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const existing = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
     if (!existing) return;
 
-    set({ busyMessage: '正在更新快递信息...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingShipment, errorMessage: null });
     try {
       const updated = await persistUpdateShipment(activeWorkspace, existing, patch);
       const nextSnapshot: DatabaseSnapshot = {
@@ -748,7 +769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '快递信息已保存' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedShipment });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -763,7 +784,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const target = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
     if (!target) return;
 
-    set({ busyMessage: '正在更新物流状态...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingShipmentStatus, errorMessage: null });
     try {
       const updated = await persistShipmentStatusChange(activeWorkspace, target, status, date);
       const nextSnapshot: DatabaseSnapshot = {
@@ -771,7 +792,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: status === 'delivered' ? '已标记送达' : '物流状态已更新' });
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          status === 'delivered'
+            ? getDict().messages.markedDelivered
+            : getDict().messages.updatedShipmentStatus,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -785,7 +812,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const boundItems = snapshot.items.filter((i) => i.shipment_id === shipmentId);
 
-    set({ busyMessage: '正在删除快递包裹...', errorMessage: null });
+    set({ busyMessage: getDict().messages.deletingShipment, errorMessage: null });
     try {
       const unbound = await persistDeleteShipment(activeWorkspace, shipmentId, boundItems);
       const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
@@ -795,7 +822,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '已删除包裹并释放商品归属' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedShipment });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -807,7 +834,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   createReturnForOrder: async (orderId, input, bindings) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
-    set({ busyMessage: '正在创建退货单...', errorMessage: null });
+    set({ busyMessage: getDict().messages.creatingReturn, errorMessage: null });
     try {
       const { ret, updatedItems, splitNewItems } = await persistCreateReturnWithBinding(
         activeWorkspace,
@@ -826,8 +853,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot: nextSnapshot,
         toastMessage:
           splitNewItems.length > 0
-            ? `已创建退货单并自动拆分 ${splitNewItems.length} 项剩余数量`
-            : '已创建退货单',
+            ? fmt(getDict().messages.createdReturnSplit, { count: splitNewItems.length })
+            : getDict().messages.createdReturn,
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -843,7 +870,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const existing = snapshot.returns.find((r) => r.return_id === returnId);
     if (!existing) return;
 
-    set({ busyMessage: '正在更新退货单...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingReturn, errorMessage: null });
     try {
       const updated = await persistUpdateReturn(activeWorkspace, existing, patch);
       const nextSnapshot: DatabaseSnapshot = {
@@ -851,7 +878,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '退货单已更新' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedReturn });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -866,7 +893,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const target = snapshot.returns.find((r) => r.return_id === returnId);
     if (!target) return;
 
-    set({ busyMessage: '正在更新退货进度...', errorMessage: null });
+    set({ busyMessage: getDict().messages.updatingReturnStatus, errorMessage: null });
     try {
       const updated = await persistReturnStatusChange(activeWorkspace, target, status, options);
       const nextSnapshot: DatabaseSnapshot = {
@@ -876,7 +903,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
-        toastMessage: status === 'refunded' ? '已确认退款并完结' : '退货进度已更新',
+        toastMessage:
+          status === 'refunded'
+            ? getDict().messages.markedRefunded
+            : getDict().messages.updatedReturnStatus,
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -891,7 +921,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const boundItems = snapshot.items.filter((i) => i.return_id === returnId);
 
-    set({ busyMessage: '正在删除退货单...', errorMessage: null });
+    set({ busyMessage: getDict().messages.deletingReturn, errorMessage: null });
     try {
       const unbound = await persistDeleteReturn(activeWorkspace, returnId, boundItems);
       const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
@@ -901,7 +931,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: '已删除退货单' });
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedReturn });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -916,7 +946,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const order = snapshot.orders.find((o) => o.order_id === orderId);
     if (!order) return;
 
-    set({ busyMessage: `正在上传「${options.file.name}」...`, errorMessage: null });
+    set({
+      busyMessage: fmt(getDict().messages.uploadingAttachment, { name: options.file.name }),
+      errorMessage: null,
+    });
     try {
       const { attachment, updatedOrder, updatedMeta } = await persistUploadOrderAttachment(
         activeWorkspace,
@@ -936,7 +969,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         attachments: [...snapshot.attachments, attachment],
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: `已上传「${attachment.file_name}」` });
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.uploadedAttachment, { name: attachment.file_name }),
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });

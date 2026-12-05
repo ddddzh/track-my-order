@@ -23,14 +23,14 @@ function loadGooglePickerApi(): Promise<void> {
     const loadPickerModule = () => {
       if (!window.gapi?.load) {
         gapiPickerPromise = null;
-        reject(new Error('Google API Loader 加载异常'));
+        reject(new Error('Google API loader failed to initialize.'));
         return;
       }
       window.gapi.load('picker', {
         callback: () => resolve(),
         onerror: () => {
           gapiPickerPromise = null;
-          reject(new Error('Google Picker 模块加载失败'));
+          reject(new Error('Failed to load Google Picker module.'));
         },
       });
     };
@@ -47,7 +47,7 @@ function loadGooglePickerApi(): Promise<void> {
     script.onload = loadPickerModule;
     script.onerror = () => {
       gapiPickerPromise = null;
-      reject(new Error('加载 Google Picker 脚本失败，请检查网络连接。'));
+      reject(new Error('Failed to load Google Picker script. Check your network connection.'));
     };
     document.head.appendChild(script);
   });
@@ -61,13 +61,13 @@ async function openPicker(
 ): Promise<PickedDriveItem | null> {
   const { clientId, apiKey } = getGoogleCredentials();
   if (!apiKey) {
-    throw new Error('尚未配置 Google Picker API Key，请先点击「Google 配置」填写 API Key。');
+    throw new Error('Google Picker API Key is not configured. Open API Config to set it up.');
   }
 
   const [accessToken] = await Promise.all([getValidAccessToken(), loadGooglePickerApi()]);
   const pickerNs = window.google?.picker;
   if (!pickerNs) {
-    throw new Error('Google Picker 初始化失败');
+    throw new Error('Google Picker failed to initialize.');
   }
 
   const appId = extractGoogleAppId(clientId);
@@ -111,7 +111,7 @@ async function openPicker(
  * and `attachments/` subfolder inside the selected folder.
  */
 export async function pickDriveFolder(
-  title = '选择一个 Google Drive 文件夹作为订单数据库目录',
+  title = 'Select a Google Drive folder for your OrderVault database',
 ): Promise<PickedDriveItem | null> {
   return openPicker((pickerNs, builder) => {
     const myFolders = new pickerNs.DocsView(pickerNs.ViewId.FOLDERS)
@@ -134,7 +134,7 @@ export async function pickDriveFolder(
  * Used to open an existing database Sheet or a collaborator-shared database.
  */
 export async function pickDriveSpreadsheet(
-  title = '选择已有或他人共享的订单数据库 Google Sheet',
+  title = 'Select an existing or shared OrderVault Google Sheet',
 ): Promise<PickedDriveItem | null> {
   return openPicker((pickerNs, builder) => {
     const mySheets = new pickerNs.DocsView(pickerNs.ViewId.SPREADSHEETS)
@@ -155,7 +155,7 @@ export async function pickDriveSpreadsheet(
  * pre-existing Drive files as order/return attachments under `drive.file`.
  */
 export async function pickDriveAttachmentFile(
-  title = '从 Google Drive 选取已有文件关联为附件',
+  title = 'Pick a Google Drive file to link as an attachment',
 ): Promise<PickedDriveItem | null> {
   return openPicker((pickerNs, builder) => {
     const docsView = new pickerNs.DocsView(pickerNs.ViewId.DOCS).setIncludeFolders(true);

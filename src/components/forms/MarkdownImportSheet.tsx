@@ -14,7 +14,7 @@ import {
   parseMarkdownOrders,
   type ParsedMarkdownOrder,
 } from '../../lib/markdownImporter';
-import { RETURN_STATUS_LABELS } from '../../lib/statusEngine';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 
@@ -72,6 +72,7 @@ function findSimilarCard(card: string, savedCards: string[]): string | null {
 }
 
 export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps) {
+  const { locale, dict, fmt } = useI18n();
   const { snapshot, busyMessage, importMarkdownOrders } = useAppStore();
   const [rawText, setRawText] = useState('');
   const [excludedIndexes, setExcludedIndexes] = useState<Record<number, boolean>>({});
@@ -91,7 +92,10 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
     setExpandedIndexes({});
   }, [open]);
 
-  const parsedOrders = useMemo(() => parseMarkdownOrders(rawText), [rawText]);
+  const parsedOrders = useMemo(() => {
+    void locale;
+    return parseMarkdownOrders(rawText);
+  }, [rawText, locale]);
 
   const existingOrderKeys = useMemo(() => {
     const set = new Set<string>();
@@ -140,14 +144,15 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
     (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
     0,
   );
+  const f = dict.forms.markdownImport;
 
   return (
     <SheetModal
       open={open}
       onClose={onClose}
       variant="drawer"
-      title="Markdown 笔记导入"
-      subtitle="粘贴 1 篇或多篇 # Order / # Shipping / # Return 手动笔记，自动解析多包裹与占位符"
+      title={f.title}
+      subtitle={f.subtitle}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -155,7 +160,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="button"
@@ -164,8 +169,11 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
             {finalOrdersToImport.length > 0
-              ? `导入 ${finalOrdersToImport.length} 笔订单（${totalUnitsSelected} 件商品）`
-              : '等待解析有效订单'}
+              ? fmt(f.submitReady, {
+                  orders: finalOrdersToImport.length,
+                  units: totalUnitsSelected,
+                })
+              : f.submitEmpty}
           </button>
         </div>
       }
@@ -175,7 +183,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
         <section>
           <div className="mb-1.5 flex items-center justify-between px-1">
             <span className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-              粘贴 Markdown 文本（支持一次粘贴多单）
+              {f.pasteHeader}
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -184,7 +192,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                 className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2.5 py-1 text-[12px] font-semibold text-[#007AFF]"
               >
                 <Upload className="h-3 w-3" />
-                选 .md 文件
+                {f.pickFiles}
               </button>
               <button
                 type="button"
@@ -192,7 +200,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                 className="inline-flex items-center gap-1 rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-medium text-[#48484A] hover:bg-[#E5E5EA]"
               >
                 <FileText className="h-3 w-3" />
-                填入示例
+                {f.loadSample}
               </button>
               <input
                 ref={fileInputRef}
@@ -210,7 +218,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
               rows={8}
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
-              placeholder={`直接粘贴你的手动订单笔记，例如：\n# Order\n## Merchant\nnike.com\n## Order Number\nC01630469625\n...`}
+              placeholder={f.placeholder}
               className="w-full resize-y bg-transparent font-mono text-[13px] leading-relaxed text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
             />
           </div>
@@ -219,7 +227,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
         {/* Live Parsed Preview */}
         {rawText.trim() && parsedOrders.length === 0 && (
           <div className="rounded-2xl bg-[#FF9500]/12 p-4 text-[13px] text-[#9E5200]">
-            暂未识别到 <code># Order</code> 订单块。请确认粘贴内容包含 <code># Order</code> 标题。
+            {f.noOrderFound}
           </div>
         )}
 
@@ -227,7 +235,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
           <section className="space-y-3">
             <div className="flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#007AFF]">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>已识别 {parsedOrders.length} 笔订单 — 导入前确认</span>
+              <span>{fmt(f.previewHeader, { count: parsedOrders.length })}</span>
             </div>
 
             {parsedOrders.map((order, idx) => {
@@ -276,7 +284,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                           {isDuplicate && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9500]/15 px-2 py-0.5 text-[11px] font-semibold text-[#B25E00]">
                               <AlertTriangle className="h-3 w-3" />
-                              库中已有同单号
+                              {f.duplicateBadge}
                             </span>
                           )}
                         </div>
@@ -286,16 +294,28 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                       </div>
 
                       <p className="text-[12px] text-[#6E6E73]">
-                        {order.order_date || '无日期'} · {effectiveCard || '未填信用卡'} ·{' '}
-                        <strong>{totalUnits}</strong> 件商品 ·{' '}
-                        <strong>{order.shipments.length}</strong> 个正向包裹
-                        {unshippedCount > 0 ? `（${unshippedCount} 件待寄出）` : ''}
-                        {order.returns.length > 0 ? ` · ${order.returns.length} 笔退货` : ''}
+                        {fmt(f.summaryLine, {
+                          date: order.order_date || dict.app.noDate,
+                          card: effectiveCard || dict.app.unknownCard,
+                          units: totalUnits,
+                          shipments: order.shipments.length,
+                          unshipped:
+                            unshippedCount > 0
+                              ? fmt(f.summaryUnshipped, { count: unshippedCount })
+                              : '',
+                          returns:
+                            order.returns.length > 0
+                              ? fmt(f.summaryReturns, { count: order.returns.length })
+                              : '',
+                        })}
                       </p>
 
                       {order.return_window_days && (
                         <p className="text-[11px] font-medium text-[#007AFF]">
-                          退货窗口：{order.return_window_days} 天（按 {order.return_window_anchor || 'delivery'} 起算）
+                          {fmt(f.windowLine, {
+                            days: order.return_window_days,
+                            anchor: order.return_window_anchor || 'delivery',
+                          })}
                         </p>
                       )}
 
@@ -309,14 +329,14 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                           className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2.5 py-1 text-[11px] font-semibold text-[#007AFF]"
                         >
                           <Sparkles className="h-3 w-3" />
-                          卡名统一为「{similarCard}」
+                          {fmt(f.unifyCard, { card: similarCard })}
                         </button>
                       )}
 
-                      {/* Quick return status override (handy for Example 2 already-refunded notes!) */}
+                      {/* Quick return status override */}
                       {order.returns.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <span className="text-[11px] text-[#8E8E93]">退货导入状态：</span>
+                          <span className="text-[11px] text-[#8E8E93]">{f.returnImportStatus}</span>
                           {(['shipped', 'delivered', 'return_completed', 'refunded'] as ReturnStatus[]).map(
                             (st) => {
                               const current = returnStatusOverrides[idx] ?? order.returns[0].status;
@@ -335,7 +355,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                                       : 'bg-[#F2F2F7] text-[#48484A]'
                                   }`}
                                 >
-                                  {RETURN_STATUS_LABELS[st]}
+                                  {dict.status.returnStatus[st]}
                                 </button>
                               );
                             },
@@ -353,11 +373,11 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                       >
                         {expanded ? (
                           <>
-                            收起解析明细 <ChevronUp className="h-3.5 w-3.5" />
+                            {f.hideDetails} <ChevronUp className="h-3.5 w-3.5" />
                           </>
                         ) : (
                           <>
-                            查看包裹与清理提示
+                            {f.showDetails}
                             {order.notices.length > 0 ? ` (${order.notices.length})` : ''}{' '}
                             <ChevronDown className="h-3.5 w-3.5" />
                           </>
@@ -373,12 +393,14 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                             return (
                               <div key={s.tempId} className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-semibold text-[#1C1C1E]">{s.label}</span>
-                                <span className="text-[#007AFF]">{s.carrier || '未知快递'}</span>
+                                <span className="text-[#007AFF]">{s.carrier || '—'}</span>
                                 <span className="font-mono text-[11px] text-[#6E6E73]">
                                   {s.tracking_number}
                                 </span>
-                                <span>· {cnt} 件</span>
-                                <span className="text-[#8E8E93]">({s.status})</span>
+                                <span>· {fmt(dict.inbox.itemsCount, { count: cnt })}</span>
+                                <span className="text-[#8E8E93]">
+                                  ({dict.status.shipment[s.status]})
+                                </span>
                               </div>
                             );
                           })}

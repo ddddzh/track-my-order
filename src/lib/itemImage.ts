@@ -73,10 +73,10 @@ export function resolveItemImageUrl(item: ItemRecord, allItems: ItemRecord[]): s
 export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.78): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('无法解析该图片格式'));
+      img.onerror = () => reject(new Error('Unsupported image format.'));
       img.onload = () => {
         const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
         const width = Math.max(1, Math.round(img.width * scale));

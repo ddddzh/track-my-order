@@ -52,7 +52,18 @@ describe('refundEstimator for partial returns & honest pending refund totals', (
 
     expect(suggestions).toHaveLength(1);
     expect(suggestions[0].amount).toBe(469.16);
-    expect(suggestions[0].label).toContain('同款均摊');
+    expect(suggestions[0].label).toContain('Equal split');
+
+    const zhSuggestions = computeRefundSuggestions(
+      sokitoOrder,
+      sokitoItems,
+      [
+        { item: sokitoItems[0], bindQty: 1 },
+        { item: sokitoItems[1], bindQty: 1 },
+      ],
+      'zh-CN',
+    );
+    expect(zhSuggestions[0].label).toContain('同款均摊');
   });
 
   it('pro-rates tax/discount accurately when optional unit_price is present on items', () => {
@@ -77,8 +88,11 @@ describe('refundEstimator for partial returns & honest pending refund totals', (
     const unknownRet = { ...knownRet, return_id: 'ret_partial', refund_amount: null };
 
     const onlyUnknown = summarizePendingRefunds([unknownRet]);
-    expect(onlyUnknown.displayTotal).toBe('金额待核对');
+    expect(onlyUnknown.displayTotal).toBe('Amount TBD');
     expect(onlyUnknown.unknownCount).toBe(1);
+
+    const onlyUnknownZh = summarizePendingRefunds([unknownRet], 'zh-CN');
+    expect(onlyUnknownZh.displayTotal).toBe('金额待核对');
 
     const mixed = summarizePendingRefunds([knownRet, unknownRet]);
     expect(mixed.displayTotal).toBe('$375.32+');

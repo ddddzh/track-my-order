@@ -1,4 +1,5 @@
 import type { ItemRecord, OrderRecord, ReturnRecord } from '../types/domain';
+import { fmt, getDict, type Locale } from '../i18n';
 import { formatUsd } from './id';
 
 export interface RefundSuggestion {
@@ -11,37 +12,33 @@ function roundCents(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/**
- * Computes transparent, optional refund suggestions for a selected subset of return items
- * without ever forcing the user to calculate partial return math manually.
- */
 export function computeRefundSuggestions(
   order: OrderRecord | undefined,
   allOrderItems: ItemRecord[],
   selectedBindings: Array<{ item: ItemRecord; bindQty: number }>,
+  locale?: Locale,
 ): RefundSuggestion[] {
   if (!order || selectedBindings.length === 0) return [];
+  const re = getDict(locale).refundEstimator;
 
   const suggestions: RefundSuggestion[] = [];
   const activeItems = allOrderItems.filter((i) => i.decision !== 'cancelled');
   const totalActiveUnits = activeItems.reduce((sum, i) => sum + Math.max(1, i.quantity), 0);
   const selectedUnits = selectedBindings.reduce((sum, b) => sum + Math.max(1, b.bindQty), 0);
 
-  // 1. Returning all active items -> Full order amount
   if (
     order.total_amount !== null &&
     totalActiveUnits > 0 &&
     selectedUnits >= totalActiveUnits
   ) {
     suggestions.push({
-      label: `全额实付 ${formatUsd(order.total_amount)}`,
+      label: fmt(re.fullOrder, { amount: formatUsd(order.total_amount) }),
       amount: roundCents(order.total_amount),
-      hint: '全部商品退回，等于订单实付总额',
+      hint: re.fullOrderHint,
     });
     return suggestions;
   }
 
-  // 2. Unit-price based calculation (if user filled optional unit_price on selected items)
   const allSelectedHavePrice = selectedBindings.every(
     (b) => b.item.unit_price !== null && b.item.unit_price > 0,
   );
@@ -64,35 +61,36 @@ export function computeRefundSuggestions(
         const proRated = roundCents(selectedPriceSum * ratio);
         if (Math.abs(proRated - selectedPriceSum) >= 0.01) {
           suggestions.push({
-            label: `含税/折扣比例估算 ${formatUsd(proRated)}`,
+            label: fmt(re.proRated, { amount: formatUsd(proRated) }),
             amount: proRated,
-            hint: `按订单实付比例 (${(ratio * 100).toFixed(1)}%) 折算`,
+            hint: fmt(re.proRatedHint, { pct: (ratio * 100).toFixed(1) }),
           });
         }
       }
     }
 
     suggestions.push({
-      label: `单价小计 ${formatUsd(selectedPriceSum)}`,
+      label: fmt(re.subtotal, { amount: formatUsd(selectedPriceSum) }),
       amount: selectedPriceSum,
-      hint: '所选商品标价之和（未含税费/折扣）',
+      hint: re.subtotalHint,
     });
   }
 
-  // 3. Equal per-unit reference (especially handy for multi-size identical items like Soccer.com cleats!)
   if (order.total_amount !== null && totalActiveUnits > 0 && selectedUnits < totalActiveUnits) {
     const uniqueProductNames = new Set(activeItems.map((i) => i.name.trim().toLowerCase()));
     const avgShare = roundCents((order.total_amount * selectedUnits) / totalActiveUnits);
+    const vars = {
+      amount: formatUsd(avgShare),
+      selected: selectedUnits,
+      total: totalActiveUnits,
+    };
     suggestions.push({
       label:
         uniqueProductNames.size === 1
-          ? `同款均摊 ${formatUsd(avgShare)} (${selectedUnits}/${totalActiveUnits})`
-          : `按件均摊参考 ${formatUsd(avgShare)} (${selectedUnits}/${totalActiveUnits})`,
+          ? fmt(re.equalSameProduct, vars)
+          : fmt(re.equalAverage, vars),
       amount: avgShare,
-      hint:
-        uniqueProductNames.size === 1
-          ? '整单为同款不同尺码，按件数精确均摊'
-          : '各商品单价不同时仅供参考，建议留空等入账再填',
+      hint: uniqueProductNames.size === 1 ? re.equalSameProductHint : re.equalAverageHint,
     });
   }
 
@@ -108,11 +106,11 @@ export interface PendingRefundAggregate {
   displaySubtext: string;
 }
 
-/**
- * Honestly summarizes pending refunds when some partial returns do not yet have an exact amount.
- * Never misleadingly displays "$0.00" when unestimated partial returns exist.
- */
-export function summarizePendingRefunds(returns: ReturnRecord[]): PendingRefundAggregate {
+export function summarizePendingRefunds(
+  returns: ReturnRecord[],
+  locale?: Locale,
+): PendingRefundAggregate {
+  const re = getDict(locale).refundEstimator;
   let knownTotalUsd = 0;
   let knownCount = 0;
   let unknownCount = 0;
@@ -134,16 +132,16 @@ export function summarizePendingRefunds(returns: ReturnRecord[]): PendingRefundA
 
   if (totalCount === 0) {
     displayTotal = formatUsd(0);
-    displaySubtext = '暂无待入账退款';
+    displaySubtext = re.noPending;
   } else if (knownCount === 0) {
-    displayTotal = '金额待核对';
-    displaySubtext = `${unknownCount} 笔退货未填预估金额（以账单实际入账为准）`;
+    displayTotal = re.amountTbd;
+    displaySubtext = fmt(re.amountTbdSub, { count: unknownCount });
   } else if (unknownCount === 0) {
     displayTotal = formatUsd(knownTotalUsd);
-    displaySubtext = `${knownCount} 笔待入账退款`;
+    displaySubtext = fmt(re.knownOnlySub, { count: knownCount });
   } else {
     displayTotal = `${formatUsd(knownTotalUsd)}+`;
-    displaySubtext = `已估 ${knownCount} 笔 · 另有 ${unknownCount} 笔金额待入账核对`;
+    displaySubtext = fmt(re.mixedSub, { known: knownCount, unknown: unknownCount });
   }
 
   return {

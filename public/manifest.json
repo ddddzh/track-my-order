@@ -1,7 +1,7 @@
 {
-  "name": "OrderVault — 个人订单追踪",
+  "name": "OrderVault — Personal Order Tracker",
   "short_name": "OrderVault",
-  "description": "无服务器个人购物订单、多包裹物流与退货退款追踪系统（Google Drive + Google Sheets）",
+  "description": "Serverless personal order, multi-shipment logistics, and credit-card return/refund tracker backed by Google Drive & Google Sheets.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -5,11 +5,13 @@ import { formatUsd } from '../../lib/id';
 import { resolveTracking } from '../../lib/carrier';
 import { isReturnSettled } from '../../lib/statusEngine';
 import { summarizePendingRefunds } from '../../lib/refundEstimator';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { ReturnStatusBadge } from '../orders/StatusBadge';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
 
 export function RefundsView() {
+  const { locale, dict, fmt } = useI18n();
   const { activeWorkspace, snapshot, busyMessage, setSelectedOrderId } = useAppStore();
   const [showSettled, setShowSettled] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<{
@@ -20,7 +22,7 @@ export function RefundsView() {
   const grouped = useMemo(() => {
     if (!snapshot) {
       return {
-        activeAgg: summarizePendingRefunds([]),
+        activeAgg: summarizePendingRefunds([], locale),
         settledCount: 0,
         cards: [],
       };
@@ -61,7 +63,7 @@ export function RefundsView() {
         activeReturns.push(ret);
       }
 
-      const card = order.card || '未填写信用卡';
+      const card = order.card || dict.app.unknownCard;
       const bucket = byCard.get(card) ?? { card, activeRets: [], entries: [] };
       if (!settled) bucket.activeRets.push(ret);
       bucket.entries.push({ ret, order, itemCount: itemsByReturn.get(ret.return_id) ?? 0 });
@@ -69,15 +71,15 @@ export function RefundsView() {
     }
 
     return {
-      activeAgg: summarizePendingRefunds(activeReturns),
+      activeAgg: summarizePendingRefunds(activeReturns, locale),
       settledCount,
       cards: Array.from(byCard.values()).map((b) => ({
         card: b.card,
-        agg: summarizePendingRefunds(b.activeRets),
+        agg: summarizePendingRefunds(b.activeRets, locale),
         entries: b.entries,
       })),
     };
-  }, [snapshot, showSettled]);
+  }, [snapshot, showSettled, locale, dict.app.unknownCard]);
 
   if (!activeWorkspace || !snapshot) return null;
 
@@ -85,25 +87,28 @@ export function RefundsView() {
     <div className="space-y-5">
       <div className="hidden lg:flex lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">退货与退款</h1>
-          <p className="mt-0.5 text-[14px] text-[#8E8E93]">
-            按支付信用卡聚合核对；不确定的部分退货可留空，收到账单后点勾选顺手补录实退金额
-          </p>
+          <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">
+            {dict.nav.refunds}
+          </h1>
+          <p className="mt-0.5 text-[14px] text-[#8E8E93]">{dict.refunds.subtitle}</p>
         </div>
       </div>
 
       <div className="ios-card flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
         <div>
-          <p className="text-[12px] font-medium text-[#8E8E93]">待入账退款（USD）</p>
+          <p className="text-[12px] font-medium text-[#8E8E93]">{dict.refunds.pendingHeader}</p>
           <p className="mt-0.5 text-[26px] font-bold tabular-nums tracking-tight text-[#5856D6]">
             {grouped.activeAgg.displayTotal}
           </p>
           <p className="text-[12px] text-[#6E6E73]">
-            {grouped.activeAgg.displaySubtext} · 已归档 {grouped.settledCount} 笔
+            {fmt(dict.refunds.settledSummary, {
+              sub: grouped.activeAgg.displaySubtext,
+              count: grouped.settledCount,
+            })}
           </p>
         </div>
 
-        <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium sm:w-52">
+        <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium sm:w-56">
           <button
             type="button"
             onClick={() => setShowSettled(false)}
@@ -111,7 +116,7 @@ export function RefundsView() {
               !showSettled ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm' : 'text-[#6E6E73]'
             }`}
           >
-            待退款 ({grouped.activeAgg.totalCount})
+            {fmt(dict.refunds.tabPending, { count: grouped.activeAgg.totalCount })}
           </button>
           <button
             type="button"
@@ -120,14 +125,14 @@ export function RefundsView() {
               showSettled ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm' : 'text-[#6E6E73]'
             }`}
           >
-            含已退款
+            {dict.refunds.tabAll}
           </button>
         </div>
       </div>
 
       {grouped.cards.length === 0 ? (
         <div className="ios-card px-6 py-12 text-center text-[14px] text-[#8E8E93]">
-          {showSettled ? '当前尚无任何退货记录' : '所有退货款项均已核对到账'}
+          {showSettled ? dict.refunds.emptyAll : dict.refunds.emptyPending}
         </div>
       ) : (
         <div className="space-y-4">
@@ -159,7 +164,8 @@ export function RefundsView() {
                           type="button"
                           disabled={Boolean(busyMessage)}
                           onClick={() => setConfirmTarget({ order, ret })}
-                          title="确认信用卡已收到退款"
+                          title={dict.inbox.confirmRefundTitle}
+                          aria-label={dict.inbox.confirmRefundTitle}
                           className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#5856D6]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
                         >
                           <Check className="h-3.5 w-3.5 stroke-[3]" />
@@ -188,17 +194,17 @@ export function RefundsView() {
                           <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8E93]">
                             {ret.return_method === 'in_store' ? (
                               <>
-                                <Store className="h-3 w-3" /> 到店
+                                <Store className="h-3 w-3" /> {dict.status.returnMethod.inStoreShort}
                               </>
                             ) : (
                               <>
-                                <Mail className="h-3 w-3" /> 邮寄
+                                <Mail className="h-3 w-3" /> {dict.status.returnMethod.mailShort}
                               </>
                             )}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#6E6E73]">
-                          <span>{itemCount} 件</span>
+                          <span>{fmt(dict.inbox.itemsCount, { count: itemCount })}</span>
                           <span className="font-mono text-[#8E8E93]">{order.order_number}</span>
                           {tracking.url && (
                             <a
@@ -208,7 +214,7 @@ export function RefundsView() {
                               onClick={(e) => e.stopPropagation()}
                               className="inline-flex items-center gap-0.5 font-mono text-[#007AFF] hover:underline"
                             >
-                              {tracking.carrier || '物流'}
+                              {tracking.carrier || dict.refunds.trackLink}
                               <ExternalLink className="h-3 w-3" />
                             </a>
                           )}
@@ -221,7 +227,9 @@ export function RefundsView() {
                             ret.refund_amount !== null ? 'text-[#1C1C1E]' : 'text-[#8E8E93]'
                           }`}
                         >
-                          {ret.refund_amount !== null ? formatUsd(ret.refund_amount) : '待核对'}
+                          {ret.refund_amount !== null
+                            ? formatUsd(ret.refund_amount)
+                            : dict.refunds.tbdShort}
                         </span>
                         <ChevronRight
                           onClick={() => setSelectedOrderId(order.order_id)}

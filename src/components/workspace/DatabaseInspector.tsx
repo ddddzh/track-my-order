@@ -18,9 +18,11 @@ import {
   SHEET_TABS,
 } from '../../lib/google/schema';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
 export function DatabaseInspector() {
+  const { dict, fmt } = useI18n();
   const { activeWorkspace, snapshot, busyMessage, addOrder, resetDemoWorkspace } = useAppStore();
   const [selectedTab, setSelectedTab] = useState<SheetTabName>('Orders');
 
@@ -42,7 +44,7 @@ export function DatabaseInspector() {
       order_date: '2026-12-03',
       total_amount: 199.95,
       card: snapshot.meta.saved_cards[0] || 'Amex Platinum CS 1002',
-      notes: 'Phase 1 RAW 模式写入连通性验证单（验证前导零 0042918273 不丢失）',
+      notes: 'RAW write smoke test (verifying leading zeros 0042918273 are preserved)',
       items: [
         {
           category: 'Test',
@@ -87,7 +89,7 @@ export function DatabaseInspector() {
                     {col}
                     {plainTextSet.has(col) && (
                       <span
-                        title="强制 RAW + 纯文本列 (@)，防止前导零或长快递单号精度丢失"
+                        title={dict.inspector.textBadgeHint}
                         className="rounded bg-sky-500/20 px-1 py-0.5 text-[10px] text-sky-200"
                       >
                         TEXT
@@ -102,7 +104,7 @@ export function DatabaseInspector() {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={headers.length} className="px-4 py-8 text-center text-slate-400">
-                  工作表 <code>{selectedTab}</code> 当前暂无数据行
+                  {fmt(dict.inspector.emptyTable, { tab: selectedTab })}
                 </td>
               </tr>
             ) : (
@@ -144,17 +146,17 @@ export function DatabaseInspector() {
               {activeWorkspace.canEdit ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  可读写（Editor / Owner）
+                  {dict.inspector.rwBadge}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
                   <Lock className="h-3.5 w-3.5" />
-                  只读视图（Viewer ACL）
+                  {dict.inspector.roBadge}
                 </span>
               )}
               <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                RAW 写入保护已启用
+                {dict.inspector.rawBadge}
               </span>
             </div>
             <h2 className="mt-2 text-lg font-semibold text-slate-900">{activeWorkspace.name}</h2>
@@ -176,7 +178,7 @@ export function DatabaseInspector() {
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  打开 Google Sheet / 分享权限
+                  {dict.inspector.openSheet}
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
                 {snapshot.meta.root_folder_id && (
@@ -187,7 +189,7 @@ export function DatabaseInspector() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
-                    打开根文件夹
+                    {dict.inspector.openRoot}
                   </a>
                 )}
                 {snapshot.meta.attachments_folder_id && (
@@ -198,7 +200,7 @@ export function DatabaseInspector() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <FolderOpen className="h-3.5 w-3.5 text-sky-600" />
-                    attachments/ 目录
+                    {dict.inspector.openAttachments}
                   </a>
                 )}
               </>
@@ -212,7 +214,7 @@ export function DatabaseInspector() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                写入测试单（验证前导零 RAW）
+                {dict.inspector.writeSmokeTest}
               </button>
             )}
 
@@ -223,7 +225,7 @@ export function DatabaseInspector() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                重置演示库
+                {dict.inspector.resetDemo}
               </button>
             )}
           </div>
@@ -249,7 +251,7 @@ export function DatabaseInspector() {
                 </span>
                 <span className="mt-1.5 text-lg font-bold text-slate-900">{counts[tab]}</span>
                 <span className="text-[11px] text-slate-500">
-                  {SHEET_HEADERS[tab].length} 列
+                  {fmt(dict.inspector.columnsCount, { count: SHEET_HEADERS[tab].length })}
                 </span>
               </button>
             );
@@ -258,14 +260,12 @@ export function DatabaseInspector() {
       </div>
 
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">
-            工作表实时预览：<code className="font-mono text-indigo-700">{selectedTab}</code>
+            {dict.inspector.livePreview}{' '}
+            <code className="font-mono text-indigo-700">{selectedTab}</code>
           </h3>
-          <span className="text-xs text-slate-500">
-            带 <code className="rounded bg-slate-200 px-1 text-[10px]">TEXT</code> 标记的列同时受 API{' '}
-            <code>RAW</code> 与表格纯文本格式双重保护
-          </span>
+          <span className="text-xs text-slate-500">{dict.inspector.textBadgeHint}</span>
         </div>
         {renderTablePreview()}
       </div>

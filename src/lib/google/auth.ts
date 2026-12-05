@@ -122,7 +122,7 @@ export function loadGisScript(): Promise<void> {
         'error',
         () => {
           gisLoadPromise = null;
-          reject(new Error('加载 Google Identity Services 脚本失败，请检查网络连接。'));
+          reject(new Error('Failed to load Google Identity Services script. Check your network connection.'));
         },
         { once: true },
       );
@@ -136,7 +136,7 @@ export function loadGisScript(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       gisLoadPromise = null;
-      reject(new Error('加载 Google Identity Services 脚本失败，请检查网络连接。'));
+      reject(new Error('Failed to load Google Identity Services script. Check your network connection.'));
     };
     document.head.appendChild(script);
   });
@@ -163,7 +163,7 @@ export function preloadGisScript(): void {
 
 function getOrInitTokenClient(clientId: string): GisTokenClient {
   if (!window.google?.accounts?.oauth2) {
-    throw new Error('Google Identity Services 尚未初始化。');
+    throw new Error('Google Identity Services is not initialized yet.');
   }
   if (!tokenClient || initializedClientId !== clientId) {
     initializedClientId = clientId;
@@ -217,7 +217,7 @@ export async function fetchGoogleProfile(accessToken: string): Promise<GoogleUse
 export function startOAuthRedirectFlow(): void {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
-    throw new Error('尚未配置 Google OAuth Client ID，请先前往配置。');
+    throw new Error('Google OAuth Client ID is not configured. Open Google Config to set it up.');
   }
   const state = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   try {
@@ -261,7 +261,7 @@ export async function consumeOAuthRedirectHash(): Promise<{
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
 
   if (expectedState && returnedState && expectedState !== returnedState) {
-    throw new Error('OAuth state 校验不匹配，请重试登录。');
+    throw new Error('OAuth state mismatch. Please try signing in again.');
   }
 
   const expiresInSec = Number(params.get('expires_in')) || 3600;
@@ -280,7 +280,7 @@ export async function requestGoogleAccessToken(options?: {
 }): Promise<{ accessToken: string; profile: GoogleUserProfile | null }> {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
-    throw new Error('尚未配置 Google OAuth Client ID，请先点击「Google 配置」完成填写。');
+    throw new Error('Google OAuth Client ID is not configured. Click "API Config" to set it up.');
   }
 
   if (options?.preferRedirect || (options?.interactive && isIosStandalonePwa())) {
@@ -298,7 +298,7 @@ export async function requestGoogleAccessToken(options?: {
   const token = await new Promise<string>((resolve, reject) => {
     client.callback = (resp: GisTokenResponse) => {
       if (resp.error || !resp.access_token) {
-        reject(new Error(resp.error_description || resp.error || 'Google 授权失败或已取消'));
+        reject(new Error(resp.error_description || resp.error || 'Google sign-in failed or was cancelled.'));
         return;
       }
       const expiresInSec = Number(resp.expires_in) || 3600;
@@ -313,7 +313,7 @@ export async function requestGoogleAccessToken(options?: {
     };
 
     client.error_callback = (err) => {
-      reject(new Error(err?.message || err?.type || '浏览器拦截了 Google 登录弹窗或登录已取消'));
+      reject(new Error(err?.message || err?.type || 'Google sign-in popup was blocked or closed.'));
     };
 
     const prompt =
@@ -349,7 +349,7 @@ export async function getValidAccessToken(): Promise<string> {
       const { accessToken } = await requestGoogleAccessToken({ interactive: false, prompt: '' });
       return accessToken;
     } catch {
-      throw new Error('SESSION_EXPIRED: Google 登录凭证已过期，请点击顶部「重新连接 Google」后继续。');
+      throw new Error('SESSION_EXPIRED: Google session expired. Tap "Reconnect" at the top to continue.');
     } finally {
       pendingTokenPromise = null;
     }

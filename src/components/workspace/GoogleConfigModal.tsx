@@ -5,6 +5,7 @@ import {
   getGoogleCredentials,
   saveGoogleCredentials,
 } from '../../lib/google/config';
+import { useI18n } from '../../i18n';
 import { SheetModal } from '../ui/SheetModal';
 
 interface GoogleConfigModalProps {
@@ -14,6 +15,7 @@ interface GoogleConfigModalProps {
 }
 
 export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalProps) {
+  const { dict } = useI18n();
   const [clientId, setClientId] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [source, setSource] = useState<'env' | 'localStorage' | 'none'>('none');
@@ -60,8 +62,8 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
     <SheetModal
       open={open}
       onClose={onClose}
-      title="Google Cloud API 配置"
-      subtitle="仅保存在本机浏览器，不经由任何后端"
+      title={dict.gcpModal.title}
+      subtitle={dict.gcpModal.subtitle}
       footer={
         <div className="flex items-center justify-between gap-2">
           {source === 'localStorage' ? (
@@ -71,11 +73,12 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
               className="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-[13px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/10"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              清除本地
+              {dict.gcpModal.clearLocal}
             </button>
           ) : (
             <span className="text-[12px] text-[#8E8E93]">
-              来源：{source === 'env' ? '构建环境变量' : '未配置'}
+              {dict.gcpModal.sourceLabel}{' '}
+              {source === 'env' ? dict.gcpModal.sourceEnv : dict.gcpModal.sourceNone}
             </span>
           )}
           <div className="flex items-center gap-2">
@@ -84,14 +87,14 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
               onClick={onClose}
               className="rounded-xl px-3.5 py-2 text-[14px] font-medium text-[#6E6E73]"
             >
-              取消
+              {dict.app.cancel}
             </button>
             <button
               type="submit"
               form="google-config-form"
               className="rounded-xl bg-[#007AFF] px-4 py-2 text-[14px] font-semibold text-white shadow-sm hover:bg-[#0066D6]"
             >
-              保存
+              {dict.app.save}
             </button>
           </div>
         </div>
@@ -102,11 +105,8 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
           <div className="flex items-start gap-2">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#34C759]" />
             <div className="min-w-0 flex-1 space-y-2">
-              <p className="font-semibold">GCP Console 需启用的 API 与来源白名单</p>
-              <p>
-                启用 <strong>Drive API</strong>、<strong>Sheets API</strong>、
-                <strong>Picker API</strong>，并将以下地址填入 OAuth Client：
-              </p>
+              <p className="font-semibold">{dict.gcpModal.whitelistTitle}</p>
+              <p>{dict.gcpModal.whitelistDesc}</p>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
@@ -128,7 +128,7 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
                   <div className="min-w-0">
                     <div className="text-[10px] font-medium text-[#8E8E93]">
-                      Redirect URI（iPhone Safari PWA 必需）
+                      {dict.gcpModal.redirectHint}
                     </div>
                     <code className="block truncate font-mono text-[11px] text-[#1C1C1E]">
                       {currentRedirectUri}
@@ -150,7 +150,7 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
         <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">
-              OAuth 2.0 Client ID (Web application)
+              {dict.gcpModal.clientIdLabel}
             </label>
             <input
               type="text"
@@ -162,7 +162,7 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
           </div>
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">
-              Google Picker API Key
+              {dict.gcpModal.apiKeyLabel}
             </label>
             <input
               type="text"

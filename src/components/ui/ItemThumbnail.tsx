@@ -102,7 +102,7 @@ export function ItemThumbnail({
           <button
             type="button"
             onClick={() => setLightboxOpen(false)}
-            aria-label="关闭大图"
+            aria-label="Close preview"
             className="fixed right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur"
           >
             <X className="h-5 w-5" />

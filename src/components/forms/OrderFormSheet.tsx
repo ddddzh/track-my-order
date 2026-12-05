@@ -5,6 +5,7 @@ import { addDaysToIsoDate, isValidIsoDate } from '../../lib/returnWindow';
 import { parseSizeTokens, splitVariantAndSku } from '../../lib/itemParser';
 import { todayDateString } from '../../lib/id';
 import type { NewItemInput } from '../../services/workspaceService';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
@@ -40,6 +41,7 @@ function emptyGroup(): DraftItemGroup {
 }
 
 export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetProps) {
+  const { dict, fmt } = useI18n();
   const { snapshot, busyMessage, addOrder, updateOrder, uploadItemImage } = useAppStore();
   const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
   const groupFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -178,13 +180,16 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
 
   const savedMerchants = snapshot?.meta.saved_merchants ?? [];
   const savedCards = snapshot?.meta.saved_cards ?? [];
+  const f = dict.forms.order;
 
   return (
     <SheetModal
       open={open}
       onClose={onClose}
-      title={editingOrder ? '编辑订单' : '新建订单'}
-      subtitle={editingOrder ? `${editingOrder.merchant} · ${editingOrder.order_number}` : '支持同款多色多码快速录入（如 L Tall, XL, S *2）'}
+      title={editingOrder ? f.editTitle : f.createTitle}
+      subtitle={
+        editingOrder ? `${editingOrder.merchant} · ${editingOrder.order_number}` : f.createSub
+      }
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -192,7 +197,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="submit"
@@ -201,8 +206,13 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
             {editingOrder
-              ? '保存修改'
-              : `创建订单${expandedItems.length > 0 ? `（${expandedItems.length} 项）` : ''}`}
+              ? dict.app.saveChanges
+              : fmt(f.createSubmit, {
+                  count:
+                    expandedItems.length > 0
+                      ? fmt(f.createSubmitCount, { count: expandedItems.length })
+                      : '',
+                })}
           </button>
         </div>
       }
@@ -211,17 +221,19 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
         {/* Section 1: Basic Order Info */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            基本信息
+            {f.secBasic}
           </h3>
           <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">商家 *</label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {f.merchantLabel}
+              </label>
               <input
                 type="text"
                 required
                 value={merchant}
                 onChange={(e) => setMerchant(e.target.value)}
-                placeholder="例如 nike.com / marine layer / soccer.com"
+                placeholder={f.merchantPlaceholder}
                 className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
               {savedMerchants.length > 0 && (
@@ -247,7 +259,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             <div className="grid grid-cols-1 divide-y divide-black/[0.07] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
               <div className="p-3.5">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  订单号 / 下单邮箱别名
+                  {f.orderNumberLabel}
                 </label>
                 <input
                   type="text"
@@ -258,7 +270,9 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                 />
               </div>
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">下单日期</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.orderDateLabel}
+                </label>
                 <input
                   type="date"
                   value={orderDate}
@@ -271,7 +285,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             <div className="grid grid-cols-1 divide-y divide-black/[0.07] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
               <div className="p-3.5">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  实付总金额 (USD)
+                  {f.totalUsdLabel}
                 </label>
                 <div className="mt-1 flex items-center gap-1">
                   <span className="text-[#8E8E93]">$</span>
@@ -286,7 +300,9 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                 </div>
               </div>
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">支付信用卡</label>
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.cardLabel}
+                </label>
                 <input
                   type="text"
                   value={card}
@@ -298,8 +314,8 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             </div>
 
             {savedCards.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 bg-[#FAFAFC]">
-                <span className="text-[11px] text-[#8E8E93]">常用卡：</span>
+              <div className="flex flex-wrap items-center gap-1.5 bg-[#FAFAFC] px-3.5 py-2.5">
+                <span className="text-[11px] text-[#8E8E93]">{f.savedCardsLabel}</span>
                 {savedCards.slice(0, 6).map((c) => (
                   <button
                     key={c}
@@ -322,7 +338,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
         {/* Section 2: Return Window Policy (N days + N-10 reminder!) */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            退货窗口（自动算 N-10 提醒日与截止日）
+            {f.secReturnWindow}
           </h3>
           <div className="ios-card space-y-3 p-3.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -336,7 +352,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                   placeholder="30"
                   className="w-12 bg-transparent text-center font-semibold tabular-nums text-[#1C1C1E] focus:outline-none"
                 />
-                <span className="text-[13px] text-[#6E6E73]">天</span>
+                <span className="text-[13px] text-[#6E6E73]">{f.daysUnit}</span>
               </div>
               {[30, 45, 60, 90].map((preset) => (
                 <button
@@ -349,7 +365,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                       : 'bg-[#F2F2F7] text-[#3A3A3C] hover:bg-[#E5E5EA]'
                   }`}
                 >
-                  {preset}天
+                  {preset}d
                 </button>
               ))}
             </div>
@@ -358,9 +374,9 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             <div className="grid grid-cols-3 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[12px] font-medium">
               {(
                 [
-                  { id: 'order', label: '下单日起算' },
-                  { id: 'shipment', label: '发货日起算' },
-                  { id: 'delivery', label: '送达日起算' },
+                  { id: 'order', label: f.anchorOrderBtn },
+                  { id: 'shipment', label: f.anchorShipBtn },
+                  { id: 'delivery', label: f.anchorDeliverBtn },
                 ] as const
               ).map((opt) => (
                 <button
@@ -379,7 +395,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px]">
-              <span className="text-[#8E8E93]">或手动指定精确截止日：</span>
+              <span className="text-[#8E8E93]">{f.manualDeadlineLabel}</span>
               <input
                 type="date"
                 value={returnDeadline}
@@ -390,8 +406,10 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
 
             {previewWindowDates && (
               <div className="rounded-xl bg-[#FF9500]/10 px-3 py-2 text-[12px] text-[#9E5200]">
-                N-10 提醒日：<strong>{previewWindowDates.reminder}</strong> · 最终截止：
-                <strong>{previewWindowDates.deadline}</strong>
+                {fmt(f.previewWindow, {
+                  reminder: previewWindowDates.reminder,
+                  deadline: previewWindowDates.deadline,
+                })}
               </div>
             )}
           </div>
@@ -402,7 +420,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                购买商品（同款多码批量生成）
+                {f.secItems}
               </h3>
               <button
                 type="button"
@@ -410,7 +428,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                 className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#007AFF]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                再加一款
+                {f.addStyle}
               </button>
             </div>
 
@@ -419,7 +437,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                 <div key={g.key} className="ios-card space-y-2.5 p-3.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] font-semibold text-[#8E8E93]">
-                      款式 #{idx + 1}
+                      {fmt(f.styleIndex, { index: idx + 1 })}
                     </span>
                     {groups.length > 1 && (
                       <button
@@ -436,7 +454,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                     type="text"
                     value={g.name}
                     onChange={(e) => updateGroup(g.key, { name: e.target.value })}
-                    placeholder="商品名称，如 Nike Tech Men's Dri-FIT Top"
+                    placeholder={f.itemNamePlaceholder}
                     className="w-full rounded-xl bg-[#F2F2F7] px-3 py-2 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                   />
 
@@ -445,14 +463,14 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                       type="text"
                       value={g.variant}
                       onChange={(e) => updateGroup(g.key, { variant: e.target.value })}
-                      placeholder="颜色 / 副标题（可含型号）"
+                      placeholder={f.variantPlaceholder}
                       className="w-full rounded-xl bg-[#F2F2F7] px-3 py-2 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                     />
                     <input
                       type="text"
                       value={g.sku}
                       onChange={(e) => updateGroup(g.key, { sku: e.target.value })}
-                      placeholder="SKU / 货号（可选）"
+                      placeholder={f.skuPlaceholder}
                       className="w-full rounded-xl bg-[#F2F2F7] px-3 py-2 font-mono text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                     />
                   </div>
@@ -462,7 +480,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                       type="text"
                       value={g.sizesInput}
                       onChange={(e) => updateGroup(g.key, { sizesInput: e.target.value })}
-                      placeholder="尺码：如 L Tall, XL, S *2"
+                      placeholder={f.sizesPlaceholder}
                       className="col-span-2 w-full rounded-xl bg-[#F2F2F7] px-3 py-2 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                     />
                     <input
@@ -470,19 +488,19 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                       inputMode="decimal"
                       value={g.unitPrice}
                       onChange={(e) => updateGroup(g.key, { unitPrice: e.target.value })}
-                      placeholder="单价$(选填)"
+                      placeholder={f.unitPricePlaceholder}
                       className="w-full rounded-xl bg-[#F2F2F7] px-3 py-2 tabular-nums text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                     />
                   </div>
 
                   {/* Optional Product Image (shared by all generated sizes of this style!) */}
                   <div className="flex items-center gap-2">
-                    <ItemThumbnail imageUrl={g.imageUrl} alt={g.name || '预览'} size="sm" />
+                    <ItemThumbnail imageUrl={g.imageUrl} alt={g.name || 'Preview'} size="sm" />
                     <input
                       type="text"
                       value={g.imageUrl}
                       onChange={(e) => updateGroup(g.key, { imageUrl: e.target.value })}
-                      placeholder="商品图片链接（可选 · 自动复用到本款全部尺码）"
+                      placeholder={f.imagePlaceholder}
                       className="min-w-0 flex-1 rounded-xl bg-[#F2F2F7] px-3 py-2 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
                     />
                     <button
@@ -492,7 +510,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                         setUploadingGroupKey(g.key);
                         groupFileInputRef.current?.click();
                       }}
-                      title="上传图片"
+                      title={f.uploadImageTitle}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#007AFF]/10 text-[#007AFF] hover:bg-[#007AFF]/15"
                     >
                       <ImagePlus className="h-4 w-4" />
@@ -520,7 +538,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
               <div className="mt-2.5 rounded-2xl bg-[#007AFF]/[0.07] p-3">
                 <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#007AFF]">
                   <Sparkles className="h-3.5 w-3.5" />
-                  将生成 {expandedItems.length} 条商品记录：
+                  {fmt(f.generatedPreview, { count: expandedItems.length })}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {expandedItems.map((it, i) => (
@@ -544,20 +562,20 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
         {/* Section 4: Status Override (Edit mode) & Notes */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            备注{editingOrder ? '与手动状态' : ''}
+            {editingOrder ? f.secNotesOverride : f.secNotes}
           </h3>
           <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
             {editingOrder && (
               <div className="p-3.5">
                 <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
-                  订单状态覆盖
+                  {f.overrideLabel}
                 </label>
                 <div className="grid grid-cols-3 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[12px] font-medium">
                   {(
                     [
-                      { id: '', label: '自动推导' },
-                      { id: 'archived', label: '手动归档' },
-                      { id: 'cancelled', label: '已取消' },
+                      { id: '', label: f.overrideAuto },
+                      { id: 'archived', label: f.overrideArchive },
+                      { id: 'cancelled', label: f.overrideCancel },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -581,7 +599,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="订单备注（可选）"
+                placeholder={f.notesPlaceholder}
                 className="w-full resize-none bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>

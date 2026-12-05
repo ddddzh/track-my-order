@@ -62,7 +62,7 @@ async function sheetsFetch<T>(
   }
 
   if (!res.ok) {
-    let message = `Sheets API 错误 (${res.status})`;
+    let message = `Sheets API error (${res.status})`;
     try {
       const errBody = (await res.json()) as { error?: { message?: string } };
       if (errBody?.error?.message) {
@@ -380,7 +380,7 @@ export async function updateRowsByIdRaw(
   for (const update of updates) {
     const rowNumber = liveMaps.get(update.tab)?.[update.id];
     if (!rowNumber) {
-      throw new Error(`同步校验失败：在 ${update.tab} 表中找不到记录 ID "${update.id}"，请刷新重试。`);
+      throw new Error(`Sync check failed: record "${update.id}" not found in ${update.tab}. Please sync and retry.`);
     }
     const endCol = colIndexToLetter(SHEET_HEADERS[update.tab].length - 1);
     data.push({
@@ -418,7 +418,7 @@ export async function deleteRowsById(
 
   const sheetId = structure.sheets?.find((s) => s.properties?.title === tab)?.properties?.sheetId;
   if (sheetId === undefined) {
-    throw new Error(`找不到工作表 ${tab}`);
+    throw new Error(`Worksheet "${tab}" not found.`);
   }
 
   const rowNumbers = ids

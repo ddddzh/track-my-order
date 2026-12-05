@@ -8,9 +8,10 @@ import type {
   ReturnStatus,
 } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
-import { getReturnSteps, RETURN_STATUS_LABELS } from '../../lib/statusEngine';
+import { getReturnSteps } from '../../lib/statusEngine';
 import { computeRefundSuggestions } from '../../lib/refundEstimator';
 import { resolveItemImageUrl } from '../../lib/itemImage';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
@@ -32,7 +33,9 @@ export function ReturnFormSheet({
   editingReturn,
   preselectedItemIds,
 }: ReturnFormSheetProps) {
+  const { locale, dict, fmt } = useI18n();
   const { snapshot, busyMessage, createReturnForOrder, updateReturn } = useAppStore();
+  const f = dict.forms.ret;
 
   const [returnMethod, setReturnMethod] = useState<ReturnMethod>('mail');
   const [status, setStatus] = useState<ReturnStatus>('pending');
@@ -137,8 +140,9 @@ export function ReturnFormSheet({
         order,
         orderItems,
         editingReturn ? boundItemsForEditing : selectedBindings,
+        locale,
       ),
-    [order, orderItems, editingReturn, boundItemsForEditing, selectedBindings],
+    [order, orderItems, editingReturn, boundItemsForEditing, selectedBindings, locale],
   );
 
   const toggleItem = (item: ItemRecord) => {
@@ -214,8 +218,8 @@ export function ReturnFormSheet({
     <SheetModal
       open={open}
       onClose={onClose}
-      title={editingReturn ? '编辑退货单' : '发起退货'}
-      subtitle="部分退货金额可留空待入账核对，或点击下方智能参考"
+      title={editingReturn ? f.editTitle : f.createTitle}
+      subtitle={f.createSub}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -223,7 +227,7 @@ export function ReturnFormSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            取消
+            {dict.app.cancel}
           </button>
           <button
             type="submit"
@@ -232,8 +236,10 @@ export function ReturnFormSheet({
             className="flex-1 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingReturn
-              ? '保存修改'
-              : `创建退货单（${selectedBindings.reduce((s, b) => s + b.bindQty, 0)} 件）`}
+              ? dict.app.saveChanges
+              : fmt(f.createSubmit, {
+                  units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
+                })}
           </button>
         </div>
       }
@@ -250,7 +256,7 @@ export function ReturnFormSheet({
             }`}
           >
             <Mail className="h-4 w-4" />
-            邮寄退货
+            {dict.status.returnMethod.mail}
           </button>
           <button
             type="button"
@@ -267,7 +273,7 @@ export function ReturnFormSheet({
             }`}
           >
             <Store className="h-4 w-4" />
-            到店退货
+            {dict.status.returnMethod.in_store}
           </button>
         </div>
 
@@ -275,11 +281,11 @@ export function ReturnFormSheet({
         {!editingReturn && (
           <section>
             <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-              勾选要退回的商品（多数量支持部分拆行）
+              {f.secItems}
             </h3>
             {eligibleItems.length === 0 ? (
               <div className="ios-card px-4 py-6 text-center text-[13px] text-[#8E8E93]">
-                该订单没有可绑定退货的商品
+                {f.emptyItems}
               </div>
             ) : (
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
@@ -318,7 +324,9 @@ export function ReturnFormSheet({
                           </div>
                           <div className="truncate text-[12px] text-[#8E8E93]">
                             {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
-                            {item.quantity > 1 ? ` · 共 ${item.quantity} 件` : ''}
+                            {item.quantity > 1
+                              ? ` · ${fmt(dict.forms.shipment.qtyTotal, { qty: item.quantity })}`
+                              : ''}
                           </div>
                         </div>
                       </button>
@@ -356,7 +364,7 @@ export function ReturnFormSheet({
         <section className="ios-card divide-y divide-black/[0.07] overflow-hidden">
           <div className="p-3.5">
             <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
-              退货进度（支持任意跳步）
+              {f.statusLabel}
             </label>
             <div className="flex flex-wrap gap-1.5">
               {steps.map((step) => (
@@ -372,7 +380,7 @@ export function ReturnFormSheet({
                       : 'bg-[#F2F2F7] text-[#3A3A3C] hover:bg-[#E5E5EA]'
                   }`}
                 >
-                  {RETURN_STATUS_LABELS[step]}
+                  {dict.status.returnStatus[step]}
                 </button>
               ))}
             </div>
@@ -380,16 +388,14 @@ export function ReturnFormSheet({
 
           <div className="p-3.5">
             <div className="flex items-center justify-between">
-              <label className="text-[12px] font-medium text-[#8E8E93]">
-                预计 / 实际退款金额 (USD · 可留空待账单核对)
-              </label>
+              <label className="text-[12px] font-medium text-[#8E8E93]">{f.refundLabel}</label>
               {refundAmount && (
                 <button
                   type="button"
                   onClick={() => setRefundAmount('')}
                   className="text-[11px] font-medium text-[#8E8E93] hover:text-[#1C1C1E]"
                 >
-                  清空留待核对
+                  {f.clearRefund}
                 </button>
               )}
             </div>
@@ -400,7 +406,7 @@ export function ReturnFormSheet({
                 inputMode="decimal"
                 value={refundAmount}
                 onChange={(e) => setRefundAmount(e.target.value)}
-                placeholder="不确定的部分退货可直接留空"
+                placeholder={f.refundPlaceholder}
                 className="w-full bg-transparent tabular-nums text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
@@ -425,13 +431,13 @@ export function ReturnFormSheet({
 
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">
-              {returnMethod === 'in_store' ? '退货门店 / 小票凭据（可选）' : 'RMA 退货授权号（可选）'}
+              {returnMethod === 'in_store' ? f.storeFieldLabel : f.rmaFieldLabel}
             </label>
             <input
               type="text"
               value={rmaNumber}
               onChange={(e) => setRmaNumber(e.target.value)}
-              placeholder={returnMethod === 'in_store' ? 'Nike Store / 小票后四位' : 'RMA-...'}
+              placeholder={returnMethod === 'in_store' ? f.storeFieldPlaceholder : 'RMA-...'}
               className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
             />
           </div>
@@ -440,7 +446,9 @@ export function ReturnFormSheet({
             <>
               <div className="p-3.5">
                 <div className="flex items-center justify-between">
-                  <label className="text-[12px] font-medium text-[#8E8E93]">退货快递单号</label>
+                  <label className="text-[12px] font-medium text-[#8E8E93]">
+                    {f.trackingNumberLabel}
+                  </label>
                   {detectedCarrier && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
                       <Truck className="h-3 w-3" />
@@ -452,14 +460,14 @@ export function ReturnFormSheet({
                   type="text"
                   value={trackingNumber}
                   onChange={(e) => setTrackingNumber(e.target.value)}
-                  placeholder="填入单号自动识别承运商并生成官网链接"
+                  placeholder={f.trackingNumberPlaceholder}
                   className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
                 />
               </div>
 
               <div className="p-3.5">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  退货追踪链接（留空自动生成）
+                  {f.trackingUrlLabel}
                 </label>
                 <input
                   type="text"
@@ -477,7 +485,7 @@ export function ReturnFormSheet({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="退货备注（可选）"
+              placeholder={f.notesPlaceholder}
               className="w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
             />
           </div>
@@ -486,13 +494,13 @@ export function ReturnFormSheet({
         {editingReturn && (
           <section>
             <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-              各节点日期（全部可选）
+              {f.secDates}
             </h3>
             <div className="ios-card grid grid-cols-2 divide-x divide-y divide-black/[0.07] overflow-hidden">
               {returnMethod === 'mail' && (
                 <>
                   <div className="p-3">
-                    <label className="block text-[11px] text-[#8E8E93]">申请退货日</label>
+                    <label className="block text-[11px] text-[#8E8E93]">{f.dateRequested}</label>
                     <input
                       type="date"
                       value={requestedDate}
@@ -501,7 +509,7 @@ export function ReturnFormSheet({
                     />
                   </div>
                   <div className="p-3">
-                    <label className="block text-[11px] text-[#8E8E93]">打包日</label>
+                    <label className="block text-[11px] text-[#8E8E93]">{f.datePacked}</label>
                     <input
                       type="date"
                       value={packedDate}
@@ -510,7 +518,7 @@ export function ReturnFormSheet({
                     />
                   </div>
                   <div className="p-3">
-                    <label className="block text-[11px] text-[#8E8E93]">邮寄日</label>
+                    <label className="block text-[11px] text-[#8E8E93]">{f.dateShipped}</label>
                     <input
                       type="date"
                       value={shipDate}
@@ -519,7 +527,7 @@ export function ReturnFormSheet({
                     />
                   </div>
                   <div className="p-3">
-                    <label className="block text-[11px] text-[#8E8E93]">仓库送达日</label>
+                    <label className="block text-[11px] text-[#8E8E93]">{f.dateDelivered}</label>
                     <input
                       type="date"
                       value={deliverDate}
@@ -530,7 +538,7 @@ export function ReturnFormSheet({
                 </>
               )}
               <div className="p-3">
-                <label className="block text-[11px] text-[#8E8E93]">完成退货日</label>
+                <label className="block text-[11px] text-[#8E8E93]">{f.dateCompleted}</label>
                 <input
                   type="date"
                   value={completedDate}
@@ -539,7 +547,7 @@ export function ReturnFormSheet({
                 />
               </div>
               <div className="p-3">
-                <label className="block text-[11px] text-[#8E8E93]">信用卡退款日</label>
+                <label className="block text-[11px] text-[#8E8E93]">{f.dateRefunded}</label>
                 <input
                   type="date"
                   value={refundedDate}

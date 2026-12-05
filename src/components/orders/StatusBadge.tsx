@@ -5,7 +5,7 @@ import type {
   ShipmentStatus,
 } from '../../types/domain';
 import type { ReturnWindowInfo } from '../../lib/returnWindow';
-import { RETURN_STATUS_LABELS, SHIPMENT_STATUS_LABELS } from '../../lib/statusEngine';
+import { useI18n } from '../../i18n';
 
 const ORDER_STATUS_STYLES: Record<DerivedOrderStatusCode, string> = {
   ordered: 'bg-[#E5E5EA] text-[#48484A]',
@@ -44,29 +44,30 @@ const SHIPMENT_STYLES: Record<ShipmentStatus, string> = {
 };
 
 export function ShipmentStatusBadge({ status }: { status: ShipmentStatus }) {
+  const { dict } = useI18n();
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${SHIPMENT_STYLES[status]}`}
     >
-      {SHIPMENT_STATUS_LABELS[status]}
+      {dict.status.shipment[status]}
     </span>
   );
 }
 
-const DECISION_CONFIG: Record<ItemDecision, { label: string; style: string }> = {
-  undecided: { label: '待决定', style: 'bg-[#FF9500]/14 text-[#B25E00]' },
-  keep: { label: '留下', style: 'bg-[#34C759]/14 text-[#1E8739]' },
-  return: { label: '退货', style: 'bg-[#5856D6]/12 text-[#5856D6]' },
-  cancelled: { label: '已取消', style: 'bg-[#FF3B30]/12 text-[#D70015]' },
+const DECISION_STYLES: Record<ItemDecision, string> = {
+  undecided: 'bg-[#FF9500]/14 text-[#B25E00]',
+  keep: 'bg-[#34C759]/14 text-[#1E8739]',
+  return: 'bg-[#5856D6]/12 text-[#5856D6]',
+  cancelled: 'bg-[#FF3B30]/12 text-[#D70015]',
 };
 
 export function ItemDecisionBadge({ decision }: { decision: ItemDecision }) {
-  const cfg = DECISION_CONFIG[decision];
+  const { dict } = useI18n();
   return (
     <span
-      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${cfg.style}`}
+      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${DECISION_STYLES[decision]}`}
     >
-      {cfg.label}
+      {dict.status.decision[decision]}
     </span>
   );
 }
@@ -82,16 +83,18 @@ const RETURN_STYLES: Record<ReturnStatus, string> = {
 };
 
 export function ReturnStatusBadge({ status }: { status: ReturnStatus }) {
+  const { dict } = useI18n();
   return (
     <span
       className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${RETURN_STYLES[status]}`}
     >
-      {RETURN_STATUS_LABELS[status]}
+      {dict.status.returnStatus[status]}
     </span>
   );
 }
 
 export function ReturnWindowBadge({ info }: { info: ReturnWindowInfo }) {
+  const { dict, fmt } = useI18n();
   if (!info.hasWindow || info.urgency === 'none') return null;
 
   const styles =
@@ -103,14 +106,15 @@ export function ReturnWindowBadge({ info }: { info: ReturnWindowInfo }) {
           ? 'bg-[#E5E5EA]/80 text-[#6E6E73]'
           : 'bg-[#34C759]/12 text-[#1E8739]';
 
+  const rw = dict.returnWindow;
   const shortText =
     info.urgency === 'pending_anchor'
-      ? `${info.windowDays}天退货期`
+      ? fmt(rw.badgePending, { days: info.windowDays ?? 0 })
       : info.daysRemaining !== null && info.daysRemaining < 0
-        ? `退货过期 ${Math.abs(info.daysRemaining)} 天`
+        ? fmt(rw.badgeExpired, { days: Math.abs(info.daysRemaining) })
         : info.daysRemaining === 0
-          ? '今天退货截止'
-          : `退货余 ${info.daysRemaining} 天`;
+          ? rw.badgeToday
+          : fmt(rw.badgeLeft, { days: info.daysRemaining ?? 0 });
 
   return (
     <span

@@ -1,4 +1,5 @@
 import type { OrderRecord, ReturnWindowAnchor, ShipmentRecord } from '../types/domain';
+import { fmt, getDict, type Locale } from '../i18n';
 
 export type ReturnWindowUrgency = 'none' | 'pending_anchor' | 'normal' | 'urgent' | 'expired';
 
@@ -15,12 +16,13 @@ export interface ReturnWindowInfo {
   summaryText: string;
 }
 
-export const RETURN_ANCHOR_LABELS: Record<ReturnWindowAnchor, string> = {
-  '': '不自动计算',
-  order: '下单日起',
-  shipment: '发货日起',
-  delivery: '送达日起',
-};
+export function getReturnAnchorLabel(anchor: ReturnWindowAnchor, locale?: Locale): string {
+  const rw = getDict(locale).returnWindow;
+  if (anchor === 'order') return rw.anchorOrder;
+  if (anchor === 'shipment') return rw.anchorShipment;
+  if (anchor === 'delivery') return rw.anchorDelivery;
+  return rw.anchorNone;
+}
 
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -54,10 +56,6 @@ export function diffDaysFromToday(targetIsoDate: string, nowMs: number = Date.no
   return Math.round((targetUtc - todayUtc) / 86_400_000);
 }
 
-/**
- * Picks the earliest valid date from shipments for conservative return-window calculation
- * (so in multi-shipment orders like Nike/Marine Layer, you never miss the earliest expiring parcel).
- */
 function earliestValidDate(dates: string[]): string {
   const valid = dates.filter(isValidIsoDate).sort();
   return valid[0] ?? '';
@@ -67,11 +65,12 @@ export function computeReturnWindow(
   order: OrderRecord,
   orderShipments: ShipmentRecord[],
   nowMs: number = Date.now(),
+  locale?: Locale,
 ): ReturnWindowInfo {
+  const rw = getDict(locale).returnWindow;
   const days = order.return_window_days;
   const anchor = order.return_window_anchor;
 
-  // Case 1: Explicit manual deadline override
   if (isValidIsoDate(order.return_deadline)) {
     const deadlineDate = order.return_deadline.trim();
     const reminderDate = addDaysToIsoDate(deadlineDate, -10);
@@ -81,17 +80,16 @@ export function computeReturnWindow(
       hasWindow: true,
       windowDays: days,
       anchorType: 'manual',
-      anchorLabel: '指定截止日',
+      anchorLabel: rw.manualDeadline,
       anchorDate: '',
       reminderDate,
       deadlineDate,
       daysRemaining,
       urgency,
-      summaryText: formatUrgencySummary(daysRemaining, deadlineDate),
+      summaryText: formatUrgencySummary(daysRemaining, deadlineDate, locale),
     };
   }
 
-  // Case 2: Policy-based calculation (N days after order / shipment / delivery)
   if (days && days > 0 && anchor) {
     let anchorDate = '';
     if (anchor === 'order') {
@@ -102,18 +100,20 @@ export function computeReturnWindow(
       anchorDate = earliestValidDate(orderShipments.map((s) => s.deliver_date));
     }
 
+    const anchorText = getReturnAnchorLabel(anchor, locale);
+
     if (!anchorDate) {
       return {
         hasWindow: true,
         windowDays: days,
         anchorType: anchor,
-        anchorLabel: `${RETURN_ANCHOR_LABELS[anchor]} ${days} 天`,
+        anchorLabel: fmt(rw.policyLabel, { anchor: anchorText, days }),
         anchorDate: '',
         reminderDate: '',
         deadlineDate: '',
         daysRemaining: null,
         urgency: 'pending_anchor',
-        summaryText: `${RETURN_ANCHOR_LABELS[anchor]} ${days} 天（等待基准日期）`,
+        summaryText: fmt(rw.pendingAnchor, { days }),
       };
     }
 
@@ -126,13 +126,13 @@ export function computeReturnWindow(
       hasWindow: true,
       windowDays: days,
       anchorType: anchor,
-      anchorLabel: `${RETURN_ANCHOR_LABELS[anchor]} ${days} 天`,
+      anchorLabel: fmt(rw.policyLabel, { anchor: anchorText, days }),
       anchorDate,
       reminderDate,
       deadlineDate,
       daysRemaining,
       urgency,
-      summaryText: formatUrgencySummary(daysRemaining, deadlineDate),
+      summaryText: formatUrgencySummary(daysRemaining, deadlineDate, locale),
     };
   }
 
@@ -157,16 +157,21 @@ function classifyUrgency(daysRemaining: number | null): ReturnWindowUrgency {
   return 'normal';
 }
 
-function formatUrgencySummary(daysRemaining: number | null, deadlineDate: string): string {
+function formatUrgencySummary(
+  daysRemaining: number | null,
+  deadlineDate: string,
+  locale?: Locale,
+): string {
   if (daysRemaining === null) return '';
+  const rw = getDict(locale).returnWindow;
   if (daysRemaining < 0) {
-    return `退货期已过 ${Math.abs(daysRemaining)} 天（${deadlineDate}）`;
+    return fmt(rw.expiredLong, { days: Math.abs(daysRemaining), date: deadlineDate });
   }
   if (daysRemaining === 0) {
-    return `今天为退货最后一天（${deadlineDate}）`;
+    return fmt(rw.todayLong, { date: deadlineDate });
   }
   if (daysRemaining <= 10) {
-    return `距退货截止剩 ${daysRemaining} 天（${deadlineDate}）`;
+    return fmt(rw.urgentLong, { days: daysRemaining, date: deadlineDate });
   }
-  return `退货期余 ${daysRemaining} 天（截止 ${deadlineDate}）`;
+  return fmt(rw.normalLong, { days: daysRemaining, date: deadlineDate });
 }
