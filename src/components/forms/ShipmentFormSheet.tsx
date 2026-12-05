@@ -1,0 +1,420 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Minus, Plus, Truck } from 'lucide-react';
+import type { ItemRecord, ShipmentRecord, ShipmentStatus } from '../../types/domain';
+import { detectCarrier } from '../../lib/carrier';
+import { todayDateString } from '../../lib/id';
+import { useI18n } from '../../i18n';
+import { useAppStore } from '../../store/useAppStore';
+import { SheetModal } from '../ui/SheetModal';
+
+interface ShipmentFormSheetProps {
+  open: boolean;
+  onClose: () => void;
+  orderId: string;
+  orderItems: ItemRecord[];
+  existingShipmentsCount: number;
+  editingShipment?: ShipmentRecord | null;
+  preselectedItemIds?: string[];
+}
+
+export function ShipmentFormSheet({
+  open,
+  onClose,
+  orderId,
+  orderItems,
+  existingShipmentsCount,
+  editingShipment,
+  preselectedItemIds,
+}: ShipmentFormSheetProps) {
+  const { dict, fmt } = useI18n();
+  const { busyMessage, createShipmentForOrder, updateShipment } = useAppStore();
+  const f = dict.forms.shipment;
+
+  const [label, setLabel] = useState('');
+  const [trackingNumber, setTrackingNumber] = useState('');
+  const [trackingUrl, setTrackingUrl] = useState('');
+  const [carrier, setCarrier] = useState('');
+  const [status, setStatus] = useState<ShipmentStatus>('shipped');
+  const [shipDate, setShipDate] = useState('');
+  const [deliverDate, setDeliverDate] = useState('');
+  const [notes, setNotes] = useState('');
+  /** Map of item_id -> quantity to bind (0 or absent = unselected) */
+  const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
+
+  const unshippedItems = useMemo(
+    () => orderItems.filter((i) => !i.shipment_id && i.decision !== 'cancelled'),
+    [orderItems],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingShipment) {
+      setLabel(editingShipment.label);
+      setTrackingNumber(editingShipment.tracking_number);
+      setTrackingUrl(editingShipment.tracking_url);
+      setCarrier(editingShipment.carrier);
+      setStatus(editingShipment.status);
+      setShipDate(editingShipment.ship_date);
+      setDeliverDate(editingShipment.deliver_date);
+      setNotes(editingShipment.notes);
+      setSelectedQty({});
+    } else {
+      setLabel(`Shipment ${existingShipmentsCount + 1}`);
+      setTrackingNumber('');
+      setTrackingUrl('');
+      setCarrier('');
+      setStatus('shipped');
+      setShipDate(todayDateString());
+      setDeliverDate('');
+      setNotes('');
+
+      const initMap: Record<string, number> = {};
+      if (preselectedItemIds && preselectedItemIds.length > 0) {
+        const preSet = new Set(preselectedItemIds);
+        for (const it of unshippedItems) {
+          if (preSet.has(it.item_id)) initMap[it.item_id] = it.quantity;
+        }
+      } else if (unshippedItems.length > 0) {
+        // Default select all remaining unshipped items for 1-tap convenience
+        for (const it of unshippedItems) initMap[it.item_id] = it.quantity;
+      }
+      setSelectedQty(initMap);
+    }
+  }, [open, editingShipment, existingShipmentsCount, preselectedItemIds, unshippedItems]);
+
+  const detectedCarrier = useMemo(
+    () => carrier.trim() || detectCarrier(trackingNumber, trackingUrl),
+    [carrier, trackingNumber, trackingUrl],
+  );
+
+  const selectedBindings = useMemo(() => {
+    const out: Array<{ item: ItemRecord; bindQty: number }> = [];
+    for (const item of unshippedItems) {
+      const qty = selectedQty[item.item_id] ?? 0;
+      if (qty > 0) out.push({ item, bindQty: qty });
+    }
+    return out;
+  }, [unshippedItems, selectedQty]);
+
+  const toggleItem = (item: ItemRecord) => {
+    setSelectedQty((prev) => {
+      const next = { ...prev };
+      if ((next[item.item_id] ?? 0) > 0) {
+        delete next[item.item_id];
+      } else {
+        next[item.item_id] = item.quantity;
+      }
+      return next;
+    });
+  };
+
+  const adjustQty = (item: ItemRecord, delta: number) => {
+    setSelectedQty((prev) => {
+      const cur = prev[item.item_id] ?? 0;
+      const nextVal = Math.max(0, Math.min(item.quantity, cur + delta));
+      const next = { ...prev };
+      if (nextVal === 0) delete next[item.item_id];
+      else next[item.item_id] = nextVal;
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (editingShipment) {
+      await updateShipment(editingShipment.shipment_id, {
+        label,
+        carrier,
+        tracking_number: trackingNumber,
+        tracking_url: trackingUrl,
+        status,
+        ship_date: shipDate,
+        deliver_date: deliverDate,
+        notes,
+      });
+      onClose();
+      return;
+    }
+
+    await createShipmentForOrder(
+      orderId,
+      {
+        label,
+        carrier,
+        tracking_number: trackingNumber,
+        tracking_url: trackingUrl,
+        status,
+        ship_date: shipDate,
+        deliver_date: deliverDate,
+        notes,
+      },
+      selectedBindings,
+    );
+    onClose();
+  };
+
+  const allSelected =
+    unshippedItems.length > 0 && unshippedItems.every((it) => (selectedQty[it.item_id] ?? 0) > 0);
+
+  return (
+    <SheetModal
+      open={open}
+      onClose={onClose}
+      title={editingShipment ? f.editTitle : f.createTitle}
+      subtitle={
+        editingShipment ? editingShipment.tracking_number || editingShipment.label : f.createSub
+      }
+      footer={
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+          >
+            {dict.app.cancel}
+          </button>
+          <button
+            type="submit"
+            form="shipment-form"
+            disabled={Boolean(busyMessage)}
+            className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
+          >
+            {editingShipment
+              ? dict.app.saveChanges
+              : fmt(f.createSubmit, {
+                  units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
+                })}
+          </button>
+        </div>
+      }
+    >
+      <form id="shipment-form" onSubmit={handleSubmit} className="space-y-5">
+        {/* Tracking info */}
+        <section>
+          <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+            {f.secLogistics}
+          </h3>
+          <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+            <div className="p-3.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[12px] font-medium text-[#8E8E93]">
+                  {f.trackingNumberLabel}
+                </label>
+                {detectedCarrier && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
+                    <Truck className="h-3 w-3" />
+                    {fmt(f.autoCarrier, { carrier: detectedCarrier })}
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={trackingNumber}
+                onChange={(e) => setTrackingNumber(e.target.value)}
+                placeholder={f.trackingNumberPlaceholder}
+                className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+              />
+            </div>
+
+            <div className="p-3.5">
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {f.trackingUrlLabel}
+              </label>
+              <input
+                type="text"
+                value={trackingUrl}
+                onChange={(e) => setTrackingUrl(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.labelField}
+                </label>
+                <input
+                  type="text"
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder="Shipment 1"
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+                />
+              </div>
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.carrierField}
+                </label>
+                <input
+                  type="text"
+                  value={carrier}
+                  onChange={(e) => setCarrier(e.target.value)}
+                  placeholder={detectedCarrier || 'UPS / USPS / FedEx'}
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5">
+              <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
+                {f.statusLabel}
+              </label>
+              <div className="grid grid-cols-3 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
+                {(['pending', 'shipped', 'delivered'] as const).map((step) => (
+                  <button
+                    key={step}
+                    type="button"
+                    onClick={() => {
+                      setStatus(step);
+                      if (step === 'delivered' && !deliverDate) setDeliverDate(todayDateString());
+                    }}
+                    className={`rounded-[8px] py-1.5 transition ${
+                      status === step
+                        ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                        : 'text-[#6E6E73]'
+                    }`}
+                  >
+                    {dict.status.shipment[step]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.shipDateLabel}
+                </label>
+                <input
+                  type="date"
+                  value={shipDate}
+                  onChange={(e) => setShipDate(e.target.value)}
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+                />
+              </div>
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {f.deliverDateLabel}
+                </label>
+                <input
+                  type="date"
+                  value={deliverDate}
+                  onChange={(e) => setDeliverDate(e.target.value)}
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5">
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder={f.notesPlaceholder}
+                className="w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Unshipped item pool picker (Create mode) */}
+        {!editingShipment && (
+          <section>
+            <div className="mb-1.5 flex items-center justify-between px-1">
+              <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                {fmt(f.secPool, { count: unshippedItems.length })}
+              </h3>
+              {unshippedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (allSelected) {
+                      setSelectedQty({});
+                    } else {
+                      const next: Record<string, number> = {};
+                      for (const it of unshippedItems) next[it.item_id] = it.quantity;
+                      setSelectedQty(next);
+                    }
+                  }}
+                  className="text-[13px] font-semibold text-[#007AFF]"
+                >
+                  {allSelected ? f.clearAll : f.selectAll}
+                </button>
+              )}
+            </div>
+
+            {unshippedItems.length === 0 ? (
+              <div className="ios-card px-4 py-6 text-center text-[13px] text-[#8E8E93]">
+                {f.emptyPool}
+              </div>
+            ) : (
+              <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+                {unshippedItems.map((item) => {
+                  const chosen = selectedQty[item.item_id] ?? 0;
+                  const checked = chosen > 0;
+                  return (
+                    <div
+                      key={item.item_id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleItem(item)}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+                            checked
+                              ? 'border-[#007AFF] bg-[#007AFF] text-white'
+                              : 'border-[#C7C7CC] bg-white'
+                          }`}
+                        >
+                          {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-[14px] font-medium text-[#1C1C1E]">
+                            {item.name}
+                          </div>
+                          <div className="truncate text-[12px] text-[#8E8E93]">
+                            {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
+                            {item.quantity > 1
+                              ? ` · ${fmt(f.qtyTotal, { qty: item.quantity })}`
+                              : ''}
+                          </div>
+                        </div>
+                      </button>
+
+                      {/* Split-on-Demand stepper when quantity > 1 */}
+                      {item.quantity > 1 && (
+                        <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#F2F2F7] px-1.5 py-1">
+                          <button
+                            type="button"
+                            onClick={() => adjustQty(item, -1)}
+                            className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
+                          >
+                            <Minus className="h-3 w-3" />
+                          </button>
+                          <span className="min-w-[32px] text-center text-[12px] font-semibold tabular-nums text-[#1C1C1E]">
+                            {chosen}/{item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => adjustQty(item, 1)}
+                            className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+      </form>
+    </SheetModal>
+  );
+}

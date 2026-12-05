@@ -1,0 +1,60 @@
+# OrderVault — Serverless Personal Order Tracker
+
+**English** | [简体中文](README.zh-CN.md)
+
+A **100% serverless** personal shopping, multi-shipment logistics, and return/refund tracking web app hosted on **GitHub Pages**, using **Google Drive folders (Google Sheets + `attachments/` directory)** as your private database. Zero backend servers, zero subscriptions, native Google Drive sharing ACLs, and full **iPhone Safari PWA** support.
+
+## Key Features
+
+- **1 Drive Folder = 1 Self-Contained Database (`drive.file` Least Privilege)**
+  - Pick any Google Drive folder and OrderVault initializes a normalized 6-tab Google Sheet (`_Meta`, `Orders`, `Items`, `Shipments`, `Returns`, `Attachments`) alongside an `attachments/` subfolder for receipts, PDF return labels, store QR codes, and photos.
+  - Uses Google's **non-sensitive `drive.file` scope** (no CASA audit, no access to unrelated personal files) and respects native Google Drive sharing permissions (Owner/Editor = Read-Write, Viewer = Read-Only).
+  - Enforces `valueInputOption: "RAW"` + Plain Text (`@`) column formatting so leading-zero order numbers (e.g. `0438256363`) and 22-digit USPS tracking numbers are never truncated.
+- **Lifecycle & Tracking-Number Grouped Order View**
+  - Items flow naturally through **Unshipped → In Transit (grouped by forward tracking#) → Delivered · Pending Decision → Kept / Return Flow (grouped by return tracking# or in-store drop-off)** with inline status steppers.
+  - **Split-on-Demand**: Multi-quantity items (`S *2`, etc.) split atomically when partially shipped or partially returned—strictly preserving `1 Item Row → ≤1 Forward Shipment & ≤1 Return`.
+- **Optional Product Images with 3-Layer Reuse**
+  - Paste an image URL or upload from camera/files (hidden cleanly when absent). Images automatically reuse across different sizes of the same SKU or product + colorway without duplicating Drive files.
+- **Return Window Calculator (`N` days & `N - 10` Reminder)**
+  - Configure return policies anchored to **order date**, **ship date**, or **delivery date**; automatically surfaces `N - 10` reminder & expiration alerts at the top of the Action Inbox.
+- **Dual-Path Returns & Honest Partial-Refund Reconciliation**
+  - Supports both **Mail Returns** (`Pending → Requested / Packed → Shipped → Delivered → Completed → Refunded`) and **In-Store Returns** (`Pending → Completed → Refunded`).
+  - Non-blocking jump-step transitions (skip unrecorded intermediate dates like return delivery date); strictly settles only on **Refunded** to keep credit-card reconciliation accurate.
+  - Partial return amounts can be left blank until the statement credit posts, or filled with 1-tap pro-rated / equal-split helpers.
+- **Offline Carrier Recognition (Zero Carrier API Calls)**
+  - Automatically detects USPS, FedEx, UPS, DHL, and OnTrac tracking numbers client-side and synthesizes clickable official tracking URLs.
+- **Markdown Note Batch Importer & Exporter**
+  - Paste single or multiple `# Order / # Shipping / # Return` Markdown notes (2-level or 3-level item trees, single or multi-shipment format, `*N` quantities, and partial date placeholders) with interactive pre-import preview.
+- **Bilingual UI (English default + 简体中文) & iOS Safari PWA**
+  - Clean light iOS-native interface with frosted bottom tab bar, safe-area support, 16px no-zoom mobile inputs, OAuth redirect fallback for iOS standalone mode, and Picker-free quick database creation.
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```
+
+Open the local URL and click **Try Local Demo** to explore 4 pre-loaded real-world sample orders immediately, or follow [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) to connect your own Google Cloud OAuth Client ID and Picker API Key.
+
+## Deploying to GitHub Pages (`release` branch)
+
+This repository uses two GitHub Actions workflows:
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): runs typecheck, unit tests, and build verification on pushes/PRs to `main`.
+- [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): builds and deploys to GitHub Pages whenever changes are pushed to the **`release`** branch (or triggered manually via `workflow_dispatch`).
+
+Setup steps:
+1. In GitHub repo **Settings → Pages**, set **Source** to **GitHub Actions**.
+2. *(Optional)* In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY` so every device is pre-configured automatically (you can also enter/override them in-app via **Google Config**).
+3. Merge `main` into `release` and push `release` to publish:
+   ```bash
+   git checkout release
+   git merge main
+   git push origin release
+   ```
+
+## Documentation
+
+- Google Cloud Console 5-Step Setup Guide: [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md)
+- System Architecture & 6-Tab Schema Design: [`docs/design.md`](docs/design.md)
+- License: [MIT](LICENSE)

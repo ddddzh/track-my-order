@@ -1,0 +1,19 @@
+{
+  "name": "OrderVault — Personal Order Tracker",
+  "short_name": "OrderVault",
+  "description": "Serverless personal order, multi-shipment logistics, and credit-card return/refund tracker backed by Google Drive & Google Sheets.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F2F2F7",
+  "theme_color": "#F2F2F7",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

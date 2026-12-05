@@ -1,0 +1,37 @@
+# OrderVault — 无服务器个人订单追踪系统
+
+[English](README.md) | **简体中文**
+
+基于 **GitHub Pages（纯静态前端） + Google Drive 文件夹工作区（6 表 Google Sheets + `attachments/` 附件目录）** 的个人购物订单全生命周期追踪工具。零后端运维，权限完全复用 Google 账号与 Google Drive 原生文件分享机制，全面适配桌面端与 **iPhone Safari PWA**，内置 **English（默认） / 简体中文** 双语切换。
+
+## 核心特性
+- **一文件夹一数据库（`drive.file` 非敏感最小权限）**：在 Google Drive 指定一个文件夹，自动初始化 6 张规范化工作表（`_Meta`、`Orders`、`Items`、`Shipments`、`Returns`、`Attachments`）与 `attachments/` 附件子目录；强制 `RAW` 写入与纯文本列格式，保护前导零订单号与 22 位快递单号永不截断。
+- **全链路状态与单号分组演进**：商品清单按「待寄出 → 运输中（按正向快递单号）→ 已送达·待决定 → 已自留 / 退货流程（按退货单号/门店）」演进，支持多数量商品按需自动拆行（Split-on-Demand）。
+- **商品图片三层自动复用**：可选配置商品图片（粘贴官网链接或相册上传至 Drive），无图不占位，同款不同尺码（相同 SKU 或款式+颜色）自动共享同一张图片。
+- **退货窗口 `N` 天 / `N-10` 提醒**：支持按 `下单日 / 发货日 / 送达日` 自动计算提前 10 天提醒日与最终截止日，置顶待办清单。
+- **双路径退货 + 信用卡对账**：支持邮寄退货与到店退货，允许跳过中间日期直达终点，严格以「已退款」完结；针对部分退货金额难算痛点提供可选留空、同款均摊、含税折扣比例估算与到账补录。
+- **离线快递单号识别**：不连通任何物流官网，客户端离线识别 USPS / FedEx / UPS / DHL / OnTrac 单号并自动生成可点击官网追踪链接。
+- **历史 Markdown 笔记批量导入 / 导出**：直接粘贴现有 `# Order / # Shipping / # Return` 笔记（兼容单运单与多运单 `## Shipment N` 格式、自动清洗未填完占位符与拆分货号/数量）。
+- **iPhone Safari PWA 兼容**：支持添加到主屏幕独立运行、安全区毛玻璃底栏、16px 防缩放表单、iOS Standalone 模式 OAuth 全页跳转登录与免 Picker 云盘一键建库。
+
+## 本地启动
+```bash
+npm install
+npm run dev
+```
+打开页面后可直接点击 **Try Local Demo（体验本地演示库）** 体验预置的 4 个真实范例订单，或按 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) 配置自己的 Google Cloud Client ID 与 API Key。
+
+## 部署到 GitHub Pages（`release` 分支发布）
+- `main` 分支：日常开发分支，推送时自动触发 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 执行类型检查、单元测试和构建验证；
+- `release` 分支：正式发布分支，合并并推送至 `release` 时触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 自动发布至 GitHub Pages。
+
+```bash
+git checkout release
+git merge main
+git push origin release
+```
+
+## 文档索引
+- Google Cloud Console 5 步最小化配置清单：[`docs/google-cloud-setup.md`](docs/google-cloud-setup.md)
+- 系统架构与 6 表设计方案：[`docs/design.md`](docs/design.md)
+- 开源协议：[MIT](LICENSE)

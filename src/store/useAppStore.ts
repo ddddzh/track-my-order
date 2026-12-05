@@ -1,0 +1,983 @@
+import { create } from 'zustand';
+import type {
+  AttachmentCategory,
+  AttachmentTargetType,
+  DatabaseSnapshot,
+  GoogleUserProfile,
+  ItemDecision,
+  ItemRecord,
+  ReturnStatus,
+  ShipmentStatus,
+  WorkspaceDescriptor,
+} from '../types/domain';
+import {
+  consumeOAuthRedirectHash,
+  getCachedSession,
+  preloadGisScript,
+  requestGoogleAccessToken,
+  signOutGoogle,
+} from '../lib/google/auth';
+import { pickDriveFolder, pickDriveSpreadsheet } from '../lib/google/picker';
+import {
+  createDemoWorkspaceDescriptor,
+  createGoogleFolderWorkspace,
+  createQuickGoogleFolderWorkspace,
+  DEMO_WORKSPACE_ID,
+  listGoogleAppWorkspaces,
+  loadDemoSnapshot,
+  loadRecentWorkspaces,
+  openGoogleWorkspace,
+  persistAddItemsToOrder,
+  persistCreateReturnWithBinding,
+  persistCreateShipmentWithBinding,
+  persistDeleteItems,
+  persistDeleteOrderCascade,
+  persistDeleteReturn,
+  persistDeleteShipment,
+  persistImportedMarkdownOrders,
+  persistItemDecisions,
+  persistNewOrder,
+  persistReturnStatusChange,
+  persistShipmentStatusChange,
+  persistUpdateItem,
+  persistUpdateOrder,
+  persistUpdateReturn,
+  persistUpdateShipment,
+  persistUploadItemImage,
+  persistUploadOrderAttachment,
+  resetDemoSnapshot,
+  saveDemoSnapshot,
+  type NewItemInput,
+  type NewOrderInput,
+} from '../services/workspaceService';
+import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
+import { fmt, getDict } from '../i18n';
+
+export type ActiveTab = 'inbox' | 'orders' | 'refunds' | 'settings';
+
+interface AppState {
+  // Navigation & Global Sheets
+  activeTab: ActiveTab;
+  selectedOrderId: string | null;
+  newOrderSheetOpen: boolean;
+  importSheetOpen: boolean;
+  configModalOpen: boolean;
+
+  // Auth
+  isAuthenticated: boolean;
+  userProfile: GoogleUserProfile | null;
+  sessionExpired: boolean;
+
+  // Workspaces
+  discoveredWorkspaces: WorkspaceDescriptor[];
+  recentWorkspaces: WorkspaceDescriptor[];
+  activeWorkspace: WorkspaceDescriptor | null;
+  snapshot: DatabaseSnapshot | null;
+
+  // UI feedback
+  busyMessage: string | null;
+  errorMessage: string | null;
+  toastMessage: string | null;
+
+  // UI setters
+  setActiveTab: (tab: ActiveTab) => void;
+  setSelectedOrderId: (id: string | null) => void;
+  setNewOrderSheetOpen: (open: boolean) => void;
+  setImportSheetOpen: (open: boolean) => void;
+  setConfigModalOpen: (open: boolean) => void;
+  clearError: () => void;
+  clearToast: () => void;
+
+  // Auth & Workspace Lifecycle
+  restoreSessionIfPresent: () => Promise<void>;
+  signInWithGoogle: (preferRedirect?: boolean) => Promise<void>;
+  reconnectGoogle: () => Promise<void>;
+  signOut: () => void;
+  refreshDiscoveredWorkspaces: () => Promise<void>;
+  openDemoWorkspace: () => void;
+  resetDemoWorkspace: () => void;
+  createWorkspaceInPickedFolder: (customName?: string) => Promise<void>;
+  createQuickWorkspaceFolder: (folderName: string) => Promise<void>;
+  openWorkspaceViaPicker: () => Promise<void>;
+  openGoogleWorkspaceById: (spreadsheetId: string) => Promise<void>;
+  syncActiveWorkspace: () => Promise<void>;
+  closeWorkspace: () => void;
+
+  // Full Phase 2 CRUD actions
+  addOrder: (input: NewOrderInput) => Promise<string | null>;
+  importMarkdownOrders: (parsedOrders: ParsedMarkdownOrder[]) => Promise<number>;
+  updateOrder: (
+    orderId: string,
+    patch: Parameters<typeof persistUpdateOrder>[3],
+  ) => Promise<void>;
+  deleteOrder: (orderId: string) => Promise<void>;
+
+  addItemsToOrder: (orderId: string, items: NewItemInput[]) => Promise<void>;
+  updateItem: (
+    itemId: string,
+    patch: Parameters<typeof persistUpdateItem>[2],
+    syncImageToSiblingIds?: string[],
+  ) => Promise<void>;
+  uploadItemImage: (file: File, orderId?: string) => Promise<string | null>;
+  deleteItems: (itemIds: string[]) => Promise<void>;
+  setItemsDecision: (itemIds: string[], decision: ItemDecision) => Promise<void>;
+
+  createShipmentForOrder: (
+    orderId: string,
+    input: Parameters<typeof persistCreateShipmentWithBinding>[2],
+    bindings: Array<{ item: ItemRecord; bindQty: number }>,
+  ) => Promise<void>;
+  updateShipment: (
+    shipmentId: string,
+    patch: Parameters<typeof persistUpdateShipment>[2],
+  ) => Promise<void>;
+  updateShipmentStatus: (shipmentId: string, status: ShipmentStatus, date?: string) => Promise<void>;
+  deleteShipment: (shipmentId: string) => Promise<void>;
+
+  createReturnForOrder: (
+    orderId: string,
+    input: Parameters<typeof persistCreateReturnWithBinding>[2],
+    bindings: Array<{ item: ItemRecord; bindQty: number }>,
+  ) => Promise<void>;
+  updateReturn: (
+    returnId: string,
+    patch: Parameters<typeof persistUpdateReturn>[2],
+  ) => Promise<void>;
+  updateReturnStatus: (
+    returnId: string,
+    status: ReturnStatus,
+    options?: { date?: string; refundAmount?: number | null },
+  ) => Promise<void>;
+  deleteReturn: (returnId: string) => Promise<void>;
+
+  uploadAttachment: (
+    orderId: string,
+    options: {
+      file: File;
+      targetType: AttachmentTargetType;
+      targetId: string;
+      category: AttachmentCategory;
+      notes?: string;
+    },
+  ) => Promise<void>;
+}
+
+function handleErrorMessage(err: unknown): { message: string; isSessionExpired: boolean } {
+  const msg = err instanceof Error ? err.message : String(err);
+  const isSessionExpired = msg.startsWith('SESSION_EXPIRED:');
+  return {
+    message: isSessionExpired ? msg.replace('SESSION_EXPIRED:', '').trim() : msg,
+    isSessionExpired,
+  };
+}
+
+function syncDemoIfNeeded(workspace: WorkspaceDescriptor | null, snapshot: DatabaseSnapshot | null) {
+  if (workspace?.mode === 'demo' && snapshot) {
+    saveDemoSnapshot(snapshot);
+  }
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  activeTab: 'inbox',
+  selectedOrderId: null,
+  newOrderSheetOpen: false,
+  importSheetOpen: false,
+  configModalOpen: false,
+
+  isAuthenticated: false,
+  userProfile: null,
+  sessionExpired: false,
+
+  discoveredWorkspaces: [],
+  recentWorkspaces: loadRecentWorkspaces(),
+  activeWorkspace: null,
+  snapshot: null,
+
+  busyMessage: null,
+  errorMessage: null,
+  toastMessage: null,
+
+  setActiveTab: (tab) => set({ activeTab: tab }),
+  setSelectedOrderId: (id) => set({ selectedOrderId: id }),
+  setNewOrderSheetOpen: (open) => set({ newOrderSheetOpen: open }),
+  setImportSheetOpen: (open) => set({ importSheetOpen: open }),
+  setConfigModalOpen: (open) => set({ configModalOpen: open }),
+  clearError: () => set({ errorMessage: null }),
+  clearToast: () => set({ toastMessage: null }),
+
+  restoreSessionIfPresent: async () => {
+    preloadGisScript();
+
+    // 1. Check OAuth redirect callback hash first (iOS Standalone PWA flow)
+    try {
+      const redirected = await consumeOAuthRedirectHash();
+      if (redirected) {
+        set({
+          isAuthenticated: true,
+          userProfile: redirected.profile,
+          sessionExpired: false,
+          toastMessage: redirected.profile
+            ? fmt(getDict().messages.signedInAs, { email: redirected.profile.email })
+            : getDict().messages.signedInOk,
+        });
+        await get().refreshDiscoveredWorkspaces();
+        return;
+      }
+    } catch (err) {
+      const { message } = handleErrorMessage(err);
+      set({ errorMessage: message });
+    }
+
+    // 2. Check URL hash `#/db/demo-local` even if not Google-signed-in
+    const hashMatch = window.location.hash.match(/^#\/db\/([a-zA-Z0-9_-]+)/);
+    if (hashMatch?.[1] === DEMO_WORKSPACE_ID) {
+      get().openDemoWorkspace();
+      return;
+    }
+
+    // 3. Restore cached Google session
+    const cached = getCachedSession();
+    if (!cached) return;
+    set({
+      isAuthenticated: true,
+      userProfile: cached.profile,
+      sessionExpired: false,
+    });
+    await get().refreshDiscoveredWorkspaces();
+
+    if (hashMatch?.[1]) {
+      await get().openGoogleWorkspaceById(hashMatch[1]);
+    }
+  },
+
+  signInWithGoogle: async (preferRedirect = false) => {
+    set({ busyMessage: getDict().messages.connectingGoogle, errorMessage: null });
+    try {
+      const { profile } = await requestGoogleAccessToken({
+        interactive: true,
+        prompt: 'select_account',
+        preferRedirect,
+      });
+      set({
+        isAuthenticated: true,
+        userProfile: profile,
+        sessionExpired: false,
+        toastMessage: profile
+          ? fmt(getDict().messages.signedInAs, { email: profile.email })
+          : getDict().messages.signedInOk,
+      });
+      await get().refreshDiscoveredWorkspaces();
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  reconnectGoogle: async () => {
+    set({ busyMessage: getDict().messages.reconnecting, errorMessage: null });
+    try {
+      const { profile } = await requestGoogleAccessToken({
+        interactive: true,
+        prompt: '',
+      });
+      set({
+        isAuthenticated: true,
+        userProfile: profile ?? get().userProfile,
+        sessionExpired: false,
+        toastMessage: getDict().messages.sessionRefreshed,
+      });
+    } catch (err) {
+      const { message } = handleErrorMessage(err);
+      set({ errorMessage: message });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  signOut: () => {
+    signOutGoogle();
+    window.location.hash = '';
+    set({
+      isAuthenticated: false,
+      userProfile: null,
+      sessionExpired: false,
+      discoveredWorkspaces: [],
+      activeWorkspace: null,
+      snapshot: null,
+      selectedOrderId: null,
+      toastMessage: getDict().messages.signedOut,
+    });
+  },
+
+  refreshDiscoveredWorkspaces: async () => {
+    try {
+      const discovered = await listGoogleAppWorkspaces();
+      set({ discoveredWorkspaces: discovered, recentWorkspaces: loadRecentWorkspaces() });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    }
+  },
+
+  openDemoWorkspace: () => {
+    const snapshot = loadDemoSnapshot();
+    const workspace = createDemoWorkspaceDescriptor();
+    window.location.hash = `#/db/${DEMO_WORKSPACE_ID}`;
+    set({
+      activeWorkspace: workspace,
+      snapshot,
+      activeTab: 'inbox',
+      selectedOrderId: null,
+      errorMessage: null,
+    });
+  },
+
+  resetDemoWorkspace: () => {
+    if (get().activeWorkspace?.mode !== 'demo') return;
+    const snapshot = resetDemoSnapshot();
+    set({
+      snapshot,
+      selectedOrderId: null,
+      toastMessage: getDict().messages.demoReset,
+    });
+  },
+
+  createWorkspaceInPickedFolder: async (customName?: string) => {
+    set({ busyMessage: getDict().messages.pickingFolder, errorMessage: null });
+    try {
+      const folder = await pickDriveFolder();
+      if (!folder) {
+        set({ busyMessage: null });
+        return;
+      }
+
+      set({
+        busyMessage: fmt(getDict().messages.initializingFolder, { name: folder.name }),
+      });
+      const { workspace, snapshot } = await createGoogleFolderWorkspace({
+        rootFolderId: folder.id,
+        rootFolderName: folder.name,
+        databaseName: customName,
+      });
+
+      window.location.hash = `#/db/${workspace.id}`;
+      set({
+        activeWorkspace: workspace,
+        snapshot,
+        activeTab: 'inbox',
+        recentWorkspaces: loadRecentWorkspaces(),
+        toastMessage: fmt(getDict().messages.createdDbInFolder, { name: folder.name }),
+      });
+      await get().refreshDiscoveredWorkspaces();
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  createQuickWorkspaceFolder: async (folderName: string) => {
+    set({
+      busyMessage: fmt(getDict().messages.creatingQuickFolder, {
+        name: folderName || 'OrderVault',
+      }),
+      errorMessage: null,
+    });
+    try {
+      const { workspace, snapshot } = await createQuickGoogleFolderWorkspace(folderName);
+      window.location.hash = `#/db/${workspace.id}`;
+      set({
+        activeWorkspace: workspace,
+        snapshot,
+        activeTab: 'inbox',
+        recentWorkspaces: loadRecentWorkspaces(),
+        toastMessage: fmt(getDict().messages.createdQuickDb, { name: workspace.name }),
+      });
+      await get().refreshDiscoveredWorkspaces();
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  openWorkspaceViaPicker: async () => {
+    set({ busyMessage: getDict().messages.pickingSheet, errorMessage: null });
+    try {
+      const file = await pickDriveSpreadsheet();
+      if (!file) {
+        set({ busyMessage: null });
+        return;
+      }
+      await get().openGoogleWorkspaceById(file.id);
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      set({ busyMessage: null });
+    }
+  },
+
+  openGoogleWorkspaceById: async (spreadsheetId: string) => {
+    set({ busyMessage: getDict().messages.syncingDb, errorMessage: null });
+    try {
+      const { workspace, snapshot } = await openGoogleWorkspace(spreadsheetId);
+      window.location.hash = `#/db/${workspace.id}`;
+      set({
+        activeWorkspace: workspace,
+        snapshot,
+        recentWorkspaces: loadRecentWorkspaces(),
+        selectedOrderId: null,
+        toastMessage: workspace.canEdit
+          ? fmt(getDict().messages.openedDb, { name: workspace.name })
+          : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  syncActiveWorkspace: async () => {
+    const ws = get().activeWorkspace;
+    if (!ws) return;
+    if (ws.mode === 'demo') {
+      set({ snapshot: loadDemoSnapshot(), toastMessage: getDict().messages.refreshed });
+      return;
+    }
+    await get().openGoogleWorkspaceById(ws.id);
+  },
+
+  closeWorkspace: () => {
+    window.location.hash = '';
+    set({ activeWorkspace: null, snapshot: null, selectedOrderId: null });
+  },
+
+  addOrder: async (input) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    set({ busyMessage: getDict().messages.savingOrder, errorMessage: null });
+    try {
+      const { order, items, nextMeta } = await persistNewOrder(activeWorkspace, snapshot, input);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        meta: nextMeta,
+        orders: [order, ...snapshot.orders],
+        items: [...snapshot.items, ...items],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        selectedOrderId: order.order_id,
+        newOrderSheetOpen: false,
+        toastMessage: fmt(getDict().messages.createdOrder, { merchant: order.merchant }),
+      });
+      return order.order_id;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  importMarkdownOrders: async (parsedOrders) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || parsedOrders.length === 0) {
+      return 0;
+    }
+    set({
+      busyMessage: fmt(getDict().messages.importingOrders, { count: parsedOrders.length }),
+      errorMessage: null,
+    });
+    try {
+      const { orders, items, shipments, returns, nextMeta } = await persistImportedMarkdownOrders(
+        activeWorkspace,
+        snapshot,
+        parsedOrders,
+      );
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        meta: nextMeta,
+        orders: [...orders, ...snapshot.orders],
+        items: [...snapshot.items, ...items],
+        shipments: [...snapshot.shipments, ...shipments],
+        returns: [...snapshot.returns, ...returns],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        importSheetOpen: false,
+        selectedOrderId: orders.length === 1 ? orders[0].order_id : get().selectedOrderId,
+        toastMessage: fmt(getDict().messages.importedOrders, {
+          orders: orders.length,
+          items: items.length,
+          shipments: shipments.length,
+        }),
+      });
+      return orders.length;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return 0;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateOrder: async (orderId, patch) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const existing = snapshot.orders.find((o) => o.order_id === orderId);
+    if (!existing) return;
+
+    set({ busyMessage: getDict().messages.updatingOrder, errorMessage: null });
+    try {
+      const { order, nextMeta } = await persistUpdateOrder(activeWorkspace, snapshot, existing, patch);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        meta: nextMeta,
+        orders: snapshot.orders.map((o) => (o.order_id === orderId ? order : o)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedOrder });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  deleteOrder: async (orderId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    set({ busyMessage: getDict().messages.deletingOrder, errorMessage: null });
+    try {
+      await persistDeleteOrderCascade(activeWorkspace, snapshot, orderId);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        orders: snapshot.orders.filter((o) => o.order_id !== orderId),
+        items: snapshot.items.filter((i) => i.order_id !== orderId),
+        shipments: snapshot.shipments.filter((s) => s.order_id !== orderId),
+        returns: snapshot.returns.filter((r) => r.order_id !== orderId),
+        attachments: snapshot.attachments.filter((a) => a.order_id !== orderId),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        selectedOrderId: get().selectedOrderId === orderId ? null : get().selectedOrderId,
+        toastMessage: getDict().messages.deletedOrder,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  addItemsToOrder: async (orderId, newItems) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    set({ busyMessage: getDict().messages.addingItems, errorMessage: null });
+    try {
+      const created = await persistAddItemsToOrder(activeWorkspace, orderId, newItems);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        items: [...snapshot.items, ...created],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.addedItems, { count: created.length }),
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateItem: async (itemId, patch, syncImageToSiblingIds = []) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const existing = snapshot.items.find((i) => i.item_id === itemId);
+    if (!existing) return;
+
+    const siblingIdSet = new Set(syncImageToSiblingIds);
+    const siblings = snapshot.items.filter((i) => siblingIdSet.has(i.item_id));
+
+    set({ busyMessage: getDict().messages.updatingItem, errorMessage: null });
+    try {
+      const updatedRows = await persistUpdateItem(activeWorkspace, existing, patch, siblings);
+      const updatedMap = new Map(updatedRows.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          updatedRows.length > 1
+            ? fmt(getDict().messages.updatedItemSyncedImage, { count: updatedRows.length - 1 })
+            : getDict().messages.updatedItem,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  uploadItemImage: async (file, orderId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    const order = orderId ? snapshot.orders.find((o) => o.order_id === orderId) : undefined;
+    set({ busyMessage: getDict().messages.uploadingImage, errorMessage: null });
+    try {
+      const { imageUrl, updatedOrder, updatedMeta } = await persistUploadItemImage(
+        activeWorkspace,
+        snapshot.meta,
+        file,
+        order,
+      );
+      if (updatedOrder || updatedMeta) {
+        const nextSnapshot: DatabaseSnapshot = {
+          ...snapshot,
+          meta: updatedMeta ?? snapshot.meta,
+          orders: updatedOrder
+            ? snapshot.orders.map((o) => (o.order_id === updatedOrder.order_id ? updatedOrder : o))
+            : snapshot.orders,
+        };
+        syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+        set({ snapshot: nextSnapshot });
+      }
+      set({ toastMessage: getDict().messages.imageReady });
+      return imageUrl;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  deleteItems: async (itemIds) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    set({ busyMessage: getDict().messages.deletingItems, errorMessage: null });
+    try {
+      await persistDeleteItems(activeWorkspace, itemIds);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        items: snapshot.items.filter((i) => !idSet.has(i.item_id)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.deletedItems, { count: itemIds.length }),
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  setItemsDecision: async (itemIds, decision) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const idSet = new Set(itemIds);
+    const targets = snapshot.items.filter((i) => idSet.has(i.item_id));
+    if (targets.length === 0) return;
+
+    set({ busyMessage: getDict().messages.updatingDecisions, errorMessage: null });
+    try {
+      const updated = await persistItemDecisions(activeWorkspace, targets, decision);
+      const updatedMap = new Map(updated.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedDecisions });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  createShipmentForOrder: async (orderId, input, bindings) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    set({ busyMessage: getDict().messages.creatingShipment, errorMessage: null });
+    try {
+      const { shipment, updatedItems, splitNewItems } = await persistCreateShipmentWithBinding(
+        activeWorkspace,
+        orderId,
+        input,
+        bindings,
+      );
+      const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        shipments: [...snapshot.shipments, shipment],
+        items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          splitNewItems.length > 0
+            ? fmt(getDict().messages.createdShipmentSplit, { count: splitNewItems.length })
+            : getDict().messages.createdShipment,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateShipment: async (shipmentId, patch) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const existing = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
+    if (!existing) return;
+
+    set({ busyMessage: getDict().messages.updatingShipment, errorMessage: null });
+    try {
+      const updated = await persistUpdateShipment(activeWorkspace, existing, patch);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedShipment });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateShipmentStatus: async (shipmentId, status, date) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const target = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
+    if (!target) return;
+
+    set({ busyMessage: getDict().messages.updatingShipmentStatus, errorMessage: null });
+    try {
+      const updated = await persistShipmentStatusChange(activeWorkspace, target, status, date);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          status === 'delivered'
+            ? getDict().messages.markedDelivered
+            : getDict().messages.updatedShipmentStatus,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  deleteShipment: async (shipmentId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const boundItems = snapshot.items.filter((i) => i.shipment_id === shipmentId);
+
+    set({ busyMessage: getDict().messages.deletingShipment, errorMessage: null });
+    try {
+      const unbound = await persistDeleteShipment(activeWorkspace, shipmentId, boundItems);
+      const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        shipments: snapshot.shipments.filter((s) => s.shipment_id !== shipmentId),
+        items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedShipment });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  createReturnForOrder: async (orderId, input, bindings) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    set({ busyMessage: getDict().messages.creatingReturn, errorMessage: null });
+    try {
+      const { ret, updatedItems, splitNewItems } = await persistCreateReturnWithBinding(
+        activeWorkspace,
+        orderId,
+        input,
+        bindings,
+      );
+      const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        returns: [...snapshot.returns, ret],
+        items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          splitNewItems.length > 0
+            ? fmt(getDict().messages.createdReturnSplit, { count: splitNewItems.length })
+            : getDict().messages.createdReturn,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateReturn: async (returnId, patch) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const existing = snapshot.returns.find((r) => r.return_id === returnId);
+    if (!existing) return;
+
+    set({ busyMessage: getDict().messages.updatingReturn, errorMessage: null });
+    try {
+      const updated = await persistUpdateReturn(activeWorkspace, existing, patch);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedReturn });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateReturnStatus: async (returnId, status, options) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const target = snapshot.returns.find((r) => r.return_id === returnId);
+    if (!target) return;
+
+    set({ busyMessage: getDict().messages.updatingReturnStatus, errorMessage: null });
+    try {
+      const updated = await persistReturnStatusChange(activeWorkspace, target, status, options);
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage:
+          status === 'refunded'
+            ? getDict().messages.markedRefunded
+            : getDict().messages.updatedReturnStatus,
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  deleteReturn: async (returnId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const boundItems = snapshot.items.filter((i) => i.return_id === returnId);
+
+    set({ busyMessage: getDict().messages.deletingReturn, errorMessage: null });
+    try {
+      const unbound = await persistDeleteReturn(activeWorkspace, returnId, boundItems);
+      const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        returns: snapshot.returns.filter((r) => r.return_id !== returnId),
+        items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedReturn });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  uploadAttachment: async (orderId, options) => {
+    const { activeWorkspace, snapshot, userProfile } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    const order = snapshot.orders.find((o) => o.order_id === orderId);
+    if (!order) return;
+
+    set({
+      busyMessage: fmt(getDict().messages.uploadingAttachment, { name: options.file.name }),
+      errorMessage: null,
+    });
+    try {
+      const { attachment, updatedOrder, updatedMeta } = await persistUploadOrderAttachment(
+        activeWorkspace,
+        snapshot.meta,
+        order,
+        {
+          ...options,
+          uploadedBy: userProfile?.email || 'demo@local',
+        },
+      );
+      const nextSnapshot: DatabaseSnapshot = {
+        ...snapshot,
+        meta: updatedMeta ?? snapshot.meta,
+        orders: updatedOrder
+          ? snapshot.orders.map((o) => (o.order_id === orderId ? updatedOrder : o))
+          : snapshot.orders,
+        attachments: [...snapshot.attachments, attachment],
+      };
+      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
+      set({
+        snapshot: nextSnapshot,
+        toastMessage: fmt(getDict().messages.uploadedAttachment, { name: attachment.file_name }),
+      });
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+}));
