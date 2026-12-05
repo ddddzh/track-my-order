@@ -1,0 +1,19 @@
+{
+  "name": "OrderVault — 个人订单追踪",
+  "short_name": "OrderVault",
+  "description": "无服务器个人购物订单、多包裹物流与退货退款追踪系统（Google Drive + Google Sheets）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F2F2F7",
+  "theme_color": "#F2F2F7",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
