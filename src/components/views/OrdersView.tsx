@@ -2,16 +2,18 @@ import { useMemo, useState } from 'react';
 import { ChevronRight, FileDown, Plus, Search, X } from 'lucide-react';
 import { formatUsd } from '../../lib/id';
 import { computeReturnWindow } from '../../lib/returnWindow';
+import { getOrderDisplayTitle } from '../../lib/orderTitle';
 import { deriveOrderSummary } from '../../lib/statusEngine';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { OrderTitleText } from '../ui/OrderTitleText';
 import { OrderStatusBadge, ReturnWindowBadge } from '../orders/StatusBadge';
 
 type FilterMode = 'all' | 'active' | 'pending_decision' | 'returning' | 'settled';
 
 export function OrdersView() {
   const { locale, dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, setSelectedOrderId, setNewOrderSheetOpen, setImportSheetOpen } =
+  const { activeWorkspace, snapshot, openOrderDetail, setNewOrderSheetOpen, setImportSheetOpen } =
     useAppStore();
 
   const [query, setQuery] = useState('');
@@ -27,7 +29,8 @@ export function OrdersView() {
         const returns = snapshot.returns.filter((r) => r.order_id === order.order_id);
         const summary = deriveOrderSummary(order, items, shipments, returns, locale);
         const windowInfo = computeReturnWindow(order, shipments, undefined, locale);
-        return { order, items, shipments, returns, summary, windowInfo };
+        const displayTitle = getOrderDisplayTitle(order, items);
+        return { order, items, shipments, returns, summary, windowInfo, displayTitle };
       })
       .sort((a, b) => (b.order.order_date || '').localeCompare(a.order.order_date || ''));
   }, [snapshot, locale]);
@@ -42,7 +45,7 @@ export function OrdersView() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return enrichedOrders.filter(({ order, items, shipments, returns, summary }) => {
+    return enrichedOrders.filter(({ order, items, shipments, returns, summary, displayTitle }) => {
       if (filterMode === 'active' && summary.isSettled) return false;
       if (filterMode === 'pending_decision' && summary.undecidedUnits === 0) return false;
       if (filterMode === 'returning' && summary.code !== 'return_in_progress') return false;
@@ -52,6 +55,8 @@ export function OrdersView() {
       if (!q) return true;
       const haystack = [
         order.merchant,
+        order.title,
+        displayTitle,
         order.order_number,
         order.card,
         order.notes,
@@ -181,18 +186,19 @@ export function OrdersView() {
         </div>
       ) : (
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-          {filtered.map(({ order, summary, windowInfo }) => (
+          {filtered.map(({ order, summary, windowInfo, displayTitle }) => (
             <button
               key={order.order_id}
               type="button"
-              onClick={() => setSelectedOrderId(order.order_id)}
+              onClick={() => openOrderDetail(order.order_id)}
               className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition hover:bg-black/[0.02] active:bg-black/[0.04]"
             >
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[16px] font-semibold tracking-tight text-[#1C1C1E]">
-                    {order.merchant}
-                  </span>
+                  <OrderTitleText
+                    title={displayTitle}
+                    className="text-[15px] leading-snug tracking-tight text-[#1C1C1E]"
+                  />
                   <OrderStatusBadge code={summary.code} label={summary.label} />
                   {!summary.isSettled && <ReturnWindowBadge info={windowInfo} />}
                 </div>

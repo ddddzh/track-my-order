@@ -1,24 +1,29 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Check,
   ChevronRight,
   CreditCard,
-  ExternalLink,
   Package,
   RotateCcw,
   Sparkles,
   Truck,
 } from 'lucide-react';
-import type { OrderRecord, ReturnRecord } from '../../types/domain';
+import type { ItemRecord, OrderRecord, ReturnRecord, ShipmentRecord } from '../../types/domain';
+import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
-import { resolveTracking } from '../../lib/carrier';
+import { getOrderDisplayTitle, summarizeScopedItems } from '../../lib/orderTitle';
+import { getCustomShipmentLabel } from '../../lib/stageStyles';
 import { buildActionInbox } from '../../lib/statusEngine';
+import { getReturnNextAction, getShipmentNextAction } from '../../lib/statusTransitions';
 import { summarizePendingRefunds } from '../../lib/refundEstimator';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { OrderTitleText } from '../ui/OrderTitleText';
+import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
 import { ReturnStatusBadge, ReturnWindowBadge } from '../orders/StatusBadge';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
+import { ShipmentTransitionSheet } from '../forms/ShipmentTransitionSheet';
+import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 
 export function InboxView() {
   const { locale, dict, fmt } = useI18n();
@@ -26,14 +31,29 @@ export function InboxView() {
     activeWorkspace,
     snapshot,
     busyMessage,
-    setSelectedOrderId,
-    updateShipmentStatus,
+    openOrderDetail,
+    openShipmentDetail,
+    openReturnDetail,
+    updateReturnStatus,
     setItemsDecision,
   } = useAppStore();
+
+  const [shipmentTransition, setShipmentTransition] = useState<{
+    shipment: ShipmentRecord;
+    targetStatus: 'shipped' | 'delivered';
+    orderTitle: string;
+  } | null>(null);
+
+  const [returnTransition, setReturnTransition] = useState<{
+    ret: ReturnRecord;
+    dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'>;
+    orderTitle: string;
+  } | null>(null);
 
   const [confirmRefund, setConfirmRefund] = useState<{
     order: OrderRecord;
     ret: ReturnRecord;
+    orderTitle: string;
   } | null>(null);
 
   const inbox = useMemo(() => {
@@ -47,6 +67,41 @@ export function InboxView() {
       locale,
     );
   }, [snapshot, locale]);
+
+  const itemMaps = useMemo(() => {
+    const byOrder = new Map<string, ItemRecord[]>();
+    const byShipment = new Map<string, ItemRecord[]>();
+    const byReturn = new Map<string, ItemRecord[]>();
+
+    for (const item of snapshot?.items ?? []) {
+      const oList = byOrder.get(item.order_id) ?? [];
+      oList.push(item);
+      byOrder.set(item.order_id, oList);
+
+      if (item.shipment_id) {
+        const sList = byShipment.get(item.shipment_id) ?? [];
+        sList.push(item);
+        byShipment.set(item.shipment_id, sList);
+      }
+      if (item.return_id) {
+        const rList = byReturn.get(item.return_id) ?? [];
+        rList.push(item);
+        byReturn.set(item.return_id, rList);
+      }
+    }
+    return { byOrder, byShipment, byReturn };
+  }, [snapshot?.items]);
+
+  const shipmentSeqMap = useMemo(() => {
+    const seqMap = new Map<string, number>();
+    const countByOrder = new Map<string, number>();
+    for (const s of snapshot?.shipments ?? []) {
+      const next = (countByOrder.get(s.order_id) ?? 0) + 1;
+      countByOrder.set(s.order_id, next);
+      seqMap.set(s.shipment_id, next);
+    }
+    return seqMap;
+  }, [snapshot?.shipments]);
 
   const refundsByCard = useMemo(() => {
     if (!inbox) return [];
@@ -78,6 +133,24 @@ export function InboxView() {
     inbox.inTransitShipments.length +
     inbox.pendingDropoffReturns.length +
     inbox.awaitingRefundReturns.length;
+
+  const getTitle = (order: OrderRecord) =>
+    getOrderDisplayTitle(order, itemMaps.byOrder.get(order.order_id) ?? []);
+
+  const triggerReturnNextAction = (order: OrderRecord, ret: ReturnRecord) => {
+    const action = getReturnNextAction(ret);
+    if (!action) return;
+    const orderTitle = getTitle(order);
+    if (action.dialog === 'none') {
+      void updateReturnStatus(ret.return_id, action.nextStatus, {
+        recordDate: action.recordDate,
+      });
+    } else if (action.dialog === 'refunded') {
+      setConfirmRefund({ order, ret, orderTitle });
+    } else {
+      setReturnTransition({ ret, dialogKind: action.dialog, orderTitle });
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -118,14 +191,12 @@ export function InboxView() {
               <button
                 key={order.order_id}
                 type="button"
-                onClick={() => setSelectedOrderId(order.order_id)}
+                onClick={() => openOrderDetail(order.order_id)}
                 className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-black/[0.02] active:bg-black/[0.04]"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                      {order.merchant}
-                    </span>
+                    <OrderTitleText title={getTitle(order)} className="text-[14px] leading-snug" />
                     <ReturnWindowBadge info={windowInfo} />
                   </div>
                   <p className="truncate text-[13px] text-[#6E6E73]">
@@ -151,8 +222,8 @@ export function InboxView() {
           </div>
           <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
             {inbox.pendingDecisionOrders.map(({ order, summary, windowInfo }) => {
-              const undecidedIds = snapshot.items
-                .filter((i) => i.order_id === order.order_id && i.decision === 'undecided')
+              const undecidedIds = (itemMaps.byOrder.get(order.order_id) ?? [])
+                .filter((i) => i.decision === 'undecided')
                 .map((i) => i.item_id);
               return (
                 <div
@@ -161,14 +232,15 @@ export function InboxView() {
                 >
                   <button
                     type="button"
-                    onClick={() => setSelectedOrderId(order.order_id)}
+                    onClick={() => openOrderDetail(order.order_id)}
                     className="min-w-0 flex-1 text-left"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                        {order.merchant}
-                      </span>
-                      <span className="text-[13px] tabular-nums text-[#8E8E93]">
+                      <OrderTitleText
+                        title={getTitle(order)}
+                        className="text-[14px] leading-snug"
+                      />
+                      <span className="text-[12px] tabular-nums text-[#8E8E93]">
                         {formatUsd(order.total_amount)}
                       </span>
                       <ReturnWindowBadge info={windowInfo} />
@@ -195,7 +267,7 @@ export function InboxView() {
         </section>
       )}
 
-      {/* Priority 3: In-transit Forward Shipments */}
+      {/* Priority 3: In-transit Forward Shipments -> Click opens FOCUSED ShipmentDetailSheet */}
       {inbox.inTransitShipments.length > 0 && (
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
@@ -207,78 +279,82 @@ export function InboxView() {
           </div>
           <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
             {inbox.inTransitShipments.map(({ order, shipment, itemCount }) => {
-              const tracking = resolveTracking({
-                carrier: shipment.carrier,
-                trackingNumber: shipment.tracking_number,
-                trackingUrl: shipment.tracking_url,
-              });
-              return (
-                <div key={shipment.shipment_id} className="flex items-center gap-3 px-4 py-3.5">
-                  {canEdit && (
-                    <button
-                      type="button"
-                      disabled={Boolean(busyMessage)}
-                      onClick={() => updateShipmentStatus(shipment.shipment_id, 'delivered')}
-                      title={dict.inbox.markDeliveredTitle}
-                      aria-label={dict.inbox.markDeliveredTitle}
-                      className="group flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#007AFF]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
-                    >
-                      <Check className="h-3.5 w-3.5 stroke-[3]" />
-                    </button>
-                  )}
+              const orderTitle = getTitle(order);
+              const parcelItems = itemMaps.byShipment.get(shipment.shipment_id) ?? [];
+              const itemsPreview = summarizeScopedItems(parcelItems);
+              const nextAction = getShipmentNextAction(shipment.status);
+              const seqNumber = shipmentSeqMap.get(shipment.shipment_id) ?? 1;
+              const customLabel = getCustomShipmentLabel(shipment);
+              const parcelBadgeLabel = customLabel ? `#${seqNumber} ${customLabel}` : `#${seqNumber}`;
 
+              return (
+                <div
+                  key={shipment.shipment_id}
+                  className="flex flex-col gap-2.5 px-4 py-3.5 transition hover:bg-black/[0.015] sm:flex-row sm:items-center sm:gap-3"
+                >
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => setSelectedOrderId(order.order_id)}
+                    onClick={() => openShipmentDetail(shipment.shipment_id)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') setSelectedOrderId(order.order_id);
+                      if (e.key === 'Enter') openShipmentDetail(shipment.shipment_id);
                     }}
                     className="min-w-0 flex-1 cursor-pointer"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                        {order.merchant}
-                      </span>
-                      <span className="rounded-md bg-[#F2F2F7] px-1.5 py-0.5 text-[11px] font-medium text-[#48484A]">
+                      <OrderTitleText title={orderTitle} className="text-[14px] leading-snug" />
+                      <span className="rounded-md bg-[#F2F2F7] px-1.5 py-0.5 text-[11px] font-semibold text-[#48484A]">
                         {fmt(dict.inbox.parcelSummary, {
-                          label: shipment.label || dict.detail.parcelFallback,
+                          label: parcelBadgeLabel,
                           count: itemCount,
                         })}
                       </span>
-                      {shipment.ship_date && (
-                        <span className="text-[12px] tabular-nums text-[#8E8E93]">
-                          {fmt(dict.inbox.shippedOn, { date: shipment.ship_date })}
-                        </span>
-                      )}
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[12px]">
-                      {tracking.carrier && (
-                        <span className="font-semibold text-[#007AFF]">{tracking.carrier}</span>
-                      )}
-                      {tracking.url ? (
-                        <a
-                          href={tracking.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(e) => e.stopPropagation()}
-                          className="inline-flex items-center gap-1 truncate font-mono text-[#6E6E73] hover:text-[#007AFF]"
-                        >
-                          <span className="truncate">{tracking.trackingNumber}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      ) : (
-                        <span className="font-mono text-[#8E8E93]">
-                          {tracking.trackingNumber || dict.app.noTracking}
+                    {itemsPreview && (
+                      <p className="mt-0.5 truncate text-[12px] text-[#6E6E73]">{itemsPreview}</p>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px]">
+                      <TrackingLinkWithCopy
+                        carrier={shipment.carrier}
+                        trackingNumber={shipment.tracking_number}
+                        trackingUrl={shipment.tracking_url}
+                        compact
+                        linkColor="#1D4ED8"
+                      />
+                      {shipment.ship_date && (
+                        <span className="tabular-nums text-[#8E8E93]">
+                          · {fmt(dict.inbox.shippedOn, { date: shipment.ship_date })}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  <ChevronRight
-                    onClick={() => setSelectedOrderId(order.order_id)}
-                    className="h-4 w-4 shrink-0 cursor-pointer text-[#C7C7CC]"
-                  />
+                  <div className="flex shrink-0 items-center justify-end gap-2">
+                    {canEdit && nextAction && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyMessage)}
+                        onClick={() =>
+                          setShipmentTransition({
+                            shipment,
+                            targetStatus: nextAction.nextStatus as 'shipped' | 'delivered',
+                            orderTitle,
+                          })
+                        }
+                        className="rounded-full bg-[#2563EB]/12 px-3 py-1.5 text-[12px] font-semibold text-[#1D4ED8] transition hover:bg-[#2563EB]/20 active:scale-95 disabled:opacity-40"
+                      >
+                        {dict.transitions.shipment[nextAction.labelKey]}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openShipmentDetail(shipment.shipment_id)}
+                      aria-label={dict.detail.parcelDetailTitle}
+                      className="rounded-full p-1 text-[#C7C7CC] hover:bg-black/[0.04]"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -286,7 +362,7 @@ export function InboxView() {
         </section>
       )}
 
-      {/* Priority 4: Pending Return Dropoff / Mailout */}
+      {/* Priority 4: Pending Return Dropoff / Mailout -> Click opens FOCUSED ReturnDetailSheet */}
       {inbox.pendingDropoffReturns.length > 0 && (
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
@@ -297,38 +373,68 @@ export function InboxView() {
             </span>
           </div>
           <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-            {inbox.pendingDropoffReturns.map(({ order, ret, itemCount }) => (
-              <button
-                key={ret.return_id}
-                type="button"
-                onClick={() => setSelectedOrderId(order.order_id)}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-black/[0.02]"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                      {order.merchant}
-                    </span>
-                    <ReturnStatusBadge status={ret.status} />
+            {inbox.pendingDropoffReturns.map(({ order, ret, itemCount }) => {
+              const orderTitle = getTitle(order);
+              const retItems = itemMaps.byReturn.get(ret.return_id) ?? [];
+              const itemsPreview = summarizeScopedItems(retItems);
+              const nextAction = getReturnNextAction(ret);
+
+              return (
+                <div
+                  key={ret.return_id}
+                  className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-black/[0.015]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openReturnDetail(ret.return_id)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <OrderTitleText title={orderTitle} className="text-[14px] leading-snug" />
+                      <ReturnStatusBadge status={ret.status} />
+                    </div>
+                    {itemsPreview && (
+                      <p className="mt-0.5 truncate text-[12px] text-[#6E6E73]">{itemsPreview}</p>
+                    )}
+                    <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                      {ret.return_method === 'in_store'
+                        ? dict.status.returnMethod.in_store
+                        : dict.status.returnMethod.mail}{' '}
+                      · {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
+                      {ret.refund_amount !== null
+                        ? fmt(dict.inbox.returnEstAmount, { amount: formatUsd(ret.refund_amount) })
+                        : dict.inbox.returnTbdAmount}
+                    </p>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {canEdit && nextAction && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busyMessage)}
+                        onClick={() => triggerReturnNextAction(order, ret)}
+                        className="rounded-full bg-[#5856D6]/12 px-3 py-1.5 text-[12px] font-semibold text-[#5856D6] transition hover:bg-[#5856D6]/20 active:scale-95 disabled:opacity-40"
+                      >
+                        {dict.transitions.ret[nextAction.labelKey]}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openReturnDetail(ret.return_id)}
+                      aria-label={dict.detail.returnDetailTitle}
+                      className="rounded-full p-1 text-[#C7C7CC] hover:bg-black/[0.04]"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
                   </div>
-                  <p className="mt-0.5 text-[13px] text-[#6E6E73]">
-                    {ret.return_method === 'in_store'
-                      ? dict.status.returnMethod.in_store
-                      : dict.status.returnMethod.mail}{' '}
-                    · {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
-                    {ret.refund_amount !== null
-                      ? fmt(dict.inbox.returnEstAmount, { amount: formatUsd(ret.refund_amount) })
-                      : dict.inbox.returnTbdAmount}
-                  </p>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-              </button>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
 
-      {/* Priority 5: Awaiting Credit Card Refund (grouped by card with honest unknown-amount summary!) */}
+      {/* Priority 5: Awaiting Credit Card Refund (grouped by card) */}
       {refundsByCard.length > 0 && (
         <section>
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[13px] font-semibold text-[#6E6E73]">
@@ -346,44 +452,63 @@ export function InboxView() {
                   <span className="tabular-nums text-[#5856D6]">{group.agg.displayTotal}</span>
                 </div>
                 <div className="divide-y divide-black/[0.06]">
-                  {group.entries.map(({ order, ret, itemCount }) => (
-                    <div key={ret.return_id} className="flex items-center gap-3 px-4 py-3.5">
-                      {canEdit && (
+                  {group.entries.map(({ order, ret, itemCount }) => {
+                    const orderTitle = getTitle(order);
+                    const retItems = itemMaps.byReturn.get(ret.return_id) ?? [];
+                    const itemsPreview = summarizeScopedItems(retItems);
+                    const nextAction = getReturnNextAction(ret);
+
+                    return (
+                      <div key={ret.return_id} className="flex items-center gap-3 px-4 py-3.5">
                         <button
                           type="button"
-                          disabled={Boolean(busyMessage)}
-                          onClick={() => setConfirmRefund({ order, ret })}
-                          title={dict.inbox.confirmRefundTitle}
-                          aria-label={dict.inbox.confirmRefundTitle}
-                          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#5856D6]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
+                          onClick={() => openReturnDetail(ret.return_id)}
+                          className="min-w-0 flex-1 text-left"
                         >
-                          <Check className="h-3.5 w-3.5 stroke-[3]" />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <OrderTitleText
+                              title={orderTitle}
+                              className="text-[14px] leading-snug"
+                            />
+                            <ReturnStatusBadge status={ret.status} />
+                          </div>
+                          {itemsPreview && (
+                            <p className="mt-0.5 truncate text-[12px] text-[#6E6E73]">
+                              {itemsPreview}
+                            </p>
+                          )}
+                          <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                            {order.order_number ? `${order.order_number} · ` : ''}
+                            {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
+                            {ret.refund_amount !== null
+                              ? formatUsd(ret.refund_amount)
+                              : dict.inbox.returnTbdAmount}
+                          </p>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedOrderId(order.order_id)}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                            {order.merchant}
-                          </span>
-                          <ReturnStatusBadge status={ret.status} />
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {canEdit && nextAction && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyMessage)}
+                              onClick={() => triggerReturnNextAction(order, ret)}
+                              className="rounded-full bg-[#6D28D9]/12 px-3 py-1.5 text-[12px] font-semibold text-[#5B21B6] transition hover:bg-[#6D28D9]/20 active:scale-95 disabled:opacity-40"
+                            >
+                              {dict.transitions.ret[nextAction.labelKey]}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openReturnDetail(ret.return_id)}
+                            aria-label={dict.detail.returnDetailTitle}
+                            className="rounded-full p-1 text-[#C7C7CC] hover:bg-black/[0.04]"
+                          >
+                            <ChevronRight className="h-4 w-4" />
+                          </button>
                         </div>
-                        <p className="mt-0.5 text-[12px] text-[#6E6E73]">
-                          {order.order_number} · {fmt(dict.inbox.itemsCount, { count: itemCount })} ·{' '}
-                          {ret.refund_amount !== null
-                            ? formatUsd(ret.refund_amount)
-                            : dict.inbox.returnTbdAmount}
-                        </p>
-                      </button>
-                      <ChevronRight
-                        onClick={() => setSelectedOrderId(order.order_id)}
-                        className="h-4 w-4 shrink-0 cursor-pointer text-[#C7C7CC]"
-                      />
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -391,11 +516,28 @@ export function InboxView() {
         </section>
       )}
 
+      <ShipmentTransitionSheet
+        open={Boolean(shipmentTransition)}
+        onClose={() => setShipmentTransition(null)}
+        shipment={shipmentTransition?.shipment ?? null}
+        targetStatus={shipmentTransition?.targetStatus ?? null}
+        orderTitle={shipmentTransition?.orderTitle}
+      />
+
+      <ReturnTransitionSheet
+        open={Boolean(returnTransition)}
+        onClose={() => setReturnTransition(null)}
+        ret={returnTransition?.ret ?? null}
+        dialogKind={returnTransition?.dialogKind ?? null}
+        orderTitle={returnTransition?.orderTitle}
+      />
+
       <RefundConfirmSheet
         open={Boolean(confirmRefund)}
         onClose={() => setConfirmRefund(null)}
         order={confirmRefund?.order ?? null}
         ret={confirmRefund?.ret ?? null}
+        orderTitle={confirmRefund?.orderTitle}
       />
     </div>
   );
