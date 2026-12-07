@@ -9,6 +9,8 @@ import { OrdersView } from './components/views/OrdersView';
 import { RefundsView } from './components/views/RefundsView';
 import { SettingsView } from './components/views/SettingsView';
 import { OrderDetailSheet } from './components/orders/OrderDetailSheet';
+import { ShipmentDetailSheet } from './components/orders/ShipmentDetailSheet';
+import { ReturnDetailSheet } from './components/orders/ReturnDetailSheet';
 import { OrderFormSheet } from './components/forms/OrderFormSheet';
 import { MarkdownImportSheet } from './components/forms/MarkdownImportSheet';
 
@@ -82,8 +84,10 @@ export default function App() {
         </>
       )}
 
-      {/* Global Order Detail Drawer, New Order Sheet & Markdown Importer */}
+      {/* Global Order / Focused Shipment / Focused Return Drawers, New Order Sheet & Markdown Importer */}
       <OrderDetailSheet />
+      <ShipmentDetailSheet />
+      <ReturnDetailSheet />
       <OrderFormSheet
         open={newOrderSheetOpen}
         onClose={() => setNewOrderSheetOpen(false)}
