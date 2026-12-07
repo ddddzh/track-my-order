@@ -34,9 +34,14 @@ describe('i18n language packs', () => {
     expect(zh.guide.steps.length).toBe(en.guide.steps.length);
   });
 
-  it('interpolates placeholders cleanly with fmt()', () => {
+  it('interpolates placeholders and singular/plural forms cleanly with fmt()', () => {
     expect(fmt('{count} item(s) · {amount}', { count: 3, amount: '$42.00' })).toBe(
       '3 item(s) · $42.00',
     );
+    expect(fmt(en.inbox.itemsCount, { count: 1 })).toBe('1 item');
+    expect(fmt(en.inbox.itemsCount, { count: 2 })).toBe('2 items');
+    expect(fmt(en.inbox.itemsCount, { count: 0 })).toBe('0 items');
+    expect(fmt(en.orders.shipmentsSuffix, { count: 1 })).toBe(' · 1 parcel');
+    expect(fmt(en.orders.shipmentsSuffix, { count: 3 })).toBe(' · 3 parcels');
   });
 });
