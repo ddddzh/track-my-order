@@ -4,13 +4,13 @@ import {
   ChevronRight,
   Database,
   FileSpreadsheet,
+  FolderOpen,
   FolderPlus,
   KeyRound,
   LogIn,
   PlayCircle,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
 } from 'lucide-react';
 import { getGoogleCredentials } from '../../lib/google/config';
 import { isIosStandalonePwa } from '../../lib/google/auth';
@@ -36,6 +36,7 @@ export function ConnectScreen() {
   } = useAppStore();
 
   const [folderDbName, setFolderDbName] = useState('');
+  const [createSubfolderInPicked, setCreateSubfolderInPicked] = useState(true);
   const creds = getGoogleCredentials();
   const hasGoogleConfig = Boolean(creds.clientId && creds.apiKey);
   const iosPwa = isIosStandalonePwa();
@@ -185,56 +186,111 @@ export function ConnectScreen() {
             <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
               {dict.connect.createOrOpen}
             </h2>
-            <div className="ios-card space-y-3 p-4">
-              <input
-                type="text"
-                value={folderDbName}
-                onChange={(e) => setFolderDbName(e.target.value)}
-                placeholder={dict.connect.dbNamePlaceholder}
-                className="w-full rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
-              />
+            {(() => {
+              const defaultFolderName = `OrderVault-${new Date().getFullYear()}`;
+              const previewName = folderDbName.trim() || defaultFolderName;
+              return (
+                <div className="ios-card space-y-3.5 p-4">
+                  <div>
+                    <label
+                      htmlFor="ordervault-db-name"
+                      className="mb-1.5 block px-0.5 text-[12px] font-semibold text-[#48484A]"
+                    >
+                      {dict.connect.dbNameLabel}
+                    </label>
+                    <input
+                      id="ordervault-db-name"
+                      type="text"
+                      value={folderDbName}
+                      onChange={(e) => setFolderDbName(e.target.value)}
+                      placeholder={fmt(dict.connect.dbNamePlaceholder, {
+                        defaultName: defaultFolderName,
+                      })}
+                      className="w-full rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
+                    />
+                    <p className="mt-1.5 px-0.5 text-[12px] leading-relaxed text-[#8E8E93]">
+                      {dict.connect.createHint}
+                    </p>
+                  </div>
 
-              <div className="grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  disabled={Boolean(busyMessage)}
-                  onClick={() => createWorkspaceInPickedFolder(folderDbName)}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#007AFF] px-3.5 py-2.5 text-[14px] font-semibold text-white transition hover:bg-[#0066D6] disabled:opacity-50"
-                >
-                  <FolderPlus className="h-4 w-4" />
-                  {dict.connect.createInFolder}
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(busyMessage)}
-                  onClick={() => createQuickWorkspaceFolder(folderDbName)}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[14px] font-semibold text-[#1C1C1E] transition hover:bg-[#E5E5EA] disabled:opacity-50"
-                >
-                  <Smartphone className="h-4 w-4 text-[#007AFF]" />
-                  {dict.connect.quickCreate}
-                </button>
-              </div>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyMessage)}
+                      onClick={() => createQuickWorkspaceFolder(folderDbName)}
+                      className="flex w-full items-start gap-3 rounded-xl bg-[#007AFF] px-3.5 py-3 text-left text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.99] disabled:opacity-50"
+                    >
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/15">
+                        <FolderPlus className="h-4.5 w-4.5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[14px] font-semibold leading-snug">
+                          {dict.connect.quickCreate}
+                        </div>
+                        <div className="mt-0.5 text-[12px] leading-snug text-white/85">
+                          {fmt(dict.connect.quickCreateDesc, { name: previewName })}
+                        </div>
+                      </div>
+                    </button>
 
-              <div className="grid gap-2 border-t border-black/[0.06] pt-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  disabled={Boolean(busyMessage)}
-                  onClick={openWorkspaceViaPicker}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#34C759]/12 px-3.5 py-2.5 text-[13px] font-semibold text-[#1E8739] hover:bg-[#34C759]/18 disabled:opacity-50"
-                >
-                  <FileSpreadsheet className="h-4 w-4" />
-                  {dict.connect.openSharedSheet}
-                </button>
-                <button
-                  type="button"
-                  onClick={openDemoWorkspace}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[13px] font-semibold text-[#48484A] hover:bg-[#E5E5EA]"
-                >
-                  <PlayCircle className="h-4 w-4 text-[#007AFF]" />
-                  {dict.connect.localDemo}
-                </button>
-              </div>
-            </div>
+                    <div className="rounded-xl bg-[#F2F2F7] p-2.5">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyMessage)}
+                        onClick={() =>
+                          createWorkspaceInPickedFolder(folderDbName, createSubfolderInPicked)
+                        }
+                        className="flex w-full items-start gap-3 rounded-lg px-1 py-0.5 text-left text-[#1C1C1E] transition hover:opacity-80 disabled:opacity-50"
+                      >
+                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#007AFF] shadow-sm ring-1 ring-black/[0.04]">
+                          <FolderOpen className="h-4.5 w-4.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[14px] font-semibold leading-snug">
+                            {dict.connect.createInFolder}
+                          </div>
+                          <div className="mt-0.5 text-[12px] leading-snug text-[#6E6E73]">
+                            {createSubfolderInPicked
+                              ? fmt(dict.connect.createInFolderSubDesc, { name: previewName })
+                              : dict.connect.createInFolderDirectDesc}
+                          </div>
+                        </div>
+                      </button>
+
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 border-t border-black/[0.06] px-1 pt-2 text-[12px] text-[#6E6E73]">
+                        <input
+                          type="checkbox"
+                          checked={createSubfolderInPicked}
+                          onChange={(e) => setCreateSubfolderInPicked(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-black/20 text-[#007AFF] focus:ring-[#007AFF]"
+                        />
+                        <span>{fmt(dict.connect.createSubfolderOption, { name: previewName })}</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 border-t border-black/[0.06] pt-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyMessage)}
+                      onClick={openWorkspaceViaPicker}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#34C759]/12 px-3.5 py-2.5 text-[13px] font-semibold text-[#1E8739] hover:bg-[#34C759]/18 disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="h-4 w-4" />
+                      {dict.connect.openSharedSheet}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openDemoWorkspace}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[13px] font-semibold text-[#48484A] hover:bg-[#E5E5EA]"
+                    >
+                      <PlayCircle className="h-4 w-4 text-[#007AFF]" />
+                      {dict.connect.localDemo}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         </div>
       )}
