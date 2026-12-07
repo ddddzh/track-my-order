@@ -97,6 +97,97 @@ export function hasAllSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
 }
 
 /**
+ * Non-destructively appends any newly added trailing schema columns to existing spreadsheets
+ * (e.g. `Orders.title` added in Schema v1.3) so existing user Google Sheets stay 100% compatible.
+ */
+export async function ensureTrailingSchemaColumns(
+  spreadsheetId: string,
+  structure: SpreadsheetMetaResponse,
+): Promise<void> {
+  const dataTabs = SHEET_TABS.filter((t): t is DataTabName => t !== '_Meta');
+  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
+  for (const tab of dataTabs) {
+    params.append('ranges', `${tab}!1:1`);
+  }
+
+  const headerRes = await sheetsFetch<{
+    valueRanges?: Array<{ values?: unknown[][] }>;
+  }>(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params.toString()}`);
+
+  const sheetByTitle = new Map<string, { sheetId: number; columnCount: number }>();
+  for (const s of structure.sheets ?? []) {
+    const title = s.properties?.title;
+    const sheetId = s.properties?.sheetId;
+    if (title && sheetId !== undefined) {
+      sheetByTitle.set(title, {
+        sheetId,
+        columnCount: s.properties?.gridProperties?.columnCount ?? 0,
+      });
+    }
+  }
+
+  const resizeRequests: unknown[] = [];
+  const headerUpdates: Array<{ range: string; values: string[][] }> = [];
+
+  dataTabs.forEach((tab, idx) => {
+    const expected = SHEET_HEADERS[tab];
+    const currentRow = (headerRes.valueRanges?.[idx]?.values?.[0] ?? []).map((v) =>
+      String(v ?? '').trim(),
+    );
+    const currentSet = new Set(currentRow);
+    const missing = expected.filter((col) => !currentSet.has(col));
+    if (missing.length === 0) return;
+
+    // Only safe to auto-patch when existing columns match the schema prefix
+    const nextRow = [...currentRow];
+    for (const col of missing) {
+      nextRow.push(col);
+    }
+
+    const sheetMeta = sheetByTitle.get(tab);
+    if (sheetMeta && sheetMeta.columnCount < nextRow.length) {
+      resizeRequests.push({
+        updateSheetProperties: {
+          properties: {
+            sheetId: sheetMeta.sheetId,
+            gridProperties: { columnCount: nextRow.length },
+          },
+          fields: 'gridProperties.columnCount',
+        },
+      });
+    }
+
+    const endCol = colIndexToLetter(nextRow.length - 1);
+    headerUpdates.push({
+      range: `${tab}!A1:${endCol}1`,
+      values: [nextRow],
+    });
+  });
+
+  if (resizeRequests.length > 0) {
+    await sheetsFetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requests: resizeRequests }),
+    });
+  }
+
+  if (headerUpdates.length > 0) {
+    await sheetsFetch(
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          valueInputOption: 'RAW',
+          data: headerUpdates,
+        }),
+      },
+    );
+  }
+}
+
+/**
  * Initializes all 6 OrderVault worksheets inside a newly created (or blank) Google Sheet:
  * 1. Creates any missing tabs (and deletes default "Sheet1" / "工作表1" if empty & unused).
  * 2. Freezes row 1, styles bold dark slate headers, and applies Plain Text ('@') numberFormat

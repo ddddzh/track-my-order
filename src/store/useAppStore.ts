@@ -49,16 +49,27 @@ import {
   saveDemoSnapshot,
   type NewItemInput,
   type NewOrderInput,
+  type ReturnStatusTransitionOptions,
+  type ShipmentStatusTransitionOptions,
 } from '../services/workspaceService';
 import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
 import { fmt, getDict } from '../i18n';
 
 export type ActiveTab = 'inbox' | 'orders' | 'refunds' | 'settings';
 
+export interface OrderFocusTarget {
+  type: 'shipment' | 'return';
+  id: string;
+  nonce: number;
+}
+
 interface AppState {
   // Navigation & Global Sheets
   activeTab: ActiveTab;
   selectedOrderId: string | null;
+  orderFocusTarget: OrderFocusTarget | null;
+  activeShipmentId: string | null;
+  activeReturnId: string | null;
   newOrderSheetOpen: boolean;
   importSheetOpen: boolean;
   configModalOpen: boolean;
@@ -82,6 +93,12 @@ interface AppState {
   // UI setters
   setActiveTab: (tab: ActiveTab) => void;
   setSelectedOrderId: (id: string | null) => void;
+  openOrderDetail: (orderId: string, focus?: { type: 'shipment' | 'return'; id: string }) => void;
+  openShipmentDetail: (shipmentId: string) => void;
+  openReturnDetail: (returnId: string) => void;
+  closeShipmentDetail: () => void;
+  closeReturnDetail: () => void;
+  clearOrderFocusTarget: () => void;
   setNewOrderSheetOpen: (open: boolean) => void;
   setImportSheetOpen: (open: boolean) => void;
   setConfigModalOpen: (open: boolean) => void;
@@ -96,7 +113,10 @@ interface AppState {
   refreshDiscoveredWorkspaces: () => Promise<void>;
   openDemoWorkspace: () => void;
   resetDemoWorkspace: () => void;
-  createWorkspaceInPickedFolder: (customName?: string) => Promise<void>;
+  createWorkspaceInPickedFolder: (
+    customName?: string,
+    createSubfolderNamed?: boolean,
+  ) => Promise<void>;
   createQuickWorkspaceFolder: (folderName: string) => Promise<void>;
   openWorkspaceViaPicker: () => Promise<void>;
   openGoogleWorkspaceById: (spreadsheetId: string) => Promise<void>;
@@ -130,8 +150,13 @@ interface AppState {
   updateShipment: (
     shipmentId: string,
     patch: Parameters<typeof persistUpdateShipment>[2],
+    itemAdjustments?: Array<{ item: ItemRecord; bindQty: number }>,
   ) => Promise<void>;
-  updateShipmentStatus: (shipmentId: string, status: ShipmentStatus, date?: string) => Promise<void>;
+  updateShipmentStatus: (
+    shipmentId: string,
+    status: ShipmentStatus,
+    dateOrOptions?: string | ShipmentStatusTransitionOptions,
+  ) => Promise<void>;
   deleteShipment: (shipmentId: string) => Promise<void>;
 
   createReturnForOrder: (
@@ -146,7 +171,7 @@ interface AppState {
   updateReturnStatus: (
     returnId: string,
     status: ReturnStatus,
-    options?: { date?: string; refundAmount?: number | null },
+    options?: ReturnStatusTransitionOptions,
   ) => Promise<void>;
   deleteReturn: (returnId: string) => Promise<void>;
 
@@ -180,6 +205,9 @@ function syncDemoIfNeeded(workspace: WorkspaceDescriptor | null, snapshot: Datab
 export const useAppStore = create<AppState>((set, get) => ({
   activeTab: 'inbox',
   selectedOrderId: null,
+  orderFocusTarget: null,
+  activeShipmentId: null,
+  activeReturnId: null,
   newOrderSheetOpen: false,
   importSheetOpen: false,
   configModalOpen: false,
@@ -198,7 +226,37 @@ export const useAppStore = create<AppState>((set, get) => ({
   toastMessage: null,
 
   setActiveTab: (tab) => set({ activeTab: tab }),
-  setSelectedOrderId: (id) => set({ selectedOrderId: id }),
+  setSelectedOrderId: (id) =>
+    set({
+      selectedOrderId: id,
+      orderFocusTarget: id ? get().orderFocusTarget : null,
+      activeShipmentId: id ? null : get().activeShipmentId,
+      activeReturnId: id ? null : get().activeReturnId,
+    }),
+  openOrderDetail: (orderId, focus) =>
+    set({
+      selectedOrderId: orderId,
+      activeShipmentId: null,
+      activeReturnId: null,
+      orderFocusTarget: focus ? { ...focus, nonce: Date.now() } : null,
+    }),
+  openShipmentDetail: (shipmentId) =>
+    set({
+      activeShipmentId: shipmentId,
+      activeReturnId: null,
+      selectedOrderId: null,
+      orderFocusTarget: null,
+    }),
+  openReturnDetail: (returnId) =>
+    set({
+      activeReturnId: returnId,
+      activeShipmentId: null,
+      selectedOrderId: null,
+      orderFocusTarget: null,
+    }),
+  closeShipmentDetail: () => set({ activeShipmentId: null }),
+  closeReturnDetail: () => set({ activeReturnId: null }),
+  clearOrderFocusTarget: () => set({ orderFocusTarget: null }),
   setNewOrderSheetOpen: (open) => set({ newOrderSheetOpen: open }),
   setImportSheetOpen: (open) => set({ importSheetOpen: open }),
   setConfigModalOpen: (open) => set({ configModalOpen: open }),
@@ -307,6 +365,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeWorkspace: null,
       snapshot: null,
       selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
       toastMessage: getDict().messages.signedOut,
     });
   },
@@ -330,6 +391,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       snapshot,
       activeTab: 'inbox',
       selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
       errorMessage: null,
     });
   },
@@ -340,11 +404,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       snapshot,
       selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
       toastMessage: getDict().messages.demoReset,
     });
   },
 
-  createWorkspaceInPickedFolder: async (customName?: string) => {
+  createWorkspaceInPickedFolder: async (customName?: string, createSubfolderNamed = false) => {
     set({ busyMessage: getDict().messages.pickingFolder, errorMessage: null });
     try {
       const folder = await pickDriveFolder();
@@ -353,13 +420,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
 
+      const trimmedName = (customName ?? '').trim();
+      const subfolderLabel = trimmedName || `OrderVault-${new Date().getFullYear()}`;
+      const targetDisplayName = createSubfolderNamed
+        ? `${folder.name}/${subfolderLabel}`
+        : folder.name;
+
       set({
-        busyMessage: fmt(getDict().messages.initializingFolder, { name: folder.name }),
+        busyMessage: fmt(getDict().messages.initializingFolder, { name: targetDisplayName }),
       });
       const { workspace, snapshot } = await createGoogleFolderWorkspace({
         rootFolderId: folder.id,
         rootFolderName: folder.name,
         databaseName: customName,
+        createSubfolderNamed,
       });
 
       window.location.hash = `#/db/${workspace.id}`;
@@ -368,7 +442,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot,
         activeTab: 'inbox',
         recentWorkspaces: loadRecentWorkspaces(),
-        toastMessage: fmt(getDict().messages.createdDbInFolder, { name: folder.name }),
+        toastMessage: fmt(getDict().messages.createdDbInFolder, { name: targetDisplayName }),
       });
       await get().refreshDiscoveredWorkspaces();
     } catch (err) {
@@ -431,6 +505,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         snapshot,
         recentWorkspaces: loadRecentWorkspaces(),
         selectedOrderId: null,
+        orderFocusTarget: null,
+        activeShipmentId: null,
+        activeReturnId: null,
         toastMessage: workspace.canEdit
           ? fmt(getDict().messages.openedDb, { name: workspace.name })
           : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
@@ -455,7 +532,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   closeWorkspace: () => {
     window.location.hash = '';
-    set({ activeWorkspace: null, snapshot: null, selectedOrderId: null });
+    set({
+      activeWorkspace: null,
+      snapshot: null,
+      selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
+    });
   },
 
   addOrder: async (input) => {
@@ -573,6 +657,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         snapshot: nextSnapshot,
         selectedOrderId: get().selectedOrderId === orderId ? null : get().selectedOrderId,
+        activeShipmentId: null,
+        activeReturnId: null,
+        orderFocusTarget: null,
         toastMessage: getDict().messages.deletedOrder,
       });
     } catch (err) {
@@ -755,7 +842,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  updateShipment: async (shipmentId, patch) => {
+  updateShipment: async (shipmentId, patch, itemAdjustments) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const existing = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
@@ -763,10 +850,20 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingShipment, errorMessage: null });
     try {
-      const updated = await persistUpdateShipment(activeWorkspace, existing, patch);
+      const { shipment: updated, updatedItems, splitNewItems } = await persistUpdateShipment(
+        activeWorkspace,
+        existing,
+        patch,
+        itemAdjustments,
+      );
+      const updatedItemMap = new Map(updatedItems.map((u) => [u.item_id, u]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
+        items: [
+          ...snapshot.items.map((i) => updatedItemMap.get(i.item_id) ?? i),
+          ...splitNewItems,
+        ],
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedShipment });
@@ -778,7 +875,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  updateShipmentStatus: async (shipmentId, status, date) => {
+  updateShipmentStatus: async (shipmentId, status, dateOrOptions) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const target = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
@@ -786,7 +883,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingShipmentStatus, errorMessage: null });
     try {
-      const updated = await persistShipmentStatusChange(activeWorkspace, target, status, date);
+      const updated = await persistShipmentStatusChange(
+        activeWorkspace,
+        target,
+        status,
+        dateOrOptions,
+      );
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
@@ -822,7 +924,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedShipment });
+      set({
+        snapshot: nextSnapshot,
+        activeShipmentId: get().activeShipmentId === shipmentId ? null : get().activeShipmentId,
+        toastMessage: getDict().messages.deletedShipment,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -931,7 +1037,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.deletedReturn });
+      set({
+        snapshot: nextSnapshot,
+        activeReturnId: get().activeReturnId === returnId ? null : get().activeReturnId,
+        toastMessage: getDict().messages.deletedReturn,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });

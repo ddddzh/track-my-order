@@ -38,6 +38,7 @@ import {
 import {
   appendRowsRaw,
   deleteRowsById,
+  ensureTrailingSchemaColumns,
   fetchFullDatabase,
   getSpreadsheetStructure,
   hasAllSchemaTabs,
@@ -135,17 +136,35 @@ export async function createGoogleFolderWorkspace(options: {
   rootFolderId: string;
   rootFolderName: string;
   databaseName?: string;
+  createSubfolderNamed?: boolean;
 }): Promise<{ workspace: WorkspaceDescriptor; snapshot: DatabaseSnapshot }> {
-  const sheetTitle =
-    (options.databaseName ?? '').trim() || `${options.rootFolderName} - OrderVault DB`;
+  const trimmedName = (options.databaseName ?? '').trim();
+  const effectiveSubfolderName =
+    trimmedName || `OrderVault-${new Date().getFullYear()}`;
+  let targetFolderId = options.rootFolderId;
+  let targetFolderName = options.rootFolderName;
+
+  if (options.createSubfolderNamed) {
+    const createdSubfolder = await createSubfolder(
+      options.rootFolderId,
+      effectiveSubfolderName,
+      'workspace_root',
+    );
+    targetFolderId = createdSubfolder.id;
+    targetFolderName = createdSubfolder.name;
+  }
+
+  const sheetTitle = options.createSubfolderNamed
+    ? `${effectiveSubfolderName} (DB)`
+    : trimmedName || `${targetFolderName} - OrderVault DB`;
 
   const [sheetFile, attachmentsFolder] = await Promise.all([
-    createSpreadsheetInFolder(options.rootFolderId, sheetTitle),
-    createSubfolder(options.rootFolderId, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
+    createSpreadsheetInFolder(targetFolderId, sheetTitle),
+    createSubfolder(targetFolderId, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
   ]);
 
   const meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
-    rootFolderId: options.rootFolderId,
+    rootFolderId: targetFolderId,
     attachmentsFolderId: attachmentsFolder.id,
   });
 
@@ -153,7 +172,7 @@ export async function createGoogleFolderWorkspace(options: {
     id: sheetFile.id,
     name: sheetFile.name,
     mode: 'google',
-    rootFolderId: options.rootFolderId,
+    rootFolderId: targetFolderId,
     attachmentsFolderId: attachmentsFolder.id,
     webViewLink: sheetFile.webViewLink,
     canEdit: sheetFile.capabilities?.canEdit ?? true,
@@ -208,6 +227,8 @@ export async function openGoogleWorkspace(
       rootFolderId,
       attachmentsFolderId: '',
     });
+  } else if (canEdit) {
+    await ensureTrailingSchemaColumns(spreadsheetId, structure);
   }
 
   const { snapshot } = await fetchFullDatabase(spreadsheetId);
@@ -241,6 +262,7 @@ export interface NewItemInput {
 
 export interface NewOrderInput {
   merchant: string;
+  title?: string;
   order_number: string;
   order_date: string;
   total_amount: number | null;
@@ -262,6 +284,7 @@ export async function persistNewOrder(
   const order: OrderRecord = {
     order_id: orderId,
     merchant: input.merchant.trim(),
+    title: (input.title ?? '').trim(),
     order_number: input.order_number.trim(),
     order_date: input.order_date.trim() || todayDateString(),
     total_amount: input.total_amount,
@@ -336,6 +359,7 @@ export async function persistUpdateOrder(
   existing: OrderRecord,
   patch: {
     merchant?: string;
+    title?: string;
     order_number?: string;
     order_date?: string;
     total_amount?: number | null;
@@ -351,6 +375,7 @@ export async function persistUpdateOrder(
   const order: OrderRecord = {
     ...existing,
     merchant: patch.merchant !== undefined ? patch.merchant.trim() : existing.merchant,
+    title: patch.title !== undefined ? patch.title.trim() : existing.title,
     order_number:
       patch.order_number !== undefined ? patch.order_number.trim() : existing.order_number,
     order_date: patch.order_date !== undefined ? patch.order_date.trim() : existing.order_date,
@@ -444,7 +469,16 @@ export async function persistUpdateItem(
   patch: Partial<
     Pick<
       ItemRecord,
-      'category' | 'name' | 'variant' | 'sku' | 'size' | 'quantity' | 'unit_price' | 'image_url' | 'notes'
+      | 'category'
+      | 'name'
+      | 'variant'
+      | 'sku'
+      | 'size'
+      | 'quantity'
+      | 'unit_price'
+      | 'image_url'
+      | 'decision'
+      | 'notes'
     >
   >,
   siblingItemsToSyncImage: ItemRecord[] = [],
@@ -464,6 +498,9 @@ export async function persistUpdateItem(
       patch.quantity !== undefined ? Math.max(1, Math.round(patch.quantity)) : existing.quantity,
     unit_price: patch.unit_price !== undefined ? patch.unit_price : existing.unit_price,
     image_url: nextImageUrl,
+    decision: patch.decision !== undefined ? patch.decision : existing.decision,
+    return_id:
+      patch.decision !== undefined && patch.decision !== 'return' ? '' : existing.return_id,
     notes: patch.notes !== undefined ? patch.notes.trim() : existing.notes,
     updated_at: now,
   };
@@ -582,18 +619,45 @@ export async function persistDeleteItems(
   }
 }
 
+export interface ShipmentStatusTransitionOptions {
+  date?: string;
+  carrier?: string;
+  tracking_number?: string;
+  tracking_url?: string;
+}
+
 export async function persistShipmentStatusChange(
   workspace: WorkspaceDescriptor,
   shipment: ShipmentRecord,
   nextStatus: ShipmentStatus,
-  dateOverride?: string,
+  dateOrOptions?: string | ShipmentStatusTransitionOptions,
 ): Promise<ShipmentRecord> {
   const now = nowIso();
-  const dateStr = dateOverride !== undefined ? dateOverride : todayDateString();
+  const opts: ShipmentStatusTransitionOptions =
+    typeof dateOrOptions === 'string' ? { date: dateOrOptions } : dateOrOptions ?? {};
+  const dateStr = opts.date !== undefined ? opts.date.trim() : todayDateString();
+
+  const trackingNumber =
+    opts.tracking_number !== undefined ? opts.tracking_number.trim() : shipment.tracking_number;
+  const trackingUrl =
+    opts.tracking_url !== undefined
+      ? normalizeTrackingUrl(opts.tracking_url)
+      : shipment.tracking_url;
+  const carrier =
+    opts.carrier !== undefined
+      ? opts.carrier.trim() || detectCarrier(trackingNumber, trackingUrl)
+      : shipment.carrier || detectCarrier(trackingNumber, trackingUrl);
+
   const updated: ShipmentRecord = {
     ...shipment,
     status: nextStatus,
-    ship_date: nextStatus === 'shipped' && !shipment.ship_date ? dateStr : shipment.ship_date,
+    carrier,
+    tracking_number: trackingNumber,
+    tracking_url: trackingUrl,
+    ship_date:
+      nextStatus === 'shipped'
+        ? dateStr || shipment.ship_date
+        : shipment.ship_date,
     deliver_date:
       nextStatus === 'delivered' ? dateStr || shipment.deliver_date : shipment.deliver_date,
     updated_at: now,
@@ -616,7 +680,13 @@ export async function persistUpdateShipment(
       'label' | 'carrier' | 'tracking_number' | 'tracking_url' | 'status' | 'ship_date' | 'deliver_date' | 'notes'
     >
   >,
-): Promise<ShipmentRecord> {
+  itemAdjustments?: Array<{ item: ItemRecord; bindQty: number }>,
+): Promise<{
+  shipment: ShipmentRecord;
+  updatedItems: ItemRecord[];
+  splitNewItems: ItemRecord[];
+}> {
+  const now = nowIso();
   const trackingNumber =
     patch.tracking_number !== undefined ? patch.tracking_number.trim() : existing.tracking_number;
   const trackingUrl =
@@ -628,7 +698,7 @@ export async function persistUpdateShipment(
       ? patch.carrier.trim() || detectCarrier(trackingNumber, trackingUrl)
       : existing.carrier || detectCarrier(trackingNumber, trackingUrl);
 
-  const updated: ShipmentRecord = {
+  const shipment: ShipmentRecord = {
     ...existing,
     label: patch.label !== undefined ? patch.label.trim() : existing.label,
     carrier,
@@ -639,15 +709,83 @@ export async function persistUpdateShipment(
     deliver_date:
       patch.deliver_date !== undefined ? patch.deliver_date.trim() : existing.deliver_date,
     notes: patch.notes !== undefined ? patch.notes.trim() : existing.notes,
-    updated_at: nowIso(),
+    updated_at: now,
   };
+
+  const updatedItems: ItemRecord[] = [];
+  const splitNewItems: ItemRecord[] = [];
+
+  if (itemAdjustments) {
+    for (const { item, bindQty } of itemAdjustments) {
+      const qty = Math.max(1, item.quantity);
+      const desired = Math.max(0, Math.min(qty, Math.round(bindQty)));
+      const wasBoundHere = item.shipment_id === existing.shipment_id;
+      const wasUnshipped = !item.shipment_id;
+
+      if (wasBoundHere) {
+        if (desired === qty) continue; // unchanged
+        if (desired === 0) {
+          updatedItems.push({
+            ...item,
+            shipment_id: '',
+            updated_at: now,
+          });
+        } else {
+          // Keep `desired` in this shipment, split out `qty - desired` back to unshipped
+          updatedItems.push({
+            ...item,
+            quantity: desired,
+            updated_at: now,
+          });
+          splitNewItems.push({
+            ...item,
+            item_id: createId('itm'),
+            quantity: qty - desired,
+            shipment_id: '',
+            updated_at: now,
+          });
+        }
+      } else if (wasUnshipped && desired > 0) {
+        if (desired < qty) {
+          updatedItems.push({
+            ...item,
+            quantity: desired,
+            shipment_id: existing.shipment_id,
+            updated_at: now,
+          });
+          splitNewItems.push({
+            ...item,
+            item_id: createId('itm'),
+            quantity: qty - desired,
+            shipment_id: '',
+            updated_at: now,
+          });
+        } else {
+          updatedItems.push({
+            ...item,
+            shipment_id: existing.shipment_id,
+            updated_at: now,
+          });
+        }
+      }
+    }
+  }
 
   if (workspace.mode === 'google') {
     await updateRowsByIdRaw(workspace.id, [
-      { tab: 'Shipments', id: updated.shipment_id, values: rowSerializers.Shipments(updated) },
+      { tab: 'Shipments', id: shipment.shipment_id, values: rowSerializers.Shipments(shipment) },
+      ...updatedItems.map((it) => ({
+        tab: 'Items' as const,
+        id: it.item_id,
+        values: rowSerializers.Items(it),
+      })),
     ]);
+    if (splitNewItems.length > 0) {
+      await appendRowsRaw(workspace.id, 'Items', splitNewItems.map(rowSerializers.Items));
+    }
   }
-  return updated;
+
+  return { shipment, updatedItems, splitNewItems };
 }
 
 export async function persistDeleteShipment(
@@ -674,17 +812,50 @@ export async function persistDeleteShipment(
   return unbound;
 }
 
+export interface ReturnStatusTransitionOptions {
+  date?: string;
+  recordDate?: boolean;
+  refundAmount?: number | null;
+  rma_number?: string;
+  carrier?: string;
+  tracking_number?: string;
+  tracking_url?: string;
+}
+
 export async function persistReturnStatusChange(
   workspace: WorkspaceDescriptor,
   ret: ReturnRecord,
   nextStatus: ReturnStatus,
-  options?: { date?: string; refundAmount?: number | null },
+  options?: ReturnStatusTransitionOptions,
 ): Promise<ReturnRecord> {
   const now = nowIso();
-  const dateStr = options?.date !== undefined ? options.date : todayDateString();
+  const shouldRecordDate = options?.recordDate !== false;
+  const dateStr = !shouldRecordDate
+    ? ''
+    : options?.date !== undefined
+      ? options.date.trim()
+      : todayDateString();
+
+  const trackingNumber =
+    options?.tracking_number !== undefined ? options.tracking_number.trim() : ret.tracking_number;
+  const trackingUrl =
+    options?.tracking_url !== undefined
+      ? normalizeTrackingUrl(options.tracking_url)
+      : ret.tracking_url;
+  const carrier =
+    ret.return_method === 'mail'
+      ? options?.carrier !== undefined
+        ? options.carrier.trim() || detectCarrier(trackingNumber, trackingUrl)
+        : ret.carrier || detectCarrier(trackingNumber, trackingUrl)
+      : '';
+
   const updated: ReturnRecord = {
     ...ret,
     status: nextStatus,
+    rma_number: options?.rma_number !== undefined ? options.rma_number.trim() : ret.rma_number,
+    carrier,
+    tracking_number: ret.return_method === 'mail' ? trackingNumber : '',
+    tracking_url: ret.return_method === 'mail' ? trackingUrl : '',
     refund_amount:
       options?.refundAmount !== undefined ? options.refundAmount : ret.refund_amount,
     updated_at: now,
@@ -782,6 +953,7 @@ export async function persistDeleteReturn(
   const now = nowIso();
   const unbound = boundItems.map((it) => ({
     ...it,
+    decision: 'undecided' as const,
     return_id: '',
     updated_at: now,
   }));
@@ -1182,6 +1354,7 @@ export async function persistImportedMarkdownOrders(
     const order: OrderRecord = {
       order_id: orderId,
       merchant: parsed.merchant.trim(),
+      title: (parsed.title ?? '').trim(),
       order_number: parsed.order_number.trim(),
       order_date: parsed.order_date.trim(),
       total_amount: parsed.total_amount,

@@ -40,6 +40,7 @@ export interface DatabaseMeta {
 export interface OrderRecord {
   order_id: string;
   merchant: string;
+  title: string; // Optional custom display title (blank = auto-generated "merchant | ...")
   order_number: string;
   order_date: string; // YYYY-MM-DD or ''
   total_amount: number | null; // USD

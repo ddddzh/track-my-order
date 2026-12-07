@@ -19,7 +19,7 @@ import type {
 } from '../../types/domain';
 import { nowIso } from '../id';
 
-export const SCHEMA_VERSION = '1.2';
+export const SCHEMA_VERSION = '1.3';
 
 export const SHEET_TABS: SheetTabName[] = [
   '_Meta',
@@ -47,6 +47,7 @@ export const SHEET_HEADERS: Record<SheetTabName, readonly string[]> = {
     'notes',
     'created_at',
     'updated_at',
+    'title',
   ],
   Items: [
     'item_id',
@@ -252,6 +253,7 @@ export function serializeOrderRow(order: OrderRecord): SheetCellValue[] {
     order.notes,
     order.created_at,
     order.updated_at,
+    order.title || '',
   ];
 }
 
@@ -386,6 +388,7 @@ export function parseFullDatabaseRanges(
     orders.push({
       order_id: orderId,
       merchant: str(readCol(row, orderHeader, 'merchant')).trim(),
+      title: str(readCol(row, orderHeader, 'title')).trim(),
       order_number: str(readCol(row, orderHeader, 'order_number')).trim(),
       order_date: str(readCol(row, orderHeader, 'order_date')).trim(),
       total_amount: nullableNumber(readCol(row, orderHeader, 'total_amount')),

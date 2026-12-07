@@ -4,6 +4,7 @@ import {
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
   persistNewOrder,
+  persistUpdateShipment,
 } from '../../services/workspaceService';
 import { createSeedDemoDatabase } from '../demoData';
 
@@ -84,5 +85,57 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     expect(splitNewItems).toHaveLength(1);
     expect(splitNewItems[0].quantity).toBe(3);
     expect(splitNewItems[0].return_id).toBe('');
+  });
+
+  it('supports removing bound items, adding eligible unshipped items, and splitting quantities when editing a shipment', async () => {
+    const ws = createDemoWorkspaceDescriptor();
+    const db = createSeedDemoDatabase();
+
+    const { order, items } = await persistNewOrder(ws, db, {
+      merchant: 'nike.com',
+      order_number: 'NK-8899',
+      order_date: '2026-12-01',
+      total_amount: 300,
+      card: 'Amex Platinum CS 1002',
+      items: [
+        { name: 'Running Top', size: 'L', quantity: 2 },
+        { name: 'Running Shorts', size: 'M', quantity: 2 },
+      ],
+    });
+
+    const created = await persistCreateShipmentWithBinding(
+      ws,
+      order.order_id,
+      { label: 'Shipment 1', status: 'shipped', ship_date: '2026-12-02' },
+      [{ item: items[0], bindQty: 2 }],
+    );
+
+    const boundTop = created.updatedItems[0];
+    const unshippedShorts = items[1];
+
+    // Edit Shipment 1: reduce Running Top from 2 -> 1 (splits 1 back to unshipped),
+    // and add 1 of 2 Running Shorts (splits 1 remaining unshipped).
+    const edited = await persistUpdateShipment(
+      ws,
+      created.shipment,
+      { label: 'Shipment 1 Updated' },
+      [
+        { item: boundTop, bindQty: 1 },
+        { item: unshippedShorts, bindQty: 1 },
+      ],
+    );
+
+    expect(edited.shipment.label).toBe('Shipment 1 Updated');
+    expect(edited.updatedItems).toHaveLength(2);
+    expect(edited.updatedItems.find((i) => i.item_id === boundTop.item_id)).toMatchObject({
+      quantity: 1,
+      shipment_id: created.shipment.shipment_id,
+    });
+    expect(edited.updatedItems.find((i) => i.item_id === unshippedShorts.item_id)).toMatchObject({
+      quantity: 1,
+      shipment_id: created.shipment.shipment_id,
+    });
+    expect(edited.splitNewItems).toHaveLength(2);
+    expect(edited.splitNewItems.every((i) => i.shipment_id === '' && i.quantity === 1)).toBe(true);
   });
 });
