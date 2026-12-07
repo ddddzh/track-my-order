@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ImagePlus, Sparkles, X } from 'lucide-react';
-import type { ItemRecord } from '../../types/domain';
+import type { ItemDecision, ItemRecord } from '../../types/domain';
 import { parseSizeTokens, splitVariantAndSku } from '../../lib/itemParser';
 import { findSiblingStyleItems, resolveItemImageUrl } from '../../lib/itemImage';
 import { useI18n } from '../../i18n';
@@ -29,6 +29,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
   const [unitPrice, setUnitPrice] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [syncToSiblings, setSyncToSiblings] = useState(true);
+  const [decision, setDecision] = useState<ItemDecision>('undecided');
   const [notes, setNotes] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -46,6 +47,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
       setUnitPrice(editingItem.unit_price !== null ? String(editingItem.unit_price) : '');
       setImageUrl(editingItem.image_url);
       setSyncToSiblings(true);
+      setDecision(editingItem.decision);
       setNotes(editingItem.notes);
     } else {
       setName('');
@@ -57,6 +59,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
       setUnitPrice('');
       setImageUrl('');
       setSyncToSiblings(true);
+      setDecision('undecided');
       setNotes('');
     }
   }, [open, editingItem]);
@@ -138,6 +141,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
           quantity,
           unit_price: validPrice,
           image_url: finalImageUrl,
+          decision,
           notes,
         },
         siblingIds,
@@ -301,16 +305,39 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
             </div>
           </div>
           {editingItem && (
-            <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">{f.notesLabel}</label>
-              <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder={dict.app.optional}
-                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-              />
-            </div>
+            <>
+              <div className="p-3.5">
+                <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
+                  {dict.status.decision[decision]}
+                </label>
+                <div className="grid grid-cols-4 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[12px] font-medium">
+                  {(['undecided', 'keep', 'return', 'cancelled'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setDecision(opt)}
+                      className={`rounded-[8px] py-1.5 transition ${
+                        decision === opt
+                          ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                          : 'text-[#6E6E73]'
+                      }`}
+                    >
+                      {dict.status.decision[opt]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">{f.notesLabel}</label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={dict.app.optional}
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                />
+              </div>
+            </>
           )}
         </div>
 
