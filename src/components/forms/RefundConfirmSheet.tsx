@@ -11,9 +11,16 @@ interface RefundConfirmSheetProps {
   onClose: () => void;
   order: OrderRecord | null;
   ret: ReturnRecord | null;
+  orderTitle?: string;
 }
 
-export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmSheetProps) {
+export function RefundConfirmSheet({
+  open,
+  onClose,
+  order,
+  ret,
+  orderTitle,
+}: RefundConfirmSheetProps) {
   const { dict } = useI18n();
   const { busyMessage, updateReturnStatus } = useAppStore();
   const [actualAmount, setActualAmount] = useState('');
@@ -46,7 +53,7 @@ export function RefundConfirmSheet({ open, onClose, order, ret }: RefundConfirmS
       open={open}
       onClose={onClose}
       title={f.title}
-      subtitle={`${order.merchant} · ${order.order_number}`}
+      subtitle={orderTitle || `${order.merchant} · ${order.order_number}`}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button

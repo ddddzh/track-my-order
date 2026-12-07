@@ -1,22 +1,41 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronRight, CreditCard, ExternalLink, Mail, Store } from 'lucide-react';
-import type { OrderRecord, ReturnRecord } from '../../types/domain';
+import { Check, ChevronRight, CreditCard, Mail, Store } from 'lucide-react';
+import type { ItemRecord, OrderRecord, ReturnRecord } from '../../types/domain';
+import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
-import { resolveTracking } from '../../lib/carrier';
+import { getOrderDisplayTitle, summarizeScopedItems } from '../../lib/orderTitle';
 import { isReturnSettled } from '../../lib/statusEngine';
+import { getReturnNextAction } from '../../lib/statusTransitions';
 import { summarizePendingRefunds } from '../../lib/refundEstimator';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { OrderTitleText } from '../ui/OrderTitleText';
+import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
 import { ReturnStatusBadge } from '../orders/StatusBadge';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
+import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 
 export function RefundsView() {
   const { locale, dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, setSelectedOrderId } = useAppStore();
+  const {
+    activeWorkspace,
+    snapshot,
+    busyMessage,
+    openReturnDetail,
+    updateReturnStatus,
+  } = useAppStore();
   const [showSettled, setShowSettled] = useState(false);
+
+  const [returnTransition, setReturnTransition] = useState<{
+    ret: ReturnRecord;
+    dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'>;
+    orderTitle: string;
+  } | null>(null);
+
   const [confirmTarget, setConfirmTarget] = useState<{
     order: OrderRecord;
     ret: ReturnRecord;
+    orderTitle: string;
   } | null>(null);
 
   const grouped = useMemo(() => {
@@ -29,10 +48,18 @@ export function RefundsView() {
     }
 
     const orderMap = new Map(snapshot.orders.map((o) => [o.order_id, o]));
-    const itemsByReturn = new Map<string, number>();
+    const itemsByOrder = new Map<string, ItemRecord[]>();
+    const itemsByReturn = new Map<string, ItemRecord[]>();
+
     for (const it of snapshot.items) {
+      const oList = itemsByOrder.get(it.order_id) ?? [];
+      oList.push(it);
+      itemsByOrder.set(it.order_id, oList);
+
       if (it.return_id) {
-        itemsByReturn.set(it.return_id, (itemsByReturn.get(it.return_id) ?? 0) + it.quantity);
+        const rList = itemsByReturn.get(it.return_id) ?? [];
+        rList.push(it);
+        itemsByReturn.set(it.return_id, rList);
       }
     }
 
@@ -47,7 +74,9 @@ export function RefundsView() {
         entries: Array<{
           ret: ReturnRecord;
           order: OrderRecord;
+          orderTitle: string;
           itemCount: number;
+          itemsPreview: string;
         }>;
       }
     >();
@@ -66,7 +95,15 @@ export function RefundsView() {
       const card = order.card || dict.app.unknownCard;
       const bucket = byCard.get(card) ?? { card, activeRets: [], entries: [] };
       if (!settled) bucket.activeRets.push(ret);
-      bucket.entries.push({ ret, order, itemCount: itemsByReturn.get(ret.return_id) ?? 0 });
+      const retItems = itemsByReturn.get(ret.return_id) ?? [];
+      const orderItems = itemsByOrder.get(order.order_id) ?? [];
+      bucket.entries.push({
+        ret,
+        order,
+        orderTitle: getOrderDisplayTitle(order, orderItems),
+        itemCount: retItems.reduce((s, i) => s + i.quantity, 0),
+        itemsPreview: summarizeScopedItems(retItems),
+      });
       byCard.set(card, bucket);
     }
 
@@ -82,6 +119,20 @@ export function RefundsView() {
   }, [snapshot, showSettled, locale, dict.app.unknownCard]);
 
   if (!activeWorkspace || !snapshot) return null;
+
+  const triggerReturnNextAction = (order: OrderRecord, ret: ReturnRecord, orderTitle: string) => {
+    const action = getReturnNextAction(ret);
+    if (!action) return;
+    if (action.dialog === 'none') {
+      void updateReturnStatus(ret.return_id, action.nextStatus, {
+        recordDate: action.recordDate,
+      });
+    } else if (action.dialog === 'refunded') {
+      setConfirmTarget({ order, ret, orderTitle });
+    } else {
+      setReturnTransition({ ret, dialogKind: action.dialog, orderTitle });
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -149,92 +200,97 @@ export function RefundsView() {
               </div>
 
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-                {group.entries.map(({ ret, order, itemCount }) => {
+                {group.entries.map(({ ret, order, orderTitle, itemCount, itemsPreview }) => {
                   const settled = isReturnSettled(ret);
-                  const tracking = resolveTracking({
-                    carrier: ret.carrier,
-                    trackingNumber: ret.tracking_number,
-                    trackingUrl: ret.tracking_url,
-                  });
+                  const nextAction = getReturnNextAction(ret);
 
                   return (
-                    <div key={ret.return_id} className="flex items-center gap-3 px-4 py-3.5">
-                      {activeWorkspace.canEdit && !settled && (
-                        <button
-                          type="button"
-                          disabled={Boolean(busyMessage)}
-                          onClick={() => setConfirmTarget({ order, ret })}
-                          title={dict.inbox.confirmRefundTitle}
-                          aria-label={dict.inbox.confirmRefundTitle}
-                          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-[#5856D6]/50 text-transparent transition hover:border-[#34C759] hover:bg-[#34C759]/15 hover:text-[#34C759] active:scale-90"
-                        >
-                          <Check className="h-3.5 w-3.5 stroke-[3]" />
-                        </button>
-                      )}
-                      {settled && (
-                        <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-[#34C759] text-white">
-                          <Check className="h-3.5 w-3.5 stroke-[3]" />
-                        </span>
-                      )}
+                    <div
+                      key={ret.return_id}
+                      className="flex flex-col gap-2.5 px-4 py-3.5 transition hover:bg-black/[0.015] sm:flex-row sm:items-center sm:gap-3"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        {settled && (
+                          <span className="mt-0.5 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-[#E6E6EB] text-[#48484A]">
+                            <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                          </span>
+                        )}
 
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedOrderId(order.order_id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') setSelectedOrderId(order.order_id);
-                        }}
-                        className="min-w-0 flex-1 cursor-pointer"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[15px] font-semibold text-[#1C1C1E]">
-                            {order.merchant}
-                          </span>
-                          <ReturnStatusBadge status={ret.status} />
-                          <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8E93]">
-                            {ret.return_method === 'in_store' ? (
-                              <>
-                                <Store className="h-3 w-3" /> {dict.status.returnMethod.inStoreShort}
-                              </>
-                            ) : (
-                              <>
-                                <Mail className="h-3 w-3" /> {dict.status.returnMethod.mailShort}
-                              </>
-                            )}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-[#6E6E73]">
-                          <span>{fmt(dict.inbox.itemsCount, { count: itemCount })}</span>
-                          <span className="font-mono text-[#8E8E93]">{order.order_number}</span>
-                          {tracking.url && (
-                            <a
-                              href={tracking.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-0.5 font-mono text-[#007AFF] hover:underline"
-                            >
-                              {tracking.carrier || dict.refunds.trackLink}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openReturnDetail(ret.return_id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') openReturnDetail(ret.return_id);
+                          }}
+                          className="min-w-0 flex-1 cursor-pointer"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <OrderTitleText title={orderTitle} className="text-[14px] leading-snug" />
+                            <ReturnStatusBadge status={ret.status} />
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[#8E8E93]">
+                              {ret.return_method === 'in_store' ? (
+                                <>
+                                  <Store className="h-3 w-3" /> {dict.status.returnMethod.inStoreShort}
+                                </>
+                              ) : (
+                                <>
+                                  <Mail className="h-3 w-3" /> {dict.status.returnMethod.mailShort}
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          {itemsPreview && (
+                            <p className="mt-0.5 truncate text-[12px] text-[#6E6E73]">
+                              {itemsPreview}
+                            </p>
                           )}
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[#8E8E93]">
+                            <span>{fmt(dict.inbox.itemsCount, { count: itemCount })}</span>
+                            {order.order_number && (
+                              <span className="font-mono">{order.order_number}</span>
+                            )}
+                            <span
+                              className={`font-semibold tabular-nums ${
+                                ret.refund_amount !== null ? 'text-[#1C1C1E]' : 'text-[#8E8E93]'
+                              }`}
+                            >
+                              {ret.refund_amount !== null
+                                ? formatUsd(ret.refund_amount)
+                                : dict.refunds.tbdShort}
+                            </span>
+                            {(ret.tracking_number || ret.tracking_url) && (
+                              <TrackingLinkWithCopy
+                                carrier={ret.carrier}
+                                trackingNumber={ret.tracking_number}
+                                trackingUrl={ret.tracking_url}
+                                compact
+                                linkColor="#5B21B6"
+                              />
+                            )}
+                          </div>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span
-                          className={`text-[13px] font-semibold tabular-nums ${
-                            ret.refund_amount !== null ? 'text-[#1C1C1E]' : 'text-[#8E8E93]'
-                          }`}
+                      <div className="flex shrink-0 items-center justify-end gap-2">
+                        {activeWorkspace.canEdit && !settled && nextAction && (
+                          <button
+                            type="button"
+                            disabled={Boolean(busyMessage)}
+                            onClick={() => triggerReturnNextAction(order, ret, orderTitle)}
+                            className="rounded-full bg-[#6D28D9]/12 px-3 py-1.5 text-[12px] font-semibold text-[#5B21B6] transition hover:bg-[#6D28D9]/20 active:scale-95 disabled:opacity-40"
+                          >
+                            {dict.transitions.ret[nextAction.labelKey]}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openReturnDetail(ret.return_id)}
+                          aria-label={dict.detail.returnDetailTitle}
+                          className="rounded-full p-1 text-[#C7C7CC] hover:bg-black/[0.04]"
                         >
-                          {ret.refund_amount !== null
-                            ? formatUsd(ret.refund_amount)
-                            : dict.refunds.tbdShort}
-                        </span>
-                        <ChevronRight
-                          onClick={() => setSelectedOrderId(order.order_id)}
-                          className="h-4 w-4 cursor-pointer text-[#C7C7CC]"
-                        />
+                          <ChevronRight className="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -245,11 +301,20 @@ export function RefundsView() {
         </div>
       )}
 
+      <ReturnTransitionSheet
+        open={Boolean(returnTransition)}
+        onClose={() => setReturnTransition(null)}
+        ret={returnTransition?.ret ?? null}
+        dialogKind={returnTransition?.dialogKind ?? null}
+        orderTitle={returnTransition?.orderTitle}
+      />
+
       <RefundConfirmSheet
         open={Boolean(confirmTarget)}
         onClose={() => setConfirmTarget(null)}
         order={confirmTarget?.order ?? null}
         ret={confirmTarget?.ret ?? null}
+        orderTitle={confirmTarget?.orderTitle}
       />
     </div>
   );

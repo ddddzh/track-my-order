@@ -1,6 +1,44 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
+
+interface OpenModalEntry {
+  id: symbol;
+  getOnClose: () => () => void;
+}
+
+const openModalStack: OpenModalEntry[] = [];
+let savedBodyOverflow: string | null = null;
+
+function handleGlobalKeyDown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  const top = openModalStack[openModalStack.length - 1];
+  if (top) {
+    e.stopPropagation();
+    top.getOnClose()();
+  }
+}
+
+function registerOpenModal(entry: OpenModalEntry) {
+  if (openModalStack.length === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleGlobalKeyDown);
+  }
+  openModalStack.push(entry);
+}
+
+function unregisterOpenModal(id: symbol) {
+  const idx = openModalStack.findIndex((entry) => entry.id === id);
+  if (idx !== -1) {
+    openModalStack.splice(idx, 1);
+  }
+  if (openModalStack.length === 0) {
+    document.body.style.overflow = savedBodyOverflow ?? '';
+    savedBodyOverflow = null;
+    window.removeEventListener('keydown', handleGlobalKeyDown);
+  }
+}
 
 interface SheetModalProps {
   open: boolean;
@@ -10,6 +48,7 @@ interface SheetModalProps {
   variant?: 'sheet' | 'drawer';
   headerAction?: ReactNode;
   footer?: ReactNode;
+  scrollContainerRef?: RefObject<HTMLDivElement>;
   children: ReactNode;
 }
 
@@ -21,23 +60,24 @@ export function SheetModal({
   variant = 'sheet',
   headerAction,
   footer,
+  scrollContainerRef,
   children,
 }: SheetModalProps) {
   const { dict } = useI18n();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', onKeyDown);
+    const id = Symbol('sheet-modal');
+    registerOpenModal({
+      id,
+      getOnClose: () => onCloseRef.current,
+    });
     return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKeyDown);
+      unregisterOpenModal(id);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -59,7 +99,7 @@ export function SheetModal({
       <div
         className={`animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden bg-[#F2F2F7] shadow-2xl ${
           isDrawer
-            ? 'h-[94dvh] rounded-t-[24px] sm:h-full sm:max-w-xl sm:rounded-none sm:rounded-l-[22px] lg:max-w-2xl'
+            ? 'h-[94dvh] rounded-t-[24px] sm:h-full sm:max-w-2xl sm:rounded-none sm:rounded-l-[22px] lg:max-w-[780px] xl:max-w-[840px]'
             : 'max-h-[92dvh] rounded-t-[24px] sm:max-h-[88vh] sm:max-w-lg sm:rounded-[22px]'
         }`}
       >
@@ -89,7 +129,10 @@ export function SheetModal({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
+        >
           {children}
         </div>
 

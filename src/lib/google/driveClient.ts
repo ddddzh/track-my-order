@@ -117,7 +117,10 @@ export async function createRootFolder(folderName: string): Promise<DriveFileMet
 export async function createSubfolder(
   parentFolderId: string,
   folderName: string,
-  role: typeof APP_ROLE_ATTACHMENTS_ROOT | typeof APP_ROLE_ORDER_ATTACHMENTS = APP_ROLE_ATTACHMENTS_ROOT,
+  role:
+    | typeof APP_ROLE_ATTACHMENTS_ROOT
+    | typeof APP_ROLE_ORDER_ATTACHMENTS
+    | 'workspace_root' = APP_ROLE_ATTACHMENTS_ROOT,
 ): Promise<DriveFileMeta> {
   return driveFetch<DriveFileMeta>(
     `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents`,

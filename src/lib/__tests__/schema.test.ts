@@ -75,5 +75,19 @@ describe('Google Sheets 6-tab schema & RAW serialization', () => {
     expect(snapshot.orders[0].total_amount).toBe(703.74);
     expect(snapshot.orders[0].return_window_days).toBe(30);
     expect(snapshot.orders[0].return_window_anchor).toBe('delivery');
+    expect(snapshot.orders[0].title).toBe('');
+  });
+
+  it('round-trips custom order title in trailing column without shifting legacy columns', () => {
+    const seed = createSeedDemoDatabase();
+    const customOrders = seed.orders.map((o, idx) =>
+      idx === 0 ? { ...o, title: 'nike.com | Fall Running Tops' } : o,
+    );
+    const { snapshot } = parseFullDatabaseRanges({
+      Orders: [[...SHEET_HEADERS.Orders], ...customOrders.map(serializeOrderRow)],
+    });
+    expect(SHEET_HEADERS.Orders[SHEET_HEADERS.Orders.length - 1]).toBe('title');
+    expect(snapshot.orders[0].title).toBe('nike.com | Fall Running Tops');
+    expect(snapshot.orders[1].title).toBe('');
   });
 });

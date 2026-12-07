@@ -1,7 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -9,7 +8,6 @@ import {
   CreditCard,
   ExternalLink,
   Mail,
-  PackageCheck,
   Paperclip,
   Pencil,
   Plus,
@@ -20,40 +18,48 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
-  ItemDecision,
   ItemRecord,
   ReturnRecord,
   ShipmentRecord,
   ShipmentStatus,
 } from '../../types/domain';
+import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
-import { resolveTracking } from '../../lib/carrier';
 import { computeReturnWindow } from '../../lib/returnWindow';
 import { resolveItemImageUrl } from '../../lib/itemImage';
+import { getOrderDisplayTitle } from '../../lib/orderTitle';
 import { exportOrderToMarkdown } from '../../lib/markdownImporter';
+import { deriveOrderSummary, isReturnSettled } from '../../lib/statusEngine';
+import { getReturnNextAction, getShipmentNextAction } from '../../lib/statusTransitions';
 import {
-  deriveOrderSummary,
-  getReturnSteps,
-  isReturnSettled,
-} from '../../lib/statusEngine';
+  DECIDE_THEME,
+  getCustomShipmentLabel,
+  KEPT_THEME,
+  RETURN_STAGE_THEMES,
+  SHIPMENT_STAGE_THEMES,
+  UNSHIPPED_THEME,
+  ZONE_RAILS,
+} from '../../lib/stageStyles';
 import { getDrivePreviewUrl } from '../../lib/google/driveClient';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
-import {
-  OrderStatusBadge,
-  ReturnStatusBadge,
-  ReturnWindowBadge,
-  ShipmentStatusBadge,
-} from './StatusBadge';
+import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
+import { HairlineBox, HairlineStrip } from '../ui/HairlineStrip';
+import { StatusActionPill } from '../ui/StatusActionPill';
+import { FixedStatusSlots } from '../ui/FixedStatusSlots';
+import { ItemDecisionBadge, OrderStatusBadge, ReturnWindowBadge } from './StatusBadge';
 import { OrderFormSheet } from '../forms/OrderFormSheet';
 import { ItemFormSheet } from '../forms/ItemFormSheet';
 import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
 import { ReturnFormSheet } from '../forms/ReturnFormSheet';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
+import { ShipmentTransitionSheet } from '../forms/ShipmentTransitionSheet';
+import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 
-const SHIPMENT_STEPS: ShipmentStatus[] = ['pending', 'shipped', 'delivered'];
+const HAIRLINE_CARD_SHADOW =
+  '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
 
 export function OrderDetailSheet() {
   const { locale, dict, fmt } = useI18n();
@@ -61,12 +67,13 @@ export function OrderDetailSheet() {
     activeWorkspace,
     snapshot,
     selectedOrderId,
+    orderFocusTarget,
     busyMessage,
     setSelectedOrderId,
+    clearOrderFocusTarget,
     deleteOrder,
     setItemsDecision,
     deleteItems,
-    updateShipmentStatus,
     deleteShipment,
     updateReturnStatus,
     deleteReturn,
@@ -79,7 +86,8 @@ export function OrderDetailSheet() {
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
   const [keptExpanded, setKeptExpanded] = useState(true);
-  const [settledShipmentsExpanded, setSettledShipmentsExpanded] = useState(false);
+  const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
 
   // Sub-sheets
   const [editOrderOpen, setEditOrderOpen] = useState(false);
@@ -97,9 +105,20 @@ export function OrderDetailSheet() {
     editing: ReturnRecord | null;
     preselected?: string[];
   }>({ open: false, editing: null });
+
+  // Action-driven transition sheets
+  const [shipmentTransition, setShipmentTransition] = useState<{
+    shipment: ShipmentRecord;
+    targetStatus: Extract<ShipmentStatus, 'shipped' | 'delivered'>;
+  } | null>(null);
+  const [returnTransition, setReturnTransition] = useState<{
+    ret: ReturnRecord;
+    dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'>;
+  } | null>(null);
   const [refundConfirmTarget, setRefundConfirmTarget] = useState<ReturnRecord | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const data = useMemo(() => {
     if (!snapshot || !selectedOrderId) return null;
@@ -111,30 +130,49 @@ export function OrderDetailSheet() {
     const attachments = snapshot.attachments.filter((a) => a.order_id === order.order_id);
     const summary = deriveOrderSummary(order, items, shipments, returns, locale);
     const windowInfo = computeReturnWindow(order, shipments, undefined, locale);
-    return { order, items, shipments, returns, attachments, summary, windowInfo };
+    const displayTitle = getOrderDisplayTitle(order, items);
+    return { order, items, shipments, returns, attachments, summary, windowInfo, displayTitle };
   }, [snapshot, selectedOrderId, locale]);
 
-  // Partition every item cleanly into lifecycle & tracking-number groups (zero duplication!)
+  useEffect(() => {
+    setSelectedItemIds([]);
+    setConfirmDeleteOrder(false);
+    setExpandedDeliveredIds({});
+    setShipmentTransition(null);
+    setReturnTransition(null);
+    setRefundConfirmTarget(null);
+  }, [selectedOrderId]);
+
+  // Partition into 3 macro zones:
+  // 1. Fulfillment: unshipped items + pending/shipped parcels + individually collapsible delivered parcels
+  // 2. Delivered: unified To-Decide pool (all delivered undecided items, keeping shipment_id!) + Kept items
+  // 3. Returns & Refunds: active + settled returns
   const lifecycleGroups = useMemo(() => {
     if (!data) return null;
     const { items, shipments, returns } = data;
     const shipmentMap = new Map(shipments.map((s) => [s.shipment_id, s]));
     const returnMap = new Map(returns.map((r) => [r.return_id, r]));
 
-    const unshippedItems: ItemRecord[] = [];
-    const pendingShipmentGroups: Array<{ shipment: ShipmentRecord; items: ItemRecord[] }> = [];
-    const inTransitShipmentGroups: Array<{ shipment: ShipmentRecord; items: ItemRecord[] }> = [];
-    const deliveredUndecidedGroups: Array<{ shipment: ShipmentRecord; items: ItemRecord[] }> = [];
-    const settledShipments: ShipmentRecord[] = [];
+    const shipmentIndexMap = new Map<string, number>();
+    shipments.forEach((s, idx) => shipmentIndexMap.set(s.shipment_id, idx + 1));
 
+    const allItemsByShipment = new Map<string, ItemRecord[]>();
+    const activeItemsByShipment = new Map<string, ItemRecord[]>();
+    const returnItemsByReturnId = new Map<string, ItemRecord[]>();
+
+    const unshippedItems: ItemRecord[] = [];
+    const deliveredToDecideItems: ItemRecord[] = [];
     const keptItems: ItemRecord[] = [];
     const unfiledReturnItems: ItemRecord[] = [];
     const cancelledItems: ItemRecord[] = [];
 
-    const undecidedByShipment = new Map<string, ItemRecord[]>();
-    const returnItemsByReturnId = new Map<string, ItemRecord[]>();
-
     for (const item of items) {
+      if (item.shipment_id && shipmentMap.has(item.shipment_id)) {
+        const allList = allItemsByShipment.get(item.shipment_id) ?? [];
+        allList.push(item);
+        allItemsByShipment.set(item.shipment_id, allList);
+      }
+
       if (item.decision === 'cancelled') {
         cancelledItems.push(item);
         continue;
@@ -154,48 +192,60 @@ export function OrderDetailSheet() {
         continue;
       }
 
-      // Remaining items: decision === 'undecided'
-      if (!item.shipment_id || !shipmentMap.has(item.shipment_id)) {
+      // decision === 'undecided'
+      const shp = item.shipment_id ? shipmentMap.get(item.shipment_id) : undefined;
+      if (!shp) {
         unshippedItems.push(item);
+      } else if (shp.status === 'delivered') {
+        // Pool all delivered undecided items into the unified "To Decide" card!
+        // item.shipment_id remains untouched so rolling back the shipment pulls them back automatically.
+        deliveredToDecideItems.push(item);
       } else {
-        const list = undecidedByShipment.get(item.shipment_id) ?? [];
+        const list = activeItemsByShipment.get(shp.shipment_id) ?? [];
         list.push(item);
-        undecidedByShipment.set(item.shipment_id, list);
+        activeItemsByShipment.set(shp.shipment_id, list);
       }
     }
 
-    for (const shipment of shipments) {
-      const groupItems = undecidedByShipment.get(shipment.shipment_id) ?? [];
-      if (groupItems.length === 0) {
-        settledShipments.push(shipment);
-        continue;
-      }
-      if (shipment.status === 'pending') {
-        pendingShipmentGroups.push({ shipment, items: groupItems });
-      } else if (shipment.status === 'shipped') {
-        inTransitShipmentGroups.push({ shipment, items: groupItems });
+    const activeShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
+    const deliveredShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
+
+    shipments.forEach((shipment, idx) => {
+      const seq = idx + 1;
+      if (shipment.status === 'delivered') {
+        deliveredShipments.push({
+          shipment,
+          seq,
+          items: allItemsByShipment.get(shipment.shipment_id) ?? [],
+        });
       } else {
-        deliveredUndecidedGroups.push({ shipment, items: groupItems });
+        activeShipments.push({
+          shipment,
+          seq,
+          items: activeItemsByShipment.get(shipment.shipment_id) ?? [],
+        });
       }
-    }
+    });
 
-    const activeReturnGroups: Array<{ ret: ReturnRecord; items: ItemRecord[] }> = [];
-    const settledReturnGroups: Array<{ ret: ReturnRecord; items: ItemRecord[] }> = [];
-    for (const ret of returns) {
+    const activeReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
+    const settledReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
+    returns.forEach((ret, idx) => {
+      const seq = idx + 1;
       const rItems = returnItemsByReturnId.get(ret.return_id) ?? [];
       if (isReturnSettled(ret)) {
-        settledReturnGroups.push({ ret, items: rItems });
+        settledReturnGroups.push({ ret, seq, items: rItems });
       } else {
-        activeReturnGroups.push({ ret, items: rItems });
+        activeReturnGroups.push({ ret, seq, items: rItems });
       }
-    }
+    });
 
     return {
+      shipmentMap,
+      shipmentIndexMap,
       unshippedItems,
-      pendingShipmentGroups,
-      inTransitShipmentGroups,
-      deliveredUndecidedGroups,
-      settledShipments,
+      activeShipments,
+      deliveredShipments,
+      deliveredToDecideItems,
       keptItems,
       unfiledReturnItems,
       activeReturnGroups,
@@ -204,15 +254,53 @@ export function OrderDetailSheet() {
     };
   }, [data]);
 
+  // Deep-focus scroll & highlight when jumping from ShipmentDetailSheet / ReturnDetailSheet
+  useEffect(() => {
+    if (!selectedOrderId || !orderFocusTarget || !lifecycleGroups) return;
+    setViewMode('grouped');
+    if (
+      orderFocusTarget.type === 'shipment' &&
+      lifecycleGroups.deliveredShipments.some((s) => s.shipment.shipment_id === orderFocusTarget.id)
+    ) {
+      setExpandedDeliveredIds((prev) => ({ ...prev, [orderFocusTarget.id]: true }));
+    }
+
+    const focusKey = `${orderFocusTarget.type}:${orderFocusTarget.id}`;
+    setHighlightedKey(focusKey);
+
+    const scrollTimer = window.setTimeout(() => {
+      const container = scrollContainerRef.current;
+      const targetEl = container?.querySelector<HTMLElement>(`[data-focus-key="${focusKey}"]`);
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 90);
+
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedKey((prev) => (prev === focusKey ? null : prev));
+      clearOrderFocusTarget();
+    }, 3200);
+
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [selectedOrderId, orderFocusTarget, lifecycleGroups, clearOrderFocusTarget]);
+
   if (!activeWorkspace || !snapshot || !data || !lifecycleGroups) return null;
 
-  const { order, items, shipments, returns, attachments, summary, windowInfo } = data;
+  const { order, items, shipments, returns, attachments, summary, windowInfo, displayTitle } = data;
   const canEdit = activeWorkspace.canEdit;
   const allDbItems = snapshot.items;
   const d = dict.detail;
-  const shipmentLabelMap = new Map(
-    shipments.map((s) => [s.shipment_id, s.label || d.parcelFallback]),
-  );
+
+  const getOriginShipmentTag = (shipmentId: string): string => {
+    if (!shipmentId) return '';
+    const shp = lifecycleGroups.shipmentMap.get(shipmentId);
+    if (!shp) return '';
+    const seq = lifecycleGroups.shipmentIndexMap.get(shipmentId);
+    const custom = getCustomShipmentLabel(shp);
+    if (custom) return seq ? `#${seq} ${custom}` : custom;
+    return [seq ? `#${seq}` : '', shp.carrier].filter(Boolean).join(' ');
+  };
 
   const handleClose = () => {
     setSelectedItemIds([]);
@@ -224,6 +312,10 @@ export function OrderDetailSheet() {
     setSelectedItemIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  };
+
+  const toggleDeliveredExpand = (shipmentId: string) => {
+    setExpandedDeliveredIds((prev) => ({ ...prev, [shipmentId]: !prev[shipmentId] }));
   };
 
   const copyOrderNo = async () => {
@@ -260,418 +352,469 @@ export function OrderDetailSheet() {
     });
   };
 
+  const triggerReturnNextAction = (ret: ReturnRecord) => {
+    const action = getReturnNextAction(ret);
+    if (!action) return;
+    if (action.dialog === 'none') {
+      void updateReturnStatus(ret.return_id, action.nextStatus, {
+        recordDate: action.recordDate,
+      });
+    } else if (action.dialog === 'refunded') {
+      setRefundConfirmTarget(ret);
+    } else {
+      setReturnTransition({ ret, dialogKind: action.dialog });
+    }
+  };
+
   const unshippedItemIds = items
     .filter((i) => !i.shipment_id && i.decision !== 'cancelled')
     .map((i) => i.item_id);
 
-  // Compact reusable item row inside lifecycle cards
+  const selectedDecideIds = selectedItemIds.filter((id) =>
+    lifecycleGroups.deliveredToDecideItems.some((it) => it.item_id === id),
+  );
+
+  // Reusable Hairline Card (#5: 0.5px neutral ring + tinted header + bg-white/75 item body)
   const renderItemRow = (
     item: ItemRecord,
     opts?: {
-      showDecisionButtons?: boolean;
+      showKeepButton?: boolean;
+      showUndoButton?: boolean;
       showOriginShipment?: boolean;
       showCheckbox?: boolean;
+      showDecisionBadge?: boolean;
+      compact?: boolean;
     },
   ) => {
     const thumbUrl = resolveItemImageUrl(item, allDbItems);
     const checked = selectedItemIds.includes(item.item_id);
-    const shpLabel = item.shipment_id ? shipmentLabelMap.get(item.shipment_id) : '';
+    const originTag = opts?.showOriginShipment ? getOriginShipmentTag(item.shipment_id) : '';
 
     return (
-      <div key={item.item_id} className="flex items-start gap-3 px-4 py-3">
+      <div
+        key={item.item_id}
+        className={`flex items-start gap-2.5 px-3.5 ${opts?.compact ? 'py-2' : 'py-2.5'}`}
+      >
         {opts?.showCheckbox && canEdit && (
           <button
             type="button"
             onClick={() => toggleSelectItem(item.item_id)}
             aria-label={item.name}
-            className={`mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
-              checked ? 'border-[#007AFF] bg-[#007AFF] text-white' : 'border-[#C7C7CC] bg-white'
+            className={`mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition ${
+              checked
+                ? 'border-[#B45309] bg-[#B45309] text-white'
+                : 'border-[#C7C7CC] bg-white hover:border-[#B45309]/60'
             }`}
           >
-            {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+            {checked && <Check className="h-3 w-3 stroke-[3]" />}
           </button>
         )}
 
-        <ItemThumbnail imageUrl={thumbUrl} alt={item.name} size="md" />
+        <ItemThumbnail imageUrl={thumbUrl} alt={item.name} size={opts?.compact ? 'sm' : 'md'} />
 
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
-            <div className="text-[14px] font-semibold leading-snug text-[#1C1C1E]">
+            <div className="text-[13.5px] font-semibold leading-snug text-[#1C1C1E]">
               {item.name}
             </div>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => setItemSheetState({ open: true, editing: item })}
-                className="shrink-0 rounded-lg p-1 text-[#8E8E93] hover:bg-[#F2F2F7] hover:text-[#1C1C1E]"
-                title={d.editItemTooltip}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[#6E6E73]">
-            {item.variant && <span>{item.variant}</span>}
-            {item.sku && (
-              <span className="rounded bg-[#F2F2F7] px-1.5 py-0.5 font-mono text-[11px] text-[#48484A]">
-                {item.sku}
-              </span>
-            )}
-            {item.size && (
-              <span className="rounded bg-[#F2F2F7] px-1.5 py-0.5 font-semibold text-[#1C1C1E]">
-                {item.size}
-              </span>
-            )}
-            {item.quantity > 1 && (
-              <span className="rounded bg-[#007AFF]/10 px-1.5 py-0.5 font-semibold text-[#007AFF]">
-                ×{item.quantity}
-              </span>
-            )}
-            {item.unit_price !== null && (
-              <span className="tabular-nums text-[#8E8E93]">{formatUsd(item.unit_price)}</span>
-            )}
-            {opts?.showOriginShipment && shpLabel && (
-              <span className="rounded-full bg-[#F2F2F7] px-2 py-0.5 text-[11px] text-[#8E8E93]">
-                {shpLabel}
-              </span>
-            )}
-          </div>
-
-          {opts?.showDecisionButtons && canEdit && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  {
-                    id: 'keep',
-                    label: dict.status.decision.keep,
-                    activeCls: 'bg-[#34C759] text-white',
-                  },
-                  {
-                    id: 'return',
-                    label: dict.status.decision.return,
-                    activeCls: 'bg-[#5856D6] text-white',
-                  },
-                  ...(item.decision !== 'undecided'
-                    ? [
-                        {
-                          id: 'undecided',
-                          label: d.backToUndecided,
-                          activeCls: 'bg-[#FF9500] text-white',
-                        },
-                      ]
-                    : []),
-                ] as Array<{ id: ItemDecision; label: string; activeCls: string }>
-              ).map((btn) => {
-                const isCurrent = item.decision === btn.id;
-                return (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    disabled={Boolean(busyMessage)}
-                    onClick={() => setItemsDecision([item.item_id], btn.id)}
-                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition active:scale-95 ${
-                      isCurrent
-                        ? btn.activeCls
-                        : btn.id === 'keep'
-                          ? 'bg-[#34C759]/12 text-[#1E8739] hover:bg-[#34C759]/20'
-                          : btn.id === 'return'
-                            ? 'bg-[#5856D6]/10 text-[#5856D6] hover:bg-[#5856D6]/18'
-                            : 'bg-[#F2F2F7] text-[#6E6E73] hover:bg-[#E5E5EA]'
-                    }`}
-                  >
-                    {btn.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  // Reusable Shipment Group Card (header with tracking link + 3-step evolution + contained items!)
-  const renderShipmentCard = (
-    shipment: ShipmentRecord,
-    groupItems: ItemRecord[],
-    isDeliveredPendingDecision: boolean,
-  ) => {
-    const tracking = resolveTracking({
-      carrier: shipment.carrier,
-      trackingNumber: shipment.tracking_number,
-      trackingUrl: shipment.tracking_url,
-    });
-    const units = groupItems.reduce((s, i) => s + i.quantity, 0);
-
-    return (
-      <div key={shipment.shipment_id} className="ios-card overflow-hidden">
-        {/* Shipment Header */}
-        <div className="border-b border-black/[0.06] bg-[#FAFAFC] px-4 py-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[14px] font-bold text-[#1C1C1E]">
-                  {shipment.label || d.parcelFallback}
-                </span>
-                <ShipmentStatusBadge status={shipment.status} />
-                {units > 0 && (
-                  <span className="text-[12px] text-[#8E8E93]">
-                    {fmt(dict.inbox.itemsCount, { count: units })}
-                  </span>
-                )}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
-                {tracking.carrier && (
-                  <span className="font-semibold text-[#007AFF]">{tracking.carrier}</span>
-                )}
-                {tracking.url ? (
-                  <a
-                    href={tracking.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 break-all font-mono text-[#007AFF] hover:underline"
-                  >
-                    {tracking.trackingNumber || d.trackParcel}
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                  </a>
-                ) : (
-                  <span className="font-mono text-[#8E8E93]">
-                    {tracking.trackingNumber || dict.app.noTracking}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {canEdit && (
-              <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {opts?.showKeepButton && canEdit && item.decision === 'undecided' && (
                 <button
                   type="button"
-                  onClick={() => setShipmentSheetState({ open: true, editing: shipment })}
-                  className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-black/[0.05]"
-                  title={d.editParcelTooltip}
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => setItemsDecision([item.item_id], 'keep')}
+                  className="shrink-0 rounded-full bg-[#FDE68A]/75 px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E] transition hover:bg-[#FDE68A] active:scale-95"
+                >
+                  {dict.status.decision.keep}
+                </button>
+              )}
+              {opts?.showUndoButton && canEdit && item.decision !== 'undecided' && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => setItemsDecision([item.item_id], 'undecided')}
+                  className="px-1 py-0.5 text-[11px] font-medium text-[#8E8E93] transition hover:text-[#1C1C1E]"
+                >
+                  {d.backToUndecided}
+                </button>
+              )}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setItemSheetState({ open: true, editing: item })}
+                  className="rounded-md p-1 text-[#8E8E93] hover:bg-black/[0.05] hover:text-[#1C1C1E]"
+                  title={d.editItemTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => deleteShipment(shipment.shipment_id)}
-                  className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
-                  title={d.deleteParcelTooltip}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Inline Shipment Status Evolution Stepper */}
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center rounded-full bg-[#E5E5EA]/70 p-0.5 text-[11px] font-semibold">
-              {SHIPMENT_STEPS.map((step) => {
-                const active = shipment.status === step;
-                return (
-                  <button
-                    key={step}
-                    type="button"
-                    disabled={!canEdit || Boolean(busyMessage)}
-                    onClick={() => updateShipmentStatus(shipment.shipment_id, step)}
-                    className={`rounded-full px-2.5 py-1 transition ${
-                      active
-                        ? step === 'delivered'
-                          ? 'bg-[#34C759] text-white shadow-sm'
-                          : step === 'shipped'
-                            ? 'bg-[#007AFF] text-white shadow-sm'
-                            : 'bg-white text-[#1C1C1E] shadow-sm'
-                        : 'text-[#6E6E73] hover:text-[#1C1C1E]'
-                    }`}
-                  >
-                    {dict.status.shipment[step]}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center gap-2.5 text-[11px] tabular-nums text-[#8E8E93]">
-              {shipment.ship_date && (
-                <span>{fmt(d.shipDateShort, { date: shipment.ship_date })}</span>
-              )}
-              {shipment.deliver_date && (
-                <span>{fmt(d.deliverDateShort, { date: shipment.deliver_date })}</span>
               )}
             </div>
           </div>
 
-          {/* Batch quick-decision bar when parcel is delivered and items await decision */}
-          {isDeliveredPendingDecision && canEdit && groupItems.length > 1 && (
-            <div className="mt-2.5 flex items-center gap-2 border-t border-black/[0.05] pt-2.5">
-              <span className="text-[11px] text-[#8E8E93]">{d.parcelBatchAction}</span>
-              <button
-                type="button"
-                disabled={Boolean(busyMessage)}
-                onClick={() =>
-                  setItemsDecision(
-                    groupItems.map((i) => i.item_id),
-                    'keep',
-                  )
-                }
-                className="rounded-full bg-[#34C759]/14 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E8739]"
-              >
-                {d.parcelKeepAll}
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(busyMessage)}
-                onClick={() =>
-                  setReturnSheetState({
-                    open: true,
-                    editing: null,
-                    preselected: groupItems.map((i) => i.item_id),
-                  })
-                }
-                className="rounded-full bg-[#5856D6]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#5856D6]"
-              >
-                {d.parcelReturnAll}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Contained items */}
-        <div className="divide-y divide-black/[0.06]">
-          {groupItems.map((item) =>
-            renderItemRow(item, {
-              showDecisionButtons: isDeliveredPendingDecision,
-            }),
-          )}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <HairlineStrip
+              items={[
+                item.variant && <span className="text-[#52525B]">{item.variant}</span>,
+                item.sku && <span className="font-mono text-[#6E6E73]">{item.sku}</span>,
+                item.size && <span className="font-semibold text-[#1C1C1E]">{item.size}</span>,
+                item.quantity > 1 && (
+                  <span className="font-semibold text-[#1D4ED8]">×{item.quantity}</span>
+                ),
+                item.unit_price !== null && (
+                  <span className="tabular-nums text-[#6E6E73]">{formatUsd(item.unit_price)}</span>
+                ),
+                originTag && <span className="font-mono text-[#6E6E73]">{originTag}</span>,
+              ]}
+            />
+            {opts?.showDecisionBadge && <ItemDecisionBadge decision={item.decision} />}
+          </div>
         </div>
       </div>
     );
   };
 
-  // Reusable Return Group Card
-  const renderReturnCard = (ret: ReturnRecord, boundItems: ItemRecord[]) => {
-    const steps = getReturnSteps(ret.return_method);
-    const settled = isReturnSettled(ret);
-    const tracking = resolveTracking({
-      carrier: ret.carrier,
-      trackingNumber: ret.tracking_number,
-      trackingUrl: ret.tracking_url,
-    });
+  // Active Forward Shipment Card (pending / shipped)
+  // Desktop (sm:): fits title + tracking + copy + merged status/action on ONE clean row whenever space permits; Mobile: wraps cleanly into 2 rows
+  const renderActiveShipmentCard = (
+    shipment: ShipmentRecord,
+    seq: number,
+    groupItems: ItemRecord[],
+  ) => {
+    const theme = SHIPMENT_STAGE_THEMES[shipment.status];
+    const nextAction = getShipmentNextAction(shipment.status);
+    const customLabel = getCustomShipmentLabel(shipment);
+    const focusKey = `shipment:${shipment.shipment_id}`;
+    const isHighlighted = highlightedKey === focusKey;
 
     return (
-      <div key={ret.return_id} className="ios-card overflow-hidden">
-        <div
-          className={`border-b border-black/[0.06] px-4 py-3 ${
-            settled ? 'bg-[#34C759]/[0.06]' : 'bg-[#5856D6]/[0.05]'
-          }`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-[14px] font-bold text-[#1C1C1E]">
-                  {ret.return_method === 'in_store' ? (
-                    <Store className="h-4 w-4 text-[#5856D6]" />
-                  ) : (
-                    <Mail className="h-4 w-4 text-[#5856D6]" />
-                  )}
-                  {ret.return_method === 'in_store'
-                    ? dict.status.returnMethod.in_store
-                    : dict.status.returnMethod.mail}
-                </span>
-                <ReturnStatusBadge status={ret.status} />
-                <span className="text-[12px] font-semibold tabular-nums text-[#5856D6]">
-                  {ret.refund_amount !== null
-                    ? formatUsd(ret.refund_amount)
-                    : dict.inbox.returnTbdAmount}
-                </span>
-              </div>
+      <div
+        key={shipment.shipment_id}
+        data-focus-key={focusKey}
+        style={{ backgroundColor: theme.cardBg, boxShadow: HAIRLINE_CARD_SHADOW }}
+        className={`overflow-hidden rounded-[16px] transition-shadow duration-300 ${
+          isHighlighted ? 'ring-2 ring-[#2563EB] ring-offset-2 ring-offset-[#F2F2F7]' : ''
+        }`}
+      >
+        <div className="border-b border-black/[0.05] px-3.5 py-2.5">
+          {/* Desktop 1-line / Mobile 2-line header with Style 5 transparent hairline boxes */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <TrackingLinkWithCopy
+                seq={seq}
+                customLabel={customLabel}
+                carrier={shipment.carrier}
+                trackingNumber={shipment.tracking_number}
+                trackingUrl={shipment.tracking_url}
+                linkColor={theme.accentText}
+                compact
+              />
+              {shipment.ship_date && (
+                <HairlineBox>
+                  <span className="text-[11px] tabular-nums text-[#52525B]">
+                    {fmt(d.shipDateShort, { date: shipment.ship_date })}
+                  </span>
+                </HairlineBox>
+              )}
+            </div>
 
-              {ret.return_method === 'mail' && (tracking.trackingNumber || tracking.url) && (
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
-                  {tracking.carrier && (
-                    <span className="font-semibold text-[#3A3A3C]">{tracking.carrier}</span>
-                  )}
-                  {tracking.url ? (
-                    <a
-                      href={tracking.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 break-all font-mono text-[#007AFF] hover:underline"
-                    >
-                      {tracking.trackingNumber || d.trackReturn}
-                      <ExternalLink className="h-3 w-3 shrink-0" />
-                    </a>
-                  ) : (
-                    <span className="font-mono text-[#8E8E93]">{tracking.trackingNumber}</span>
-                  )}
+            <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+              <StatusActionPill
+                statusLabel={dict.status.shipment[shipment.status]}
+                actionLabel={
+                  canEdit && nextAction ? dict.transitions.shipment[nextAction.labelKey] : null
+                }
+                actionBg={theme.pillBg}
+                actionColor={theme.pillText}
+                disabled={Boolean(busyMessage)}
+                onAction={
+                  canEdit && nextAction
+                    ? () =>
+                        setShipmentTransition({
+                          shipment,
+                          targetStatus: nextAction.nextStatus as Extract<
+                            ShipmentStatus,
+                            'shipped' | 'delivered'
+                          >,
+                        })
+                    : undefined
+                }
+              />
+              {canEdit && (
+                <div className="hairline-box inline-flex shrink-0 items-center overflow-hidden rounded-[7px] bg-transparent divide-x divide-black/[0.13]">
+                  <button
+                    type="button"
+                    onClick={() => setShipmentSheetState({ open: true, editing: shipment })}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E]"
+                    title={d.editParcelTooltip}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteShipment(shipment.shipment_id)}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                    title={d.deleteParcelTooltip}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               )}
-
-              {ret.rma_number && (
-                <p className="mt-0.5 text-[12px] text-[#6E6E73]">
-                  {ret.return_method === 'in_store' ? d.storeReceiptLabel : d.rmaLabel}
-                  {ret.rma_number}
-                </p>
-              )}
             </div>
-
-            {canEdit && (
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setReturnSheetState({ open: true, editing: ret })}
-                  className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-black/[0.05]"
-                  title={d.editReturnTooltip}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => deleteReturn(ret.return_id)}
-                  className="rounded-lg p-1.5 text-[#8E8E93] hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
-                  title={d.deleteReturnTooltip}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Return Evolution Stepper — jump-step enabled */}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {steps.map((step) => {
-              const active = ret.status === step;
-              return (
-                <button
-                  key={step}
-                  type="button"
-                  disabled={!canEdit || Boolean(busyMessage)}
-                  onClick={() => {
-                    if (step === 'refunded' && ret.status !== 'refunded') {
-                      setRefundConfirmTarget(ret);
-                    } else {
-                      void updateReturnStatus(ret.return_id, step);
-                    }
-                  }}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
-                    active
-                      ? step === 'refunded'
-                        ? 'bg-[#34C759] text-white shadow-sm'
-                        : 'bg-[#5856D6] text-white shadow-sm'
-                      : 'bg-white text-[#48484A] ring-1 ring-black/[0.07] hover:bg-[#F2F2F7]'
-                  }`}
-                >
-                  {dict.status.returnStatus[step]}
-                </button>
-              );
-            })}
           </div>
         </div>
 
-        {/* Returned items */}
+        {groupItems.length > 0 && (
+          <div className="divide-y divide-black/[0.05] bg-white/75">
+            {groupItems.map((item) => renderItemRow(item))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Individually Collapsible Delivered Shipment Card (calm settled gray #E6E6EB; Style 5 hairline frames; ship/deliver dates tucked inside expanded view!)
+  const renderDeliveredShipmentCard = (
+    shipment: ShipmentRecord,
+    seq: number,
+    parcelItems: ItemRecord[],
+  ) => {
+    const theme = SHIPMENT_STAGE_THEMES.delivered;
+    const customLabel = getCustomShipmentLabel(shipment);
+    const expanded = Boolean(expandedDeliveredIds[shipment.shipment_id]);
+    const totalUnits = parcelItems.reduce((sum, i) => sum + i.quantity, 0);
+    const focusKey = `shipment:${shipment.shipment_id}`;
+    const isHighlighted = highlightedKey === focusKey;
+
+    return (
+      <div
+        key={shipment.shipment_id}
+        data-focus-key={focusKey}
+        style={{ backgroundColor: theme.cardBg, boxShadow: HAIRLINE_CARD_SHADOW }}
+        className={`overflow-hidden rounded-[16px] transition-shadow duration-300 ${
+          isHighlighted ? 'ring-2 ring-[#2563EB] ring-offset-2 ring-offset-[#F2F2F7]' : ''
+        }`}
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => toggleDeliveredExpand(shipment.shipment_id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleDeliveredExpand(shipment.shipment_id);
+            }
+          }}
+          className="flex cursor-pointer flex-col gap-2 px-3.5 py-2.5 transition hover:bg-black/[0.025] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="min-w-0 flex-1">
+            <TrackingLinkWithCopy
+              seq={seq}
+              customLabel={customLabel}
+              carrier={shipment.carrier}
+              trackingNumber={shipment.tracking_number}
+              trackingUrl={shipment.tracking_url}
+              linkColor="#3A3A3C"
+              compact
+            />
+          </div>
+
+          <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+            <HairlineStrip
+              items={[
+                <span className="whitespace-nowrap text-[11px] font-semibold text-[#3A3A3C]">
+                  ✓ {dict.status.shipment.delivered}
+                </span>,
+                totalUnits > 0 && (
+                  <span className="whitespace-nowrap text-[11px] tabular-nums text-[#52525B]">
+                    {fmt(dict.inbox.itemsCount, { count: totalUnits })}
+                  </span>
+                ),
+              ]}
+            />
+            <div className="hairline-box inline-flex shrink-0 items-center overflow-hidden rounded-[7px] bg-transparent divide-x divide-black/[0.13]">
+              {canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShipmentSheetState({ open: true, editing: shipment });
+                    }}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#1C1C1E]"
+                    title={d.editParcelTooltip}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteShipment(shipment.shipment_id);
+                    }}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                    title={d.deleteParcelTooltip}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+              <span className="inline-flex items-center px-1.5 py-1 text-[#6E6E73]">
+                {expanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Expanded body: ship/deliver dates tucked cleanly inside + items list */}
+        {expanded && (
+          <div className="divide-y divide-black/[0.05] border-t border-black/[0.05] bg-white/75">
+            {(shipment.ship_date || shipment.deliver_date) && (
+              <div className="bg-[#FAFAFC]/80 px-3.5 py-2 text-[11px]">
+                <HairlineStrip
+                  items={[
+                    shipment.ship_date && (
+                      <span className="tabular-nums text-[#52525B]">
+                        {fmt(d.shipDateShort, { date: shipment.ship_date })}
+                      </span>
+                    ),
+                    shipment.deliver_date && (
+                      <span className="tabular-nums text-[#1C1C1E]">
+                        {fmt(d.deliverDateShort, { date: shipment.deliver_date })}
+                      </span>
+                    ),
+                  ]}
+                />
+              </div>
+            )}
+            {parcelItems.length === 0 ? (
+              <div className="px-3.5 py-3 text-[12px] text-[#8E8E93]">{d.noItemsInParcel}</div>
+            ) : (
+              parcelItems.map((item) =>
+                renderItemRow(item, {
+                  showDecisionBadge: true,
+                  compact: true,
+                }),
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Return Card (7-stage Palette 1 progressive tint -> calm gray #E6E6EB on refunded, Pattern #5 merged pill, 1-line desktop / 2-line mobile)
+  const renderReturnCard = (ret: ReturnRecord, seq: number, boundItems: ItemRecord[]) => {
+    const settled = isReturnSettled(ret);
+    const theme = RETURN_STAGE_THEMES[ret.status];
+    const nextAction = getReturnNextAction(ret);
+    const focusKey = `return:${ret.return_id}`;
+    const isHighlighted = highlightedKey === focusKey;
+
+    const latestDate =
+      ret.refunded_date || ret.completed_date || ret.deliver_date || ret.ship_date || '';
+
+    return (
+      <div
+        key={ret.return_id}
+        data-focus-key={focusKey}
+        style={{ backgroundColor: theme.cardBg, boxShadow: HAIRLINE_CARD_SHADOW }}
+        className={`overflow-hidden rounded-[16px] transition-shadow duration-300 ${
+          isHighlighted ? 'ring-2 ring-[#6D28D9] ring-offset-2 ring-offset-[#F2F2F7]' : ''
+        }`}
+      >
+        <div className="space-y-1.5 border-b border-black/[0.05] px-3.5 py-2.5">
+          {/* Desktop 1-line / Mobile 2-line header with Style 5 hairline frames */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-[12px]">
+              <HairlineStrip
+                items={[
+                  <span className="font-mono text-[11.5px] font-bold text-[#1C1C1E]">R{seq}</span>,
+                  <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#1C1C1E]">
+                    {ret.return_method === 'in_store' ? (
+                      <Store className="h-3.5 w-3.5 text-[#5B21B6]" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5 text-[#5B21B6]" />
+                    )}
+                    {ret.return_method === 'in_store'
+                      ? dict.status.returnMethod.in_store
+                      : dict.status.returnMethod.mail}
+                  </span>,
+                  <span className="text-[11.5px] font-semibold tabular-nums text-[#3A3A3C]">
+                    {ret.refund_amount !== null
+                      ? formatUsd(ret.refund_amount)
+                      : dict.inbox.returnTbdAmount}
+                  </span>,
+                ]}
+              />
+              {ret.return_method === 'mail' && (ret.tracking_number || ret.tracking_url) && (
+                <TrackingLinkWithCopy
+                  carrier={ret.carrier}
+                  trackingNumber={ret.tracking_number}
+                  trackingUrl={ret.tracking_url}
+                  linkColor={ZONE_RAILS.returns.accent}
+                  compact
+                />
+              )}
+              {latestDate && (
+                <HairlineBox>
+                  <span className="text-[11px] tabular-nums text-[#52525B]">{latestDate}</span>
+                </HairlineBox>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+              <StatusActionPill
+                statusLabel={dict.status.returnStatus[ret.status]}
+                actionLabel={
+                  canEdit && nextAction ? dict.transitions.ret[nextAction.labelKey] : null
+                }
+                actionBg={theme.pillBg}
+                actionColor={theme.pillText}
+                settled={settled}
+                disabled={Boolean(busyMessage)}
+                onAction={canEdit && nextAction ? () => triggerReturnNextAction(ret) : undefined}
+              />
+              {canEdit && (
+                <div className="hairline-box inline-flex shrink-0 items-center overflow-hidden rounded-[7px] bg-transparent divide-x divide-black/[0.13]">
+                  <button
+                    type="button"
+                    onClick={() => setReturnSheetState({ open: true, editing: ret })}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E]"
+                    title={d.editReturnTooltip}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteReturn(ret.return_id)}
+                    className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                    title={d.deleteReturnTooltip}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {ret.rma_number && (
+            <div className="text-[11px]">
+              <HairlineBox>
+                <span className="text-[#6E6E73]">
+                  {ret.return_method === 'in_store' ? d.storeReceiptLabel : d.rmaLabel}
+                </span>
+                <span className="ml-1 font-mono text-[#1C1C1E]">{ret.rma_number}</span>
+              </HairlineBox>
+            </div>
+          )}
+        </div>
+
         {boundItems.length > 0 && (
-          <div className="divide-y divide-black/[0.06]">
+          <div className="divide-y divide-black/[0.05] bg-white/75">
             {boundItems.map((item) => renderItemRow(item, { showOriginShipment: true }))}
           </div>
         )}
@@ -679,14 +822,200 @@ export function OrderDetailSheet() {
     );
   };
 
+  // Vertical Timeline Rail Zone Wrapper (Style 2 backbone + neutral dark title + fixed-slot counters!)
+  const renderTimelineZone = (
+    title: string,
+    railColor: string,
+    slots: Array<{ label: string; count: number; bg: string; text: string }>,
+    content: React.ReactNode,
+  ) => (
+    <section className="relative pl-5">
+      <div
+        className="absolute bottom-1 left-[6px] top-3 w-[2px] rounded-full"
+        style={{ backgroundColor: `${railColor}33` }}
+      />
+      <div
+        className="absolute left-0 top-1.5 h-3.5 w-3.5 rounded-full ring-[3px] ring-[#F2F2F7]"
+        style={{ backgroundColor: railColor }}
+      />
+      <div className="space-y-2.5">
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+          <h4 className="text-[14px] font-bold tracking-tight text-[#1C1C1E]">{title}</h4>
+          <FixedStatusSlots slots={slots} />
+        </div>
+        <div className="space-y-2.5">{content}</div>
+      </div>
+    </section>
+  );
+
+  // Compute granular 5-slot counts for Returns zone
+  const returnCountBy = (statuses: ReturnRecord['status'][]) =>
+    returns.filter((r) => statuses.includes(r.status)).length;
+
+  const fulfillmentSlots = [
+    {
+      label: d.slotUnshipped,
+      count: summary.unshippedUnits,
+      bg: UNSHIPPED_THEME.pillBg,
+      text: UNSHIPPED_THEME.pillText,
+    },
+    {
+      label: d.slotInTransit,
+      count: lifecycleGroups.activeShipments.length,
+      bg: SHIPMENT_STAGE_THEMES.shipped.pillBg,
+      text: SHIPMENT_STAGE_THEMES.shipped.pillText,
+    },
+    {
+      label: d.slotDelivered,
+      count: lifecycleGroups.deliveredShipments.length,
+      bg: SHIPMENT_STAGE_THEMES.delivered.pillBg,
+      text: SHIPMENT_STAGE_THEMES.delivered.pillText,
+    },
+  ];
+
+  const deliveredSlots = [
+    {
+      label: d.slotToDecide,
+      count: lifecycleGroups.deliveredToDecideItems.reduce((s, i) => s + i.quantity, 0),
+      bg: DECIDE_THEME.pillBg,
+      text: DECIDE_THEME.pillText,
+    },
+    {
+      label: d.slotKept,
+      count: summary.keepUnits,
+      bg: KEPT_THEME.pillBg,
+      text: KEPT_THEME.pillText,
+    },
+  ];
+
+  const returnSlots = [
+    {
+      label: d.slotRetToMail,
+      count: returnCountBy(['pending', 'requested', 'packed']),
+      bg: RETURN_STAGE_THEMES.requested.pillBg,
+      text: RETURN_STAGE_THEMES.requested.pillText,
+    },
+    {
+      label: d.slotRetMailed,
+      count: returnCountBy(['shipped']),
+      bg: RETURN_STAGE_THEMES.shipped.pillBg,
+      text: RETURN_STAGE_THEMES.shipped.pillText,
+    },
+    {
+      label: d.slotRetDelivered,
+      count: returnCountBy(['delivered']),
+      bg: RETURN_STAGE_THEMES.delivered.pillBg,
+      text: RETURN_STAGE_THEMES.delivered.pillText,
+    },
+    {
+      label: d.slotRetReturned,
+      count: returnCountBy(['return_completed']),
+      bg: RETURN_STAGE_THEMES.return_completed.pillBg,
+      text: RETURN_STAGE_THEMES.return_completed.pillText,
+    },
+    {
+      label: d.slotRetRefunded,
+      count: returnCountBy(['refunded']),
+      bg: RETURN_STAGE_THEMES.refunded.pillBg,
+      text: RETURN_STAGE_THEMES.refunded.pillText,
+    },
+  ];
+
+  // Pinned multi-select action footer whenever user checks 1+ items
+  const selectionFooter =
+    canEdit && selectedItemIds.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-semibold text-[#1C1C1E]">
+          {fmt(d.selectedBarCount, { count: selectedItemIds.length })}
+        </span>
+        <button
+          type="button"
+          disabled={Boolean(busyMessage)}
+          onClick={async () => {
+            await setItemsDecision(selectedItemIds, 'keep');
+            setSelectedItemIds([]);
+          }}
+          className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#B45309] shadow-sm ring-1 ring-black/[0.08] hover:bg-black/[0.03]"
+        >
+          {d.keepSelected}
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(busyMessage)}
+          onClick={() => {
+            setReturnSheetState({
+              open: true,
+              editing: null,
+              preselected: [...selectedItemIds],
+            });
+            setSelectedItemIds([]);
+          }}
+          className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#5B21B6] shadow-sm ring-1 ring-black/[0.08] hover:bg-black/[0.03]"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          {fmt(d.returnSelected, { count: selectedItemIds.length })}
+        </button>
+        {viewMode === 'flat' && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setShipmentSheetState({
+                  open: true,
+                  editing: null,
+                  preselected: [...selectedItemIds],
+                });
+                setSelectedItemIds([]);
+              }}
+              className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#1D4ED8] shadow-sm ring-1 ring-black/[0.08]"
+            >
+              {d.bulkAssignParcel}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await deleteItems(selectedItemIds);
+                setSelectedItemIds([]);
+              }}
+              className="rounded-full bg-[#FF3B30]/12 px-3 py-1.5 text-[12px] font-semibold text-[#D70015]"
+            >
+              {dict.app.delete}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => setSelectedItemIds([])}
+          className="ml-auto text-[12px] font-medium text-[#8E8E93] hover:text-[#1C1C1E]"
+        >
+          {d.clearSelection}
+        </button>
+      </div>
+    ) : undefined;
+
+  const hasFulfillmentZone =
+    lifecycleGroups.unshippedItems.length > 0 ||
+    lifecycleGroups.activeShipments.length > 0 ||
+    lifecycleGroups.deliveredShipments.length > 0;
+
+  const hasDeliveredZone =
+    lifecycleGroups.deliveredToDecideItems.length > 0 || lifecycleGroups.keptItems.length > 0;
+
+  const hasReturnsZone =
+    lifecycleGroups.unfiledReturnItems.length > 0 ||
+    lifecycleGroups.activeReturnGroups.length > 0 ||
+    lifecycleGroups.settledReturnGroups.length > 0;
+
   return (
     <>
       <SheetModal
         open={Boolean(selectedOrderId)}
         onClose={handleClose}
         variant="drawer"
-        title={order.merchant}
+        title={displayTitle}
         subtitle={`${order.order_date || dict.app.noDate} · ${formatUsd(order.total_amount)}`}
+        scrollContainerRef={scrollContainerRef}
+        footer={selectionFooter}
         headerAction={
           <div className="flex items-center gap-1.5">
             <button
@@ -736,7 +1065,7 @@ export function OrderDetailSheet() {
                     title={d.copyOrderNo}
                   >
                     {copiedOrderNo ? (
-                      <Check className="h-3.5 w-3.5 text-[#34C759]" />
+                      <Check className="h-3.5 w-3.5 text-[#1C1C1E]" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
@@ -807,7 +1136,7 @@ export function OrderDetailSheet() {
               <button
                 type="button"
                 onClick={() => setReturnSheetState({ open: true, editing: null })}
-                className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#5856D6] active:scale-[0.98]"
+                className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#5B21B6] active:scale-[0.98]"
               >
                 <RotateCcw className="h-4 w-4" />
                 {d.startReturn}
@@ -830,7 +1159,7 @@ export function OrderDetailSheet() {
             </div>
           )}
 
-          {/* View Mode Switcher: Unified Lifecycle Groups (Default) vs Flat Multi-select */}
+          {/* View Mode Switcher */}
           <div className="flex items-center justify-between gap-2">
             <h3 className="px-1 text-[13px] font-semibold text-[#6E6E73]">
               {fmt(d.lifecycleTitle, { units: summary.totalUnits })}
@@ -852,7 +1181,10 @@ export function OrderDetailSheet() {
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode('flat')}
+                onClick={() => {
+                  setViewMode('flat');
+                  setSelectedItemIds([]);
+                }}
                 className={`rounded-[7px] px-2.5 py-1 transition ${
                   viewMode === 'flat'
                     ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
@@ -865,63 +1197,7 @@ export function OrderDetailSheet() {
           </div>
 
           {viewMode === 'flat' ? (
-            /* Flat multi-select view for cross-group batch actions */
             <section className="space-y-2.5">
-              {canEdit && selectedItemIds.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#1C1C1E] p-2.5 text-[12px] text-white shadow-md">
-                  <span className="px-1.5 font-medium">
-                    {fmt(d.bulkSelected, { count: selectedItemIds.length })}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await setItemsDecision(selectedItemIds, 'keep');
-                      setSelectedItemIds([]);
-                    }}
-                    className="rounded-lg bg-[#34C759] px-2.5 py-1 font-semibold text-white"
-                  >
-                    {dict.status.decision.keep}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShipmentSheetState({
-                        open: true,
-                        editing: null,
-                        preselected: selectedItemIds,
-                      });
-                      setSelectedItemIds([]);
-                    }}
-                    className="rounded-lg bg-[#007AFF] px-2.5 py-1 font-semibold text-white"
-                  >
-                    {d.bulkAssignParcel}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReturnSheetState({
-                        open: true,
-                        editing: null,
-                        preselected: selectedItemIds,
-                      });
-                      setSelectedItemIds([]);
-                    }}
-                    className="rounded-lg bg-[#5856D6] px-2.5 py-1 font-semibold text-white"
-                  >
-                    {d.startReturn}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteItems(selectedItemIds);
-                      setSelectedItemIds([]);
-                    }}
-                    className="ml-auto rounded-lg bg-[#FF3B30] px-2.5 py-1 font-semibold text-white"
-                  >
-                    {dict.app.delete}
-                  </button>
-                </div>
-              )}
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
                 {items.length === 0 ? (
                   <div className="px-4 py-8 text-center text-[13px] text-[#8E8E93]">
@@ -932,231 +1208,286 @@ export function OrderDetailSheet() {
                     renderItemRow(item, {
                       showCheckbox: true,
                       showOriginShipment: true,
-                      showDecisionButtons: true,
+                      showKeepButton: item.decision === 'undecided',
+                      showDecisionBadge: true,
                     }),
                   )
                 )}
               </div>
             </section>
           ) : (
-            /* UNIFIED LIFECYCLE & TRACKING-NUMBER GROUPED VIEW */
+            /* LOCKED DESIGN: Vertical Timeline Rail + Palette 1 Hairline Cards + Pattern #5 Merged Pills */
             <div className="space-y-5">
-              {/* Group A: Unshipped */}
-              {(lifecycleGroups.unshippedItems.length > 0 ||
-                lifecycleGroups.pendingShipmentGroups.length > 0) && (
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between px-1">
-                    <h4 className="text-[12px] font-bold uppercase tracking-wide text-[#8E8E93]">
-                      {fmt(d.groupUnshipped, { units: summary.unshippedUnits })}
-                    </h4>
-                    {canEdit && lifecycleGroups.unshippedItems.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setShipmentSheetState({
-                            open: true,
-                            editing: null,
-                            preselected: lifecycleGroups.unshippedItems.map((i) => i.item_id),
-                          })
-                        }
-                        className="text-[12px] font-semibold text-[#007AFF]"
+              {/* ZONE 1: FULFILLMENT & SHIPPING */}
+              {hasFulfillmentZone &&
+                renderTimelineZone(
+                  d.zoneFulfillment,
+                  ZONE_RAILS.fulfillment.rail,
+                  fulfillmentSlots,
+                  <>
+                    {/* Unshipped items */}
+                    {lifecycleGroups.unshippedItems.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: UNSHIPPED_THEME.cardBg,
+                          boxShadow: HAIRLINE_CARD_SHADOW,
+                        }}
+                        className="overflow-hidden rounded-[16px]"
                       >
-                        {d.assignTracking}
-                      </button>
+                        <div className="flex flex-col gap-1.5 border-b border-black/[0.05] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <HairlineStrip
+                            items={[
+                              <span className="text-[12px] font-bold text-[#1C1C1E]">
+                                {d.subUnshipped}
+                              </span>,
+                              <span className="text-[11.5px] font-medium tabular-nums text-[#52525B]">
+                                {fmt(dict.inbox.itemsCount, {
+                                  count: lifecycleGroups.unshippedItems.reduce(
+                                    (s, i) => s + i.quantity,
+                                    0,
+                                  ),
+                                })}
+                              </span>,
+                            ]}
+                          />
+                          {canEdit && (
+                            <StatusActionPill
+                              statusLabel={d.subUnshipped}
+                              actionLabel={d.addShipment}
+                              actionBg={SHIPMENT_STAGE_THEMES.shipped.pillBg}
+                              actionColor={SHIPMENT_STAGE_THEMES.shipped.pillText}
+                              onAction={() =>
+                                setShipmentSheetState({
+                                  open: true,
+                                  editing: null,
+                                  preselected: lifecycleGroups.unshippedItems.map((i) => i.item_id),
+                                })
+                              }
+                            />
+                          )}
+                        </div>
+                        <div className="divide-y divide-black/[0.05] bg-white/75">
+                          {lifecycleGroups.unshippedItems.map((item) => renderItemRow(item))}
+                        </div>
+                      </div>
                     )}
-                  </div>
 
-                  {lifecycleGroups.unshippedItems.length > 0 && (
-                    <div className="ios-card overflow-hidden">
-                      <div className="flex items-center justify-between border-b border-black/[0.06] bg-[#FAFAFC] px-4 py-2.5 text-[12px] text-[#6E6E73]">
-                        <span>{d.noTrackingYet}</span>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShipmentSheetState({
-                                open: true,
-                                editing: null,
-                                preselected: lifecycleGroups.unshippedItems.map((i) => i.item_id),
-                              })
-                            }
-                            className="rounded-full bg-[#007AFF] px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                          >
-                            {d.addTrackingBtn}
-                          </button>
-                        )}
-                      </div>
-                      <div className="divide-y divide-black/[0.06]">
-                        {lifecycleGroups.unshippedItems.map((item) => renderItemRow(item))}
-                      </div>
-                    </div>
-                  )}
-
-                  {lifecycleGroups.pendingShipmentGroups.map(({ shipment, items: gItems }) =>
-                    renderShipmentCard(shipment, gItems, false),
-                  )}
-                </section>
-              )}
-
-              {/* Group B: In Transit · By Tracking */}
-              {lifecycleGroups.inTransitShipmentGroups.length > 0 && (
-                <section className="space-y-2.5">
-                  <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#007AFF]">
-                    {fmt(d.groupInTransit, {
-                      count: lifecycleGroups.inTransitShipmentGroups.length,
-                    })}
-                  </h4>
-                  {lifecycleGroups.inTransitShipmentGroups.map(({ shipment, items: gItems }) =>
-                    renderShipmentCard(shipment, gItems, false),
-                  )}
-                </section>
-              )}
-
-              {/* Group C: Delivered · Decide */}
-              {lifecycleGroups.deliveredUndecidedGroups.length > 0 && (
-                <section className="space-y-2.5">
-                  <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#FF9500]">
-                    {fmt(d.groupDeliveredDecide, {
-                      count: lifecycleGroups.deliveredUndecidedGroups.length,
-                    })}
-                  </h4>
-                  {lifecycleGroups.deliveredUndecidedGroups.map(({ shipment, items: gItems }) =>
-                    renderShipmentCard(shipment, gItems, true),
-                  )}
-                </section>
-              )}
-
-              {/* Group E: Returns */}
-              {(lifecycleGroups.unfiledReturnItems.length > 0 ||
-                lifecycleGroups.activeReturnGroups.length > 0 ||
-                lifecycleGroups.settledReturnGroups.length > 0) && (
-                <section className="space-y-2.5">
-                  <div className="flex items-center justify-between px-1">
-                    <h4 className="text-[12px] font-bold uppercase tracking-wide text-[#5856D6]">
-                      {fmt(d.groupReturns, {
-                        units: summary.returnUnits,
-                        count: returns.length,
-                      })}
-                    </h4>
-                  </div>
-
-                  {lifecycleGroups.unfiledReturnItems.length > 0 && (
-                    <div className="ios-card overflow-hidden ring-1 ring-[#5856D6]/25">
-                      <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-[#5856D6]/[0.08] px-4 py-2.5">
-                        <span className="text-[13px] font-semibold text-[#5856D6]">
-                          {d.unfiledReturnsHeader}
-                        </span>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReturnSheetState({
-                                open: true,
-                                editing: null,
-                                preselected: lifecycleGroups.unfiledReturnItems.map(
-                                  (i) => i.item_id,
-                                ),
-                              })
-                            }
-                            className="shrink-0 rounded-full bg-[#5856D6] px-3 py-1 text-[12px] font-semibold text-white"
-                          >
-                            {d.createReturnRecord}
-                          </button>
-                        )}
-                      </div>
-                      <div className="divide-y divide-black/[0.06]">
-                        {lifecycleGroups.unfiledReturnItems.map((item) =>
-                          renderItemRow(item, {
-                            showOriginShipment: true,
-                            showDecisionButtons: true,
-                          }),
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {lifecycleGroups.activeReturnGroups.map(({ ret, items: rItems }) =>
-                    renderReturnCard(ret, rItems),
-                  )}
-
-                  {lifecycleGroups.settledReturnGroups.map(({ ret, items: rItems }) =>
-                    renderReturnCard(ret, rItems),
-                  )}
-                </section>
-              )}
-
-              {/* Group D: Kept */}
-              {lifecycleGroups.keptItems.length > 0 && (
-                <section className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => setKeptExpanded((v) => !v)}
-                    className="flex w-full items-center justify-between px-1 text-[12px] font-bold uppercase tracking-wide text-[#1E8739]"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <PackageCheck className="h-4 w-4" />
-                      {fmt(d.groupKept, { units: summary.keepUnits })}
-                    </span>
-                    {keptExpanded ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
+                    {/* Active Shipments (pending / shipped) */}
+                    {lifecycleGroups.activeShipments.map(({ shipment, seq, items: gItems }) =>
+                      renderActiveShipmentCard(shipment, seq, gItems),
                     )}
-                  </button>
-                  {keptExpanded && (
-                    <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-                      {lifecycleGroups.keptItems.map((item) =>
-                        renderItemRow(item, {
-                          showOriginShipment: true,
-                          showDecisionButtons: true,
-                        }),
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
 
-              {/* Cancelled items */}
+                    {/* Delivered Shipments — individually collapsible calm gray cards */}
+                    {lifecycleGroups.deliveredShipments.map(({ shipment, seq, items: pItems }) =>
+                      renderDeliveredShipmentCard(shipment, seq, pItems),
+                    )}
+                  </>,
+                )}
+
+              {/* ZONE 2: DELIVERED (Unified To-Decide pool + Collapsible Kept) */}
+              {hasDeliveredZone &&
+                renderTimelineZone(
+                  d.zoneDelivered,
+                  ZONE_RAILS.delivered.rail,
+                  deliveredSlots,
+                  <>
+                    {/* Unified To-Decide Card (all delivered undecided items across all delivered parcels) */}
+                    {lifecycleGroups.deliveredToDecideItems.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: DECIDE_THEME.cardBg,
+                          boxShadow: HAIRLINE_CARD_SHADOW,
+                        }}
+                        className="overflow-hidden rounded-[16px]"
+                      >
+                        <div className="flex flex-col gap-2 border-b border-black/[0.05] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <HairlineStrip
+                            items={[
+                              <span className="text-[12px] font-bold text-[#1C1C1E]">
+                                {d.subToDecide}
+                              </span>,
+                              <span className="text-[11.5px] font-semibold tabular-nums text-[#92400E]">
+                                {fmt(dict.inbox.itemsCount, {
+                                  count: lifecycleGroups.deliveredToDecideItems.reduce(
+                                    (s, i) => s + i.quantity,
+                                    0,
+                                  ),
+                                })}
+                              </span>,
+                            ]}
+                          />
+
+                          {canEdit && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {selectedDecideIds.length > 0 ? (
+                                <StatusActionPill
+                                  statusLabel={fmt(d.selectedBarCount, {
+                                    count: selectedDecideIds.length,
+                                  })}
+                                  actionLabel={d.startReturn}
+                                  actionBg={DECIDE_THEME.pillBg}
+                                  actionColor={DECIDE_THEME.pillText}
+                                  disabled={Boolean(busyMessage)}
+                                  onAction={() => {
+                                    setReturnSheetState({
+                                      open: true,
+                                      editing: null,
+                                      preselected: [...selectedDecideIds],
+                                    });
+                                    setSelectedItemIds([]);
+                                  }}
+                                />
+                              ) : (
+                                <>
+                                  <span className="text-[11px] text-[#92400E]/70">
+                                    {d.decideHintSelect}
+                                  </span>
+                                  {lifecycleGroups.deliveredToDecideItems.length > 1 && (
+                                    <StatusActionPill
+                                      statusLabel={d.subToDecide}
+                                      actionLabel={d.parcelKeepAll}
+                                      actionBg={DECIDE_THEME.pillBg}
+                                      actionColor={DECIDE_THEME.pillText}
+                                      disabled={Boolean(busyMessage)}
+                                      onAction={() =>
+                                        setItemsDecision(
+                                          lifecycleGroups.deliveredToDecideItems.map(
+                                            (i) => i.item_id,
+                                          ),
+                                          'keep',
+                                        )
+                                      }
+                                    />
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-black/[0.05] bg-white/75">
+                          {lifecycleGroups.deliveredToDecideItems.map((item) =>
+                            renderItemRow(item, {
+                              showCheckbox: true,
+                              showKeepButton: true,
+                              showOriginShipment: true,
+                            }),
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Kept Items (calm settled gray, collapsible) */}
+                    {lifecycleGroups.keptItems.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: KEPT_THEME.cardBg,
+                          boxShadow: HAIRLINE_CARD_SHADOW,
+                        }}
+                        className="overflow-hidden rounded-[16px]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setKeptExpanded((v) => !v)}
+                          className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12px] font-semibold text-[#48484A] hover:bg-black/[0.025]"
+                        >
+                          <span>
+                            ✓ {fmt(d.groupKept, { units: summary.keepUnits })}
+                          </span>
+                          {keptExpanded ? (
+                            <ChevronUp className="h-4 w-4 text-[#8E8E93]" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-[#8E8E93]" />
+                          )}
+                        </button>
+                        {keptExpanded && (
+                          <div className="divide-y divide-black/[0.05] border-t border-black/[0.05] bg-white/75">
+                            {lifecycleGroups.keptItems.map((item) =>
+                              renderItemRow(item, {
+                                showOriginShipment: true,
+                                showUndoButton: true,
+                              }),
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>,
+                )}
+
+              {/* ZONE 3: RETURNS & REFUNDS */}
+              {hasReturnsZone &&
+                renderTimelineZone(
+                  d.zoneReturns,
+                  ZONE_RAILS.returns.rail,
+                  returnSlots,
+                  <>
+                    {/* Legacy fallback if historical DB has items marked return without a ReturnRecord */}
+                    {lifecycleGroups.unfiledReturnItems.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: RETURN_STAGE_THEMES.pending.cardBg,
+                          boxShadow: HAIRLINE_CARD_SHADOW,
+                        }}
+                        className="overflow-hidden rounded-[16px]"
+                      >
+                        <div className="flex flex-col gap-1.5 border-b border-black/[0.05] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <span className="text-[12px] font-semibold text-[#6B21A8]">
+                            {d.unfiledReturnsHeader}
+                          </span>
+                          {canEdit && (
+                            <StatusActionPill
+                              statusLabel={dict.status.returnStatus.pending}
+                              actionLabel={d.createReturnRecord}
+                              actionBg={RETURN_STAGE_THEMES.pending.pillBg}
+                              actionColor={RETURN_STAGE_THEMES.pending.pillText}
+                              onAction={() =>
+                                setReturnSheetState({
+                                  open: true,
+                                  editing: null,
+                                  preselected: lifecycleGroups.unfiledReturnItems.map(
+                                    (i) => i.item_id,
+                                  ),
+                                })
+                              }
+                            />
+                          )}
+                        </div>
+                        <div className="divide-y divide-black/[0.05] bg-white/75">
+                          {lifecycleGroups.unfiledReturnItems.map((item) =>
+                            renderItemRow(item, {
+                              showOriginShipment: true,
+                              showUndoButton: true,
+                            }),
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {lifecycleGroups.activeReturnGroups.map(({ ret, seq, items: rItems }) =>
+                      renderReturnCard(ret, seq, rItems),
+                    )}
+
+                    {lifecycleGroups.settledReturnGroups.map(({ ret, seq, items: rItems }) =>
+                      renderReturnCard(ret, seq, rItems),
+                    )}
+                  </>,
+                )}
+
+              {/* Cancelled items (quiet muted block only when present) */}
               {lifecycleGroups.cancelledItems.length > 0 && (
-                <section className="space-y-2">
-                  <h4 className="px-1 text-[12px] font-bold uppercase tracking-wide text-[#FF3B30]">
+                <section className="space-y-2 pl-5">
+                  <h4 className="text-[12px] font-bold uppercase tracking-wide text-[#8E8E93]">
                     {fmt(d.groupCancelled, { count: lifecycleGroups.cancelledItems.length })}
                   </h4>
-                  <div className="ios-card divide-y divide-black/[0.06] overflow-hidden opacity-80">
+                  <div
+                    style={{ backgroundColor: '#EFEFF4', boxShadow: HAIRLINE_CARD_SHADOW }}
+                    className="divide-y divide-black/[0.05] overflow-hidden rounded-[16px] opacity-80"
+                  >
                     {lifecycleGroups.cancelledItems.map((item) =>
-                      renderItemRow(item, { showDecisionButtons: true }),
+                      renderItemRow(item, { showUndoButton: true }),
                     )}
                   </div>
-                </section>
-              )}
-
-              {/* Completed Forward Parcels */}
-              {lifecycleGroups.settledShipments.length > 0 && (
-                <section>
-                  <button
-                    type="button"
-                    onClick={() => setSettledShipmentsExpanded((v) => !v)}
-                    className="flex w-full items-center justify-between rounded-xl px-1 py-1 text-[12px] font-medium text-[#8E8E93] hover:text-[#3A3A3C]"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#34C759]" />
-                      {fmt(d.completedShipments, {
-                        count: lifecycleGroups.settledShipments.length,
-                      })}
-                    </span>
-                    {settledShipmentsExpanded ? (
-                      <ChevronUp className="h-4 w-4" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4" />
-                    )}
-                  </button>
-                  {settledShipmentsExpanded && (
-                    <div className="mt-2 space-y-2">
-                      {lifecycleGroups.settledShipments.map((s) =>
-                        renderShipmentCard(s, [], false),
-                      )}
-                    </div>
-                  )}
                 </section>
               )}
 
@@ -1193,7 +1524,9 @@ export function OrderDetailSheet() {
                 {attachments.map((att) => {
                   const previewHref =
                     att.web_view_link ||
-                    (activeWorkspace.mode === 'google' ? getDrivePreviewUrl(att.drive_file_id) : '');
+                    (activeWorkspace.mode === 'google'
+                      ? getDrivePreviewUrl(att.drive_file_id)
+                      : '');
                   return (
                     <div
                       key={att.attachment_id}
@@ -1293,11 +1626,28 @@ export function OrderDetailSheet() {
         editingReturn={returnSheetState.editing}
         preselectedItemIds={returnSheetState.preselected}
       />
+
+      {/* Action-Driven Status Transition Confirmation Sheets */}
+      <ShipmentTransitionSheet
+        open={Boolean(shipmentTransition)}
+        onClose={() => setShipmentTransition(null)}
+        shipment={shipmentTransition?.shipment ?? null}
+        targetStatus={shipmentTransition?.targetStatus ?? null}
+        orderTitle={displayTitle}
+      />
+      <ReturnTransitionSheet
+        open={Boolean(returnTransition)}
+        onClose={() => setReturnTransition(null)}
+        ret={returnTransition?.ret ?? null}
+        dialogKind={returnTransition?.dialogKind ?? null}
+        orderTitle={displayTitle}
+      />
       <RefundConfirmSheet
         open={Boolean(refundConfirmTarget)}
         onClose={() => setRefundConfirmTarget(null)}
         order={order}
         ret={refundConfirmTarget}
+        orderTitle={displayTitle}
       />
     </>
   );

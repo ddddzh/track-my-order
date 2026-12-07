@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Minus, Plus, Truck } from 'lucide-react';
+import { Check, Minus, Plus, RotateCcw, Truck } from 'lucide-react';
 import type { ItemRecord, ShipmentRecord, ShipmentStatus } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { getCustomShipmentLabel } from '../../lib/stageStyles';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -22,7 +23,6 @@ export function ShipmentFormSheet({
   onClose,
   orderId,
   orderItems,
-  existingShipmentsCount,
   editingShipment,
   preselectedItemIds,
 }: ShipmentFormSheetProps) {
@@ -41,15 +41,28 @@ export function ShipmentFormSheet({
   /** Map of item_id -> quantity to bind (0 or absent = unselected) */
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
 
+  const currentlyBoundItems = useMemo(
+    () =>
+      editingShipment
+        ? orderItems.filter((i) => i.shipment_id === editingShipment.shipment_id)
+        : [],
+    [orderItems, editingShipment],
+  );
+
   const unshippedItems = useMemo(
     () => orderItems.filter((i) => !i.shipment_id && i.decision !== 'cancelled'),
     [orderItems],
   );
 
+  const poolItems = useMemo(
+    () => (editingShipment ? [...currentlyBoundItems, ...unshippedItems] : unshippedItems),
+    [editingShipment, currentlyBoundItems, unshippedItems],
+  );
+
   useEffect(() => {
     if (!open) return;
     if (editingShipment) {
-      setLabel(editingShipment.label);
+      setLabel(getCustomShipmentLabel(editingShipment));
       setTrackingNumber(editingShipment.tracking_number);
       setTrackingUrl(editingShipment.tracking_url);
       setCarrier(editingShipment.carrier);
@@ -57,9 +70,14 @@ export function ShipmentFormSheet({
       setShipDate(editingShipment.ship_date);
       setDeliverDate(editingShipment.deliver_date);
       setNotes(editingShipment.notes);
-      setSelectedQty({});
+
+      const initMap: Record<string, number> = {};
+      for (const it of currentlyBoundItems) {
+        initMap[it.item_id] = it.quantity;
+      }
+      setSelectedQty(initMap);
     } else {
-      setLabel(`Shipment ${existingShipmentsCount + 1}`);
+      setLabel('');
       setTrackingNumber('');
       setTrackingUrl('');
       setCarrier('');
@@ -80,7 +98,8 @@ export function ShipmentFormSheet({
       }
       setSelectedQty(initMap);
     }
-  }, [open, editingShipment, existingShipmentsCount, preselectedItemIds, unshippedItems]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingShipment?.shipment_id]);
 
   const detectedCarrier = useMemo(
     () => carrier.trim() || detectCarrier(trackingNumber, trackingUrl),
@@ -89,12 +108,26 @@ export function ShipmentFormSheet({
 
   const selectedBindings = useMemo(() => {
     const out: Array<{ item: ItemRecord; bindQty: number }> = [];
-    for (const item of unshippedItems) {
+    for (const item of poolItems) {
       const qty = selectedQty[item.item_id] ?? 0;
       if (qty > 0) out.push({ item, bindQty: qty });
     }
     return out;
-  }, [unshippedItems, selectedQty]);
+  }, [poolItems, selectedQty]);
+
+  const editAdjustments = useMemo(
+    () =>
+      poolItems.map((item) => ({
+        item,
+        bindQty: selectedQty[item.item_id] ?? 0,
+      })),
+    [poolItems, selectedQty],
+  );
+
+  const selectedUnitsCount = useMemo(
+    () => selectedBindings.reduce((sum, b) => sum + b.bindQty, 0),
+    [selectedBindings],
+  );
 
   const toggleItem = (item: ItemRecord) => {
     setSelectedQty((prev) => {
@@ -122,16 +155,20 @@ export function ShipmentFormSheet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editingShipment) {
-      await updateShipment(editingShipment.shipment_id, {
-        label,
-        carrier,
-        tracking_number: trackingNumber,
-        tracking_url: trackingUrl,
-        status,
-        ship_date: shipDate,
-        deliver_date: deliverDate,
-        notes,
-      });
+      await updateShipment(
+        editingShipment.shipment_id,
+        {
+          label,
+          carrier,
+          tracking_number: trackingNumber,
+          tracking_url: trackingUrl,
+          status,
+          ship_date: shipDate,
+          deliver_date: deliverDate,
+          notes,
+        },
+        editAdjustments,
+      );
       onClose();
       return;
     }
@@ -153,8 +190,77 @@ export function ShipmentFormSheet({
     onClose();
   };
 
-  const allSelected =
+  const allUnshippedSelected =
     unshippedItems.length > 0 && unshippedItems.every((it) => (selectedQty[it.item_id] ?? 0) > 0);
+  const allBoundSelected =
+    currentlyBoundItems.length > 0 &&
+    currentlyBoundItems.every((it) => (selectedQty[it.item_id] ?? 0) > 0);
+
+  const toggleGroupAll = (group: ItemRecord[], currentlyAllSelected: boolean) => {
+    setSelectedQty((prev) => {
+      const next = { ...prev };
+      for (const it of group) {
+        if (currentlyAllSelected) {
+          delete next[it.item_id];
+        } else {
+          next[it.item_id] = it.quantity;
+        }
+      }
+      return next;
+    });
+  };
+
+  const renderPoolItemRow = (item: ItemRecord) => {
+    const chosen = selectedQty[item.item_id] ?? 0;
+    const checked = chosen > 0;
+    return (
+      <div key={item.item_id} className="flex items-center justify-between gap-3 px-3.5 py-3">
+        <button
+          type="button"
+          onClick={() => toggleItem(item)}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        >
+          <span
+            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+              checked ? 'border-[#007AFF] bg-[#007AFF] text-white' : 'border-[#C7C7CC] bg-white'
+            }`}
+          >
+            {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+          </span>
+          <div className="min-w-0">
+            <div className="truncate text-[14px] font-medium text-[#1C1C1E]">{item.name}</div>
+            <div className="truncate text-[12px] text-[#8E8E93]">
+              {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
+              {item.quantity > 1 ? ` · ${fmt(f.qtyTotal, { qty: item.quantity })}` : ''}
+            </div>
+          </div>
+        </button>
+
+        {/* Split-on-Demand stepper when quantity > 1 */}
+        {item.quantity > 1 && (
+          <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#F2F2F7] px-1.5 py-1">
+            <button
+              type="button"
+              onClick={() => adjustQty(item, -1)}
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <span className="min-w-[32px] text-center text-[12px] font-semibold tabular-nums text-[#1C1C1E]">
+              {chosen}/{item.quantity}
+            </span>
+            <button
+              type="button"
+              onClick={() => adjustQty(item, 1)}
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <SheetModal
@@ -180,10 +286,8 @@ export function ShipmentFormSheet({
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingShipment
-              ? dict.app.saveChanges
-              : fmt(f.createSubmit, {
-                  units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
-                })}
+              ? fmt(f.saveEditSubmit, { units: selectedUnitsCount })
+              : fmt(f.createSubmit, { units: selectedUnitsCount })}
           </button>
         </div>
       }
@@ -231,15 +335,27 @@ export function ShipmentFormSheet({
 
             <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
               <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {f.labelField}
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-[12px] font-medium text-[#8E8E93]">
+                    {f.labelField}
+                  </label>
+                  {label.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setLabel('')}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#6E6E73] hover:text-[#1C1C1E]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {f.labelResetBtn}
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="Shipment 1"
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+                  placeholder={f.labelPlaceholder}
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
                 />
               </div>
               <div className="p-3.5">
@@ -318,8 +434,66 @@ export function ShipmentFormSheet({
           </div>
         </section>
 
-        {/* Unshipped item pool picker (Create mode) */}
-        {!editingShipment && (
+        {/* Item pool picker */}
+        {editingShipment ? (
+          <>
+            {/* Group 1: Items currently inside this shipment */}
+            <section>
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#007AFF]">
+                  {fmt(f.secBoundItems, { count: currentlyBoundItems.length })}
+                </h3>
+                {currentlyBoundItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleGroupAll(currentlyBoundItems, allBoundSelected)}
+                    className="text-[13px] font-semibold text-[#007AFF]"
+                  >
+                    {allBoundSelected ? f.clearAll : f.selectAll}
+                  </button>
+                )}
+              </div>
+
+              {currentlyBoundItems.length === 0 ? (
+                <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">
+                  {f.emptyBoundItems}
+                </div>
+              ) : (
+                <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+                  {currentlyBoundItems.map(renderPoolItemRow)}
+                </div>
+              )}
+            </section>
+
+            {/* Group 2: Unshipped items eligible to add */}
+            <section>
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                  {fmt(f.secUnshippedAvailable, { count: unshippedItems.length })}
+                </h3>
+                {unshippedItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleGroupAll(unshippedItems, allUnshippedSelected)}
+                    className="text-[13px] font-semibold text-[#007AFF]"
+                  >
+                    {allUnshippedSelected ? f.clearAll : f.selectAll}
+                  </button>
+                )}
+              </div>
+
+              {unshippedItems.length === 0 ? (
+                <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">
+                  {f.emptyUnshippedAvailable}
+                </div>
+              ) : (
+                <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+                  {unshippedItems.map(renderPoolItemRow)}
+                </div>
+              )}
+            </section>
+          </>
+        ) : (
           <section>
             <div className="mb-1.5 flex items-center justify-between px-1">
               <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
@@ -328,18 +502,10 @@ export function ShipmentFormSheet({
               {unshippedItems.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (allSelected) {
-                      setSelectedQty({});
-                    } else {
-                      const next: Record<string, number> = {};
-                      for (const it of unshippedItems) next[it.item_id] = it.quantity;
-                      setSelectedQty(next);
-                    }
-                  }}
+                  onClick={() => toggleGroupAll(unshippedItems, allUnshippedSelected)}
                   className="text-[13px] font-semibold text-[#007AFF]"
                 >
-                  {allSelected ? f.clearAll : f.selectAll}
+                  {allUnshippedSelected ? f.clearAll : f.selectAll}
                 </button>
               )}
             </div>
@@ -350,66 +516,7 @@ export function ShipmentFormSheet({
               </div>
             ) : (
               <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-                {unshippedItems.map((item) => {
-                  const chosen = selectedQty[item.item_id] ?? 0;
-                  const checked = chosen > 0;
-                  return (
-                    <div
-                      key={item.item_id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-3"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleItem(item)}
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                      >
-                        <span
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
-                            checked
-                              ? 'border-[#007AFF] bg-[#007AFF] text-white'
-                              : 'border-[#C7C7CC] bg-white'
-                          }`}
-                        >
-                          {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[14px] font-medium text-[#1C1C1E]">
-                            {item.name}
-                          </div>
-                          <div className="truncate text-[12px] text-[#8E8E93]">
-                            {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
-                            {item.quantity > 1
-                              ? ` · ${fmt(f.qtyTotal, { qty: item.quantity })}`
-                              : ''}
-                          </div>
-                        </div>
-                      </button>
-
-                      {/* Split-on-Demand stepper when quantity > 1 */}
-                      {item.quantity > 1 && (
-                        <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#F2F2F7] px-1.5 py-1">
-                          <button
-                            type="button"
-                            onClick={() => adjustQty(item, -1)}
-                            className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
-                          >
-                            <Minus className="h-3 w-3" />
-                          </button>
-                          <span className="min-w-[32px] text-center text-[12px] font-semibold tabular-nums text-[#1C1C1E]">
-                            {chosen}/{item.quantity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => adjustQty(item, 1)}
-                            className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {unshippedItems.map(renderPoolItemRow)}
               </div>
             )}
           </section>

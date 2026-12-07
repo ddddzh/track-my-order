@@ -54,6 +54,7 @@ export interface ParsedImportReturn {
 
 export interface ParsedMarkdownOrder {
   merchant: string;
+  title?: string;
   order_number: string;
   order_date: string;
   total_amount: number | null;
@@ -257,6 +258,7 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
   // 1. Parse # Order
   const { sections: orderH2 } = splitByHeadingLevel(orderSec.lines, 2);
   let merchant = '';
+  let title = '';
   let orderNumber = '';
   let orderDate = '';
   let totalAmount: number | null = null;
@@ -267,6 +269,8 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
     const t = sec.title.toLowerCase();
     if (t.includes('merchant') || t.includes('商家')) {
       merchant = cleanPlaceholder(firstValueLine(sec.lines));
+    } else if (t === 'title' || t === 'name' || t.includes('订单名称')) {
+      title = cleanPlaceholder(firstValueLine(sec.lines));
     } else if (t.includes('order number') || t.includes('order #') || t.includes('订单号')) {
       orderNumber = cleanPlaceholder(firstValueLine(sec.lines));
     } else if (t === 'date' || t.includes('order date') || t.includes('日期')) {
@@ -625,6 +629,7 @@ function parseSingleOrderMarkdown(blockText: string, orderIdx: number): ParsedMa
 
   return {
     merchant: merchant || getDict().app.unknownMerchant,
+    title,
     order_number: orderNumber,
     order_date: orderDate,
     total_amount: totalAmount,
@@ -677,6 +682,7 @@ export function exportOrderToMarkdown(
     '# Order',
     '## Merchant',
     order.merchant || '?',
+    ...(order.title ? ['## Title', order.title] : []),
     '## Order Number',
     order.order_number || '?',
     '## Date',

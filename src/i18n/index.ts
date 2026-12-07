@@ -52,16 +52,25 @@ export const useI18nStore = create<I18nState>((set) => ({
 }));
 
 /**
- * Interpolates `{key}` placeholders in translation strings cleanly.
+ * Interpolates `{key}` placeholders and `{key|singular|plural}` forms cleanly.
  */
 export function fmt(
   template: string,
   vars?: Record<string, string | number>,
 ): string {
   if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (_, key: string) =>
-    vars[key] !== undefined ? String(vars[key]) : `{${key}}`,
-  );
+  return template
+    .replace(
+      /\{(\w+)\|([^|{}]*)\|([^{}]*)\}/g,
+      (match, key: string, singular: string, plural: string) => {
+        const val = vars[key];
+        if (val === undefined) return match;
+        return Number(val) === 1 ? singular : plural;
+      },
+    )
+    .replace(/\{(\w+)\}/g, (_, key: string) =>
+      vars[key] !== undefined ? String(vars[key]) : `{${key}}`,
+    );
 }
 
 export function getLocale(): Locale {

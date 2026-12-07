@@ -1,0 +1,205 @@
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Mail, Store, Truck } from 'lucide-react';
+import type { ReturnRecord } from '../../types/domain';
+import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
+import { detectCarrier } from '../../lib/carrier';
+import { todayDateString } from '../../lib/id';
+import { useI18n } from '../../i18n';
+import { useAppStore } from '../../store/useAppStore';
+import { SheetModal } from '../ui/SheetModal';
+
+interface ReturnTransitionSheetProps {
+  open: boolean;
+  onClose: () => void;
+  ret: ReturnRecord | null;
+  dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'> | null;
+  orderTitle?: string;
+}
+
+export function ReturnTransitionSheet({
+  open,
+  onClose,
+  ret,
+  dialogKind,
+  orderTitle,
+}: ReturnTransitionSheetProps) {
+  const { dict } = useI18n();
+  const { busyMessage, updateReturnStatus } = useAppStore();
+
+  const [date, setDate] = useState(todayDateString());
+  const [trackingNumber, setTrackingNumber] = useState('');
+  const [trackingUrl, setTrackingUrl] = useState('');
+  const [rmaNumber, setRmaNumber] = useState('');
+
+  useEffect(() => {
+    if (!open || !ret || !dialogKind) return;
+    setTrackingNumber(ret.tracking_number);
+    setTrackingUrl(ret.tracking_url);
+    setRmaNumber(ret.rma_number);
+    if (dialogKind === 'shipped') {
+      setDate(ret.ship_date || todayDateString());
+    } else if (dialogKind === 'delivered') {
+      setDate(ret.deliver_date || todayDateString());
+    } else {
+      setDate(ret.completed_date || todayDateString());
+    }
+  }, [open, ret, dialogKind]);
+
+  const detectedCarrier = useMemo(
+    () => detectCarrier(trackingNumber, trackingUrl) || ret?.carrier || '',
+    [trackingNumber, trackingUrl, ret?.carrier],
+  );
+
+  if (!ret || !dialogKind) return null;
+
+  const t = dict.transitions.ret;
+  const title =
+    dialogKind === 'shipped'
+      ? t.shippedTitle
+      : dialogKind === 'delivered'
+        ? t.deliveredTitle
+        : t.inStoreCompletedTitle;
+  const submitLabel =
+    dialogKind === 'shipped'
+      ? t.shippedSubmit
+      : dialogKind === 'delivered'
+        ? t.deliveredSubmit
+        : t.inStoreCompletedSubmit;
+  const dateLabel =
+    dialogKind === 'shipped'
+      ? t.shipDateLabel
+      : dialogKind === 'delivered'
+        ? t.deliverDateLabel
+        : t.inStoreDateLabel;
+
+  const handleConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!date) return;
+
+    if (dialogKind === 'shipped') {
+      await updateReturnStatus(ret.return_id, 'shipped', {
+        date,
+        tracking_number: trackingNumber,
+        tracking_url: trackingUrl,
+      });
+    } else if (dialogKind === 'delivered') {
+      await updateReturnStatus(ret.return_id, 'delivered', { date });
+    } else {
+      await updateReturnStatus(ret.return_id, 'return_completed', {
+        date,
+        rma_number: rmaNumber,
+      });
+    }
+    onClose();
+  };
+
+  return (
+    <SheetModal
+      open={open}
+      onClose={onClose}
+      title={title}
+      subtitle={orderTitle}
+      footer={
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+          >
+            {dict.app.cancel}
+          </button>
+          <button
+            type="submit"
+            form="return-transition-form"
+            disabled={!date || Boolean(busyMessage)}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#4947C4] disabled:opacity-40 sm:flex-none"
+          >
+            <CheckCircle2 className="h-4.5 w-4.5" />
+            {submitLabel}
+          </button>
+        </div>
+      }
+    >
+      <form id="return-transition-form" onSubmit={handleConfirm} className="space-y-4">
+        <div className="flex items-center gap-2.5 rounded-2xl bg-[#5856D6]/10 px-4 py-3 text-[13px] text-[#5856D6]">
+          {ret.return_method === 'in_store' ? (
+            <Store className="h-4 w-4 shrink-0" />
+          ) : (
+            <Mail className="h-4 w-4 shrink-0" />
+          )}
+          <span className="font-semibold">
+            {ret.return_method === 'in_store'
+              ? dict.status.returnMethod.in_store
+              : dict.status.returnMethod.mail}
+          </span>
+        </div>
+
+        <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+          <div className="p-3.5">
+            <label className="block text-[12px] font-medium text-[#8E8E93]">{dateLabel}</label>
+            <input
+              type="date"
+              required
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+            />
+          </div>
+
+          {dialogKind === 'shipped' && (
+            <>
+              <div className="p-3.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[12px] font-medium text-[#8E8E93]">
+                    {t.trackingOptional}
+                  </label>
+                  {detectedCarrier && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
+                      <Truck className="h-3 w-3" />
+                      {detectedCarrier}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={trackingNumber}
+                  onChange={(e) => setTrackingNumber(e.target.value)}
+                  placeholder={dict.forms.ret.trackingNumberPlaceholder}
+                  className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                />
+              </div>
+
+              <div className="p-3.5">
+                <label className="block text-[12px] font-medium text-[#8E8E93]">
+                  {t.trackingUrlOptional}
+                </label>
+                <input
+                  type="text"
+                  value={trackingUrl}
+                  onChange={(e) => setTrackingUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+
+          {dialogKind === 'in_store_completed' && (
+            <div className="p-3.5">
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {t.storeReceiptOptional}
+              </label>
+              <input
+                type="text"
+                value={rmaNumber}
+                onChange={(e) => setRmaNumber(e.target.value)}
+                placeholder={dict.forms.ret.storeFieldPlaceholder}
+                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+              />
+            </div>
+          )}
+        </div>
+      </form>
+    </SheetModal>
+  );
+}

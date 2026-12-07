@@ -29,6 +29,7 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       {
         order_id: 'ord_demo_nike',
         merchant: 'nike.com',
+        title: '',
         order_number: 'C01630469625',
         order_date: '2026-11-26',
         total_amount: 629.11,
@@ -45,6 +46,7 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       {
         order_id: 'ord_demo_marinelayer',
         merchant: 'marine layer',
+        title: '',
         order_number: 'S-3663501',
         order_date: '2026-11-27',
         total_amount: 1113.76,
@@ -61,6 +63,7 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       {
         order_id: 'ord_demo_soccer_sokito',
         merchant: 'soccer.com',
+        title: '',
         order_number: 'zding233+soccer-a@gmail.com',
         order_date: '2026-11-15',
         total_amount: 703.74,
@@ -77,6 +80,7 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       {
         order_id: 'ord_demo_soccer_return',
         merchant: 'soccer.com',
+        title: '',
         order_number: '0438256363',
         order_date: '2026-08-07',
         total_amount: 375.32,
