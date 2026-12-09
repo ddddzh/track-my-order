@@ -2,14 +2,34 @@ import { getValidAccessToken, invalidateCachedToken } from './auth';
 import {
   APP_PROPERTY_KEY,
   APP_PROPERTY_VALUE,
+  APP_ROLE_APPLICATIONS_ROOT,
   APP_ROLE_ATTACHMENTS_ROOT,
   APP_ROLE_DB_SHEET,
+  APP_ROLE_IMAGES_ROOT,
   APP_ROLE_KEY,
   APP_ROLE_ORDER_ATTACHMENTS,
+  APP_ROLE_README_FILE,
+  APP_ROLE_WORKSPACE_ROOT,
+  DEFAULT_APPLICATIONS_FOLDER_NAME,
+  getSavedApplicationsFolder,
+  saveApplicationsFolder,
+  SERVERLESS_APPS_ROOT_KEY,
+  SERVERLESS_APPS_ROOT_VALUE,
 } from './config';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
+
+export class DriveApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'DriveApiError';
+    this.status = status;
+  }
+}
 
 export interface DriveFileMeta {
   id: string;
@@ -19,11 +39,28 @@ export interface DriveFileMeta {
   parents?: string[];
   size?: string;
   modifiedTime?: string;
+  trashed?: boolean;
+  ownedByMe?: boolean;
+  shared?: boolean;
   capabilities?: {
     canEdit?: boolean;
     canAddChildren?: boolean;
+    canRename?: boolean;
+    canTrash?: boolean;
+    canDelete?: boolean;
+    canMoveItemWithinDrive?: boolean;
+    canShare?: boolean;
   };
   appProperties?: Record<string, string>;
+}
+
+export interface DrivePermission {
+  id: string;
+  type: 'user' | 'group' | 'domain' | 'anyone';
+  role: 'owner' | 'organizer' | 'fileOrganizer' | 'writer' | 'commenter' | 'reader';
+  emailAddress?: string;
+  displayName?: string;
+  photoLink?: string;
 }
 
 async function driveFetch<T>(
@@ -55,7 +92,7 @@ async function driveFetch<T>(
     } catch {
       // ignore non-json error body
     }
-    throw new Error(message);
+    throw new DriveApiError(message, res.status);
   }
 
   if (res.status === 204) {
@@ -65,7 +102,7 @@ async function driveFetch<T>(
 }
 
 /**
- * Creates a Google Spreadsheet directly inside a Picker-selected folder using Drive API v3.
+ * Creates a Google Spreadsheet directly inside a folder using Drive API v3.
  * (Sheets API v4 `spreadsheets.create` cannot set `parents`.)
  */
 export async function createSpreadsheetInFolder(
@@ -101,10 +138,10 @@ export async function createRootFolder(folderName: string): Promise<DriveFileMet
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: folderName,
-        mimeType: 'application/vnd.google-apps.folder',
+        mimeType: FOLDER_MIME_TYPE,
         appProperties: {
           [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
-          [APP_ROLE_KEY]: 'workspace_root',
+          [APP_ROLE_KEY]: APP_ROLE_WORKSPACE_ROOT,
         },
       }),
     },
@@ -112,7 +149,8 @@ export async function createRootFolder(folderName: string): Promise<DriveFileMet
 }
 
 /**
- * Creates a subfolder (e.g. `attachments` or per-order subfolder) inside a parent Drive folder.
+ * Creates a subfolder (e.g. `attachments`, `images`, workspace root, or per-order subfolder)
+ * inside a parent Drive folder.
  */
 export async function createSubfolder(
   parentFolderId: string,
@@ -120,7 +158,9 @@ export async function createSubfolder(
   role:
     | typeof APP_ROLE_ATTACHMENTS_ROOT
     | typeof APP_ROLE_ORDER_ATTACHMENTS
-    | 'workspace_root' = APP_ROLE_ATTACHMENTS_ROOT,
+    | typeof APP_ROLE_WORKSPACE_ROOT
+    | typeof APP_ROLE_IMAGES_ROOT
+    | typeof APP_ROLE_APPLICATIONS_ROOT = APP_ROLE_ATTACHMENTS_ROOT,
 ): Promise<DriveFileMeta> {
   return driveFetch<DriveFileMeta>(
     `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents`,
@@ -129,7 +169,7 @@ export async function createSubfolder(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: folderName,
-        mimeType: 'application/vnd.google-apps.folder',
+        mimeType: FOLDER_MIME_TYPE,
         parents: [parentFolderId],
         appProperties: {
           [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
@@ -141,7 +181,7 @@ export async function createSubfolder(
 }
 
 /**
- * Auto-discovers all OrderVault database spreadsheets created by this app for the signed-in user
+ * Auto-discovers all Track My Order database spreadsheets created by this app for the signed-in user
  * across devices (works under non-sensitive `drive.file` scope when using the same OAuth Client ID).
  */
 export async function discoverAppDatabases(): Promise<DriveFileMeta[]> {
@@ -156,7 +196,8 @@ export async function discoverAppDatabases(): Promise<DriveFileMeta[]> {
     q,
     orderBy: 'modifiedTime desc',
     pageSize: '50',
-    fields: 'files(id,name,mimeType,webViewLink,parents,modifiedTime,capabilities(canEdit),appProperties)',
+    fields:
+      'files(id,name,mimeType,webViewLink,parents,modifiedTime,ownedByMe,shared,capabilities(canEdit,canRename,canTrash,canShare),appProperties)',
   });
 
   const data = await driveFetch<{ files?: DriveFileMeta[] }>(
@@ -166,14 +207,326 @@ export async function discoverAppDatabases(): Promise<DriveFileMeta[]> {
 }
 
 /**
- * Inspects file metadata & native Drive ACL capabilities (Viewer vs Editor).
+ * Inspects file metadata & native Drive ACL capabilities (Viewer vs Editor, rename, trash, move, share).
  */
 export async function getDriveFileMetadata(fileId: string): Promise<DriveFileMeta> {
   const params = new URLSearchParams({
-    fields: 'id,name,mimeType,webViewLink,parents,size,modifiedTime,capabilities(canEdit,canAddChildren)',
+    fields:
+      'id,name,mimeType,webViewLink,parents,size,modifiedTime,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)',
   });
   return driveFetch<DriveFileMeta>(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+  );
+}
+
+/**
+ * Non-throwing wrapper around `getDriveFileMetadata`; returns null on 403/404 or network errors.
+ */
+export async function tryGetDriveFileMetadata(fileId: string): Promise<DriveFileMeta | null> {
+  if (!fileId) return null;
+  try {
+    return await getDriveFileMetadata(fileId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds an existing `~/Applications` folder bound or created by serverless apps under `drive.file`:
+ * 1. Checks localStorage binding (`getSavedApplicationsFolder`) and verifies it still exists and isn't trashed.
+ * 2. Searches Drive for non-trashed folders tagged with `serverless_apps_root=applications` or `ordervault_role=applications_root`.
+ * 3. Falls back to checking for a root-level non-trashed folder named `Applications` accessible to this app.
+ */
+export async function findApplicationsFolder(): Promise<DriveFileMeta | null> {
+  const saved = getSavedApplicationsFolder();
+  if (saved?.id) {
+    const meta = await tryGetDriveFileMetadata(saved.id);
+    if (meta && meta.mimeType === FOLDER_MIME_TYPE && !meta.trashed) {
+      if (meta.name && meta.name !== saved.name) {
+        saveApplicationsFolder({ id: meta.id, name: meta.name });
+      }
+      return meta;
+    }
+    // Evict stale or cross-account inaccessible binding so the user won't hit 404 on create
+    saveApplicationsFolder(null);
+  }
+
+  const folderFields =
+    'files(id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare))';
+
+  const taggedQuery = [
+    `mimeType='${FOLDER_MIME_TYPE}'`,
+    `trashed=false`,
+    `(appProperties has { key='${SERVERLESS_APPS_ROOT_KEY}' and value='${SERVERLESS_APPS_ROOT_VALUE}' } or appProperties has { key='${APP_ROLE_KEY}' and value='${APP_ROLE_APPLICATIONS_ROOT}' })`,
+  ].join(' and ');
+
+  const taggedParams = new URLSearchParams({
+    q: taggedQuery,
+    orderBy: 'createdTime asc',
+    pageSize: '10',
+    fields: folderFields,
+  });
+
+  const taggedRes = await driveFetch<{ files?: DriveFileMeta[] }>(
+    `${DRIVE_API_BASE}/files?${taggedParams.toString()}`,
+  );
+  const taggedFiles = taggedRes.files ?? [];
+  if (taggedFiles.length > 0) {
+    const found =
+      taggedFiles.find((f) => f.ownedByMe !== false) ?? taggedFiles[0];
+    saveApplicationsFolder({ id: found.id, name: found.name });
+    return found;
+  }
+
+  const rootNameQuery = [
+    `'root' in parents`,
+    `name='${DEFAULT_APPLICATIONS_FOLDER_NAME}'`,
+    `mimeType='${FOLDER_MIME_TYPE}'`,
+    `trashed=false`,
+  ].join(' and ');
+
+  const rootNameParams = new URLSearchParams({
+    q: rootNameQuery,
+    orderBy: 'createdTime asc',
+    pageSize: '10',
+    fields: folderFields,
+  });
+
+  const rootNameRes = await driveFetch<{ files?: DriveFileMeta[] }>(
+    `${DRIVE_API_BASE}/files?${rootNameParams.toString()}`,
+  );
+  const rootNameFiles = rootNameRes.files ?? [];
+  if (rootNameFiles.length > 0) {
+    const found =
+      rootNameFiles.find((f) => f.ownedByMe !== false) ?? rootNameFiles[0];
+    saveApplicationsFolder({ id: found.id, name: found.name });
+    return found;
+  }
+
+  return null;
+}
+
+/**
+ * Ensures the user's `~/Applications` folder exists in My Drive root, reusing any bound/existing one
+ * or creating a new tagged `Applications` folder if none is found.
+ */
+export async function ensureApplicationsFolder(): Promise<DriveFileMeta> {
+  const existing = await findApplicationsFolder();
+  if (existing) return existing;
+
+  const created = await driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: DEFAULT_APPLICATIONS_FOLDER_NAME,
+        mimeType: FOLDER_MIME_TYPE,
+        parents: ['root'],
+        appProperties: {
+          [SERVERLESS_APPS_ROOT_KEY]: SERVERLESS_APPS_ROOT_VALUE,
+          [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
+          [APP_ROLE_KEY]: APP_ROLE_APPLICATIONS_ROOT,
+        },
+      }),
+    },
+  );
+
+  saveApplicationsFolder({ id: created.id, name: created.name });
+  return created;
+}
+
+/**
+ * Creates a UTF-8 plain text file (e.g. `README.txt`) inside a Drive folder via multipart upload.
+ */
+export async function createTextFileInFolder(
+  folderId: string,
+  fileName: string,
+  content: string,
+  role: string = APP_ROLE_README_FILE,
+): Promise<DriveFileMeta> {
+  const metadata = {
+    name: fileName,
+    mimeType: 'text/plain',
+    parents: [folderId],
+    appProperties: {
+      [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
+      [APP_ROLE_KEY]: role,
+    },
+  };
+
+  const form = new FormData();
+  form.append(
+    'metadata',
+    new Blob([JSON.stringify(metadata)], { type: 'application/json; charset=UTF-8' }),
+  );
+  form.append('file', new Blob([content], { type: 'text/plain; charset=UTF-8' }), fileName);
+
+  return driveFetch<DriveFileMeta>(
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,size,webViewLink,parents`,
+    {
+      method: 'POST',
+      body: form,
+    },
+  );
+}
+
+/**
+ * Renames a Google Drive file or folder.
+ */
+export async function renameDriveFile(fileId: string, newName: string): Promise<DriveFileMeta> {
+  return driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,webViewLink,parents`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: newName }),
+    },
+  );
+}
+
+/**
+ * Moves a Google Drive file or folder to the Trash (safe, recoverable deletion).
+ */
+export async function trashDriveFile(fileId: string): Promise<void> {
+  await driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,trashed`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    },
+  );
+}
+
+/**
+ * Moves a Drive file or folder to `newParentId`, removing previous parents.
+ */
+export async function moveDriveFile(
+  fileId: string,
+  newParentId: string,
+  currentParents?: string[],
+): Promise<DriveFileMeta> {
+  let currentMeta: DriveFileMeta | undefined;
+  let parents = currentParents;
+  if (!parents) {
+    currentMeta = await getDriveFileMetadata(fileId);
+    parents = currentMeta.parents ?? [];
+  }
+
+  const removeParents = parents.filter((p) => p && p !== newParentId);
+  const alreadyInTarget = parents.includes(newParentId);
+
+  if (alreadyInTarget && removeParents.length === 0) {
+    return currentMeta ?? getDriveFileMetadata(fileId);
+  }
+
+  const params = new URLSearchParams({
+    fields:
+      'id,name,mimeType,webViewLink,parents,ownedByMe,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)',
+  });
+  if (!alreadyInTarget) {
+    params.set('addParents', newParentId);
+  }
+  if (removeParents.length > 0) {
+    params.set('removeParents', removeParents.join(','));
+  }
+
+  return driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    },
+  );
+}
+
+/**
+ * Lists Google Drive ACL permissions on a file or folder.
+ */
+export async function listDrivePermissions(fileId: string): Promise<DrivePermission[]> {
+  const params = new URLSearchParams({
+    fields: 'permissions(id,type,role,emailAddress,displayName,photoLink)',
+  });
+  const data = await driveFetch<{ permissions?: DrivePermission[] }>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions?${params.toString()}`,
+  );
+  return data.permissions ?? [];
+}
+
+/**
+ * Grants Viewer (`reader`) or Editor (`writer`) access on a Drive file or folder to a user email.
+ */
+export async function createDrivePermission(
+  fileId: string,
+  options: {
+    emailAddress: string;
+    role: 'reader' | 'writer';
+    sendNotificationEmail: boolean;
+    emailMessage?: string;
+  },
+): Promise<DrivePermission> {
+  const params = new URLSearchParams({
+    sendNotificationEmail: String(options.sendNotificationEmail),
+    fields: 'id,type,role,emailAddress,displayName,photoLink',
+  });
+  if (options.sendNotificationEmail && options.emailMessage?.trim()) {
+    params.set('emailMessage', options.emailMessage.trim());
+  }
+
+  return driveFetch<DrivePermission>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions?${params.toString()}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'user',
+        role: options.role,
+        emailAddress: options.emailAddress.trim(),
+      }),
+    },
+  );
+}
+
+/**
+ * Updates an existing Drive permission's role between Viewer (`reader`) and Editor (`writer`).
+ */
+export async function updateDrivePermissionRole(
+  fileId: string,
+  permissionId: string,
+  role: 'reader' | 'writer',
+): Promise<DrivePermission> {
+  const params = new URLSearchParams({
+    fields: 'id,type,role,emailAddress,displayName,photoLink',
+  });
+
+  return driveFetch<DrivePermission>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(
+      permissionId,
+    )}?${params.toString()}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role }),
+    },
+  );
+}
+
+/**
+ * Revokes an existing Drive permission from a file or folder.
+ */
+export async function deleteDrivePermission(
+  fileId: string,
+  permissionId: string,
+): Promise<void> {
+  await driveFetch<void>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions/${encodeURIComponent(
+      permissionId,
+    )}`,
+    {
+      method: 'DELETE',
+    },
   );
 }
 

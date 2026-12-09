@@ -24,14 +24,17 @@ function getPickerLabels() {
     spreadsheets: isZh ? '电子表格' : 'Spreadsheets',
     recent: isZh ? '最近使用' : 'Recent',
     defaultFolderTitle: isZh
-      ? '选择 Google Drive 文件夹作为数据库目录'
-      : 'Select a Google Drive folder for your OrderVault database',
+      ? '选择 Google Drive 文件夹作为 Track My Order 数据库目录'
+      : 'Select a Google Drive folder for your Track My Order database',
     defaultSheetTitle: isZh
-      ? '选择已有或共享的 OrderVault Google Sheet'
-      : 'Select an existing or shared OrderVault Google Sheet',
+      ? '选择已有或共享的 Track My Order Google Sheet'
+      : 'Select an existing or shared Track My Order Google Sheet',
     defaultAttachmentTitle: isZh
       ? '从 Google Drive 选择附件文件'
       : 'Pick a Google Drive file to link as an attachment',
+    defaultSpecificFilesTitle: isZh
+      ? '授权访问共享的 Track My Order 文件'
+      : 'Grant access to shared Track My Order files',
   };
 }
 
@@ -89,10 +92,10 @@ function loadGooglePickerApi(): Promise<void> {
   return gapiPickerPromise;
 }
 
-async function openPicker(
+async function openPickerMulti(
   configureViews: (pickerNs: any, builder: any) => void,
   title: string,
-): Promise<PickedDriveItem | null> {
+): Promise<PickedDriveItem[] | null> {
   const { clientId, apiKey } = getGoogleCredentials();
   if (!apiKey) {
     throw new Error('Google Picker API Key is not configured. Open API Config to set it up.');
@@ -107,7 +110,7 @@ async function openPicker(
   const appId = extractGoogleAppId(clientId);
   const labels = getPickerLabels();
 
-  return new Promise<PickedDriveItem | null>((resolve) => {
+  return new Promise<PickedDriveItem[] | null>((resolve) => {
     const builder = new pickerNs.PickerBuilder()
       .setTitle(title)
       .setOAuthToken(accessToken)
@@ -115,14 +118,16 @@ async function openPicker(
       .setCallback((data: any) => {
         const action = data?.[pickerNs.Response.ACTION];
         if (action === pickerNs.Action.PICKED) {
-          const doc = data?.[pickerNs.Response.DOCUMENTS]?.[0];
-          if (doc) {
-            resolve({
-              id: String(doc[pickerNs.Document.ID] ?? ''),
-              name: String(doc[pickerNs.Document.NAME] ?? ''),
-              mimeType: String(doc[pickerNs.Document.MIME_TYPE] ?? ''),
-              url: String(doc[pickerNs.Document.URL] ?? ''),
-            });
+          const docs = (data?.[pickerNs.Response.DOCUMENTS] ?? []) as any[];
+          if (docs.length > 0) {
+            resolve(
+              docs.map((doc) => ({
+                id: String(doc[pickerNs.Document.ID] ?? ''),
+                name: String(doc[pickerNs.Document.NAME] ?? ''),
+                mimeType: String(doc[pickerNs.Document.MIME_TYPE] ?? ''),
+                url: String(doc[pickerNs.Document.URL] ?? ''),
+              })),
+            );
             return;
           }
         }
@@ -147,6 +152,14 @@ async function openPicker(
     configureViews(pickerNs, builder);
     builder.build().setVisible(true);
   });
+}
+
+async function openPicker(
+  configureViews: (pickerNs: any, builder: any) => void,
+  title: string,
+): Promise<PickedDriveItem | null> {
+  const picked = await openPickerMulti(configureViews, title);
+  return picked?.[0] ?? null;
 }
 
 /**
@@ -339,4 +352,35 @@ export async function pickDriveAttachmentFile(title?: string): Promise<PickedDri
       .addView(starred)
       .addView(sharedDrives);
   }, title ?? labels.defaultAttachmentTitle);
+}
+
+/**
+ * Opens Google Picker pre-filtered to specific Drive file/folder IDs (e.g. from a shared deep-link),
+ * allowing collaborators to grant `drive.file` access in a single Picker confirmation.
+ * Note: Google Picker forbids combining `setFileIds` with `setParent` or `setEnableDrives`.
+ */
+export async function pickSpecificDriveFiles(
+  fileIds: string[],
+  title?: string,
+): Promise<PickedDriveItem[] | null> {
+  const ids = Array.from(new Set(fileIds.map((id) => id.trim()).filter(Boolean)));
+  if (ids.length === 0) return null;
+
+  const labels = getPickerLabels();
+  return openPickerMulti((pickerNs, builder) => {
+    const view = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
+      .setFileIds(ids.join(','))
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true);
+
+    if (pickerNs.DocsViewMode?.LIST) {
+      view.setMode(pickerNs.DocsViewMode.LIST);
+    }
+
+    if (ids.length > 1 && pickerNs.Feature?.MULTISELECT_ENABLED) {
+      builder.enableFeature(pickerNs.Feature.MULTISELECT_ENABLED);
+    }
+
+    builder.addView(view);
+  }, title ?? labels.defaultSpecificFilesTitle);
 }

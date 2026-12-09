@@ -30,6 +30,16 @@ const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
 export type DataTabName = Exclude<SheetTabName, '_Meta'>;
 
+export class SheetsApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'SheetsApiError';
+    this.status = status;
+  }
+}
+
 interface SpreadsheetMetaResponse {
   spreadsheetId: string;
   properties?: { title?: string };
@@ -71,7 +81,7 @@ async function sheetsFetch<T>(
     } catch {
       // ignore
     }
-    throw new Error(message);
+    throw new SheetsApiError(message, res.status);
   }
 
   return (await res.json()) as T;
@@ -199,6 +209,7 @@ export async function initializeDatabaseSpreadsheet(
   options: {
     rootFolderId: string;
     attachmentsFolderId: string;
+    imagesFolderId?: string;
     initialMeta?: Partial<DatabaseMeta>;
   },
 ): Promise<DatabaseMeta> {
@@ -333,14 +344,19 @@ export async function initializeDatabaseSpreadsheet(
 
   // Step 3: Write headers + `_Meta` using valueInputOption=RAW
   const meta: DatabaseMeta = {
-    ...createDefaultMeta(options.rootFolderId, options.attachmentsFolderId),
+    ...createDefaultMeta(
+      options.rootFolderId,
+      options.attachmentsFolderId,
+      options.imagesFolderId || '',
+    ),
     ...(options.initialMeta ?? {}),
   };
 
+  const metaRows = serializeMetaToRows(meta);
   const valueData = [
     {
-      range: `_Meta!A1:B8`,
-      values: serializeMetaToRows(meta),
+      range: `_Meta!A1:B${metaRows.length}`,
+      values: metaRows,
     },
     ...SHEET_TABS.filter((t): t is DataTabName => t !== '_Meta').map((tab) => {
       const headers = SHEET_HEADERS[tab];
