@@ -196,6 +196,10 @@ export interface WorkspaceDescriptor {
   isShared?: boolean;
   webViewLink?: string;
   canEdit: boolean;
+  canRename?: boolean;
+  canMove?: boolean;
+  canTrash?: boolean;
+  canShare?: boolean;
   lastOpenedAt: string;
 }
 

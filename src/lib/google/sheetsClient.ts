@@ -99,7 +99,7 @@ export async function getSpreadsheetStructure(
 }
 
 /**
- * Checks whether a spreadsheet already contains all 6 required OrderVault tabs.
+ * Checks whether a spreadsheet already contains all 6 required Track My Order tabs.
  */
 export function hasAllSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
   const titles = new Set((meta.sheets ?? []).map((s) => s.properties?.title));
@@ -198,7 +198,7 @@ export async function ensureTrailingSchemaColumns(
 }
 
 /**
- * Initializes all 6 OrderVault worksheets inside a newly created (or blank) Google Sheet:
+ * Initializes all 6 Track My Order worksheets inside a newly created (or blank) Google Sheet:
  * 1. Creates any missing tabs (and deletes default "Sheet1" / "工作表1" if empty & unused).
  * 2. Freezes row 1, styles bold dark slate headers, and applies Plain Text ('@') numberFormat
  *    on order_number / tracking_number / ID columns so manual Google Sheets edits never corrupt digits.

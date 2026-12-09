@@ -4,15 +4,20 @@ import {
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
   buildWorkspaceHash,
+  buildWorkspaceLinkParams,
   buildWorkspaceReadmeContent,
   consumePendingWorkspaceLink,
   getPrimaryResourceInfo,
+  getShareTargetPlan,
+  getWorkspaceResourceLinks,
   loadPendingWorkspaceLink,
   parseWorkspaceLinkFromLocation,
   PENDING_LINK_KEY,
+  PENDING_LINK_TTL_MS,
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
 } from '../workspaceUrl';
+import { getSavedApplicationsFolder, saveApplicationsFolder } from '../google/config';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -145,7 +150,75 @@ describe('getPrimaryResourceInfo', () => {
   });
 });
 
-describe('pending workspace link storage across OAuth', () => {
+describe('H1 safe sharing & deep-link scope (dedicated folder vs flat legacy Sheet)', () => {
+  it('shares the dedicated root folder and emits folder= only when isDedicatedRootFolder is true', () => {
+    const dedicatedWs = {
+      id: 'sheet_dedicated_1',
+      name: 'Track-My-Order',
+      rootFolderId: 'fld_dedicated_root',
+      rootFolderName: 'Track-My-Order',
+      imagesFolderId: 'fld_img_1',
+      attachmentsFolderId: 'fld_att_1',
+      isDedicatedRootFolder: true,
+    };
+
+    const linkParams = buildWorkspaceLinkParams(dedicatedWs);
+    expect(linkParams.folderId).toBe('fld_dedicated_root');
+    expect(buildWorkspaceHash(linkParams)).toContain('folder=fld_dedicated_root');
+
+    const plan = getShareTargetPlan(dedicatedWs);
+    expect(plan).toEqual({
+      primaryTargetId: 'fld_dedicated_root',
+      targetType: 'folder',
+      companionFolderIds: [],
+      driveUrl: 'https://drive.google.com/drive/folders/fld_dedicated_root',
+    });
+  });
+
+  it('strictly targets the Sheet (never parent folder) for non-dedicated/flat databases', () => {
+    const flatWs = {
+      id: 'sheet_flat_1',
+      name: 'Legacy Orders (DB)',
+      rootFolderId: 'fld_user_my_drive_parent',
+      rootFolderName: 'Personal Documents',
+      imagesFolderId: 'fld_img_2',
+      attachmentsFolderId: 'fld_att_2',
+      isDedicatedRootFolder: false,
+    };
+
+    const linkParams = buildWorkspaceLinkParams(flatWs);
+    expect(linkParams.folderId).toBeUndefined();
+    expect(linkParams.sheetId).toBe('sheet_flat_1');
+    expect(linkParams.imagesFolderId).toBe('fld_img_2');
+    expect(linkParams.attachmentsFolderId).toBe('fld_att_2');
+    expect(buildWorkspaceHash(linkParams)).not.toContain('folder=');
+    expect(buildWorkspaceHash(linkParams)).not.toContain('fld_user_my_drive_parent');
+
+    const plan = getShareTargetPlan(flatWs);
+    expect(plan).toEqual({
+      primaryTargetId: 'sheet_flat_1',
+      targetType: 'sheet',
+      companionFolderIds: ['fld_img_2', 'fld_att_2'],
+      driveUrl: 'https://docs.google.com/spreadsheets/d/sheet_flat_1/edit',
+    });
+  });
+
+  it('returns both folder and sheet links from getWorkspaceResourceLinks when folderId exists', () => {
+    expect(
+      getWorkspaceResourceLinks({ sheetId: 'sheet_1', folderId: 'fld_1' }),
+    ).toEqual({
+      folderUrl: 'https://drive.google.com/drive/folders/fld_1',
+      sheetUrl: 'https://docs.google.com/spreadsheets/d/sheet_1/edit',
+    });
+
+    expect(getWorkspaceResourceLinks({ sheetId: 'sheet_1' })).toEqual({
+      folderUrl: null,
+      sheetUrl: 'https://docs.google.com/spreadsheets/d/sheet_1/edit',
+    });
+  });
+});
+
+describe('pending workspace link storage across OAuth (TTL & storage scoping)', () => {
   const originalSessionStorage = globalThis.sessionStorage;
   const originalLocalStorage = globalThis.localStorage;
 
@@ -162,7 +235,7 @@ describe('pending workspace link storage across OAuth', () => {
     });
   });
 
-  it('saves to both storages, falls back to localStorage, and clears both on consume', () => {
+  it('writes only to sessionStorage by default, mirrors to localStorage for redirects, and enforces TTL', () => {
     const mockSession = createMemoryStorage();
     const mockLocal = createMemoryStorage();
     Object.defineProperty(globalThis, 'sessionStorage', {
@@ -181,21 +254,63 @@ describe('pending workspace link storage across OAuth', () => {
       folderId: 'fld_oauth_1',
       name: 'Shared Orders',
     };
+    const baseTime = 1_700_000_000_000;
 
-    savePendingWorkspaceLink(params);
+    // Default (popup): sessionStorage only, never pollutes localStorage
+    savePendingWorkspaceLink(params, { now: baseTime });
     expect(mockSession.getItem(PENDING_LINK_KEY)).toBeTruthy();
+    expect(mockLocal.getItem(PENDING_LINK_KEY)).toBeNull();
+    expect(loadPendingWorkspaceLink(baseTime + 1000)).toEqual(params);
+
+    // Redirect flow: mirrors to localStorage as fallback
+    savePendingWorkspaceLink(params, { persistAcrossRedirect: true, now: baseTime });
     expect(mockLocal.getItem(PENDING_LINK_KEY)).toBeTruthy();
-    expect(loadPendingWorkspaceLink()).toEqual(params);
 
-    // Simulate new tab where sessionStorage is empty but localStorage persists
+    // Simulate redirect where sessionStorage is cleared
     mockSession.clear();
-    expect(loadPendingWorkspaceLink()).toEqual(params);
+    expect(loadPendingWorkspaceLink(baseTime + 60_000)).toEqual(params);
 
-    const consumed = consumePendingWorkspaceLink();
+    // Expired entry (> 30 min) is rejected and auto-cleaned
+    expect(loadPendingWorkspaceLink(baseTime + PENDING_LINK_TTL_MS + 1)).toBeNull();
+    expect(mockLocal.getItem(PENDING_LINK_KEY)).toBeNull();
+
+    // Re-save and verify consume clears both storages
+    savePendingWorkspaceLink(params, { persistAcrossRedirect: true, now: baseTime });
+    const consumed = consumePendingWorkspaceLink(baseTime + 1000);
     expect(consumed).toEqual(params);
-    expect(loadPendingWorkspaceLink()).toBeNull();
+    expect(loadPendingWorkspaceLink(baseTime + 1000)).toBeNull();
     expect(mockSession.getItem(PENDING_LINK_KEY)).toBeNull();
     expect(mockLocal.getItem(PENDING_LINK_KEY)).toBeNull();
+  });
+
+  it('isolates saved ~/Applications folder bindings per Google account email (M2)', () => {
+    const mockLocal = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: mockLocal,
+      configurable: true,
+      writable: true,
+    });
+
+    saveApplicationsFolder({ id: 'fld_apps_alice', name: 'Applications' }, 'Alice@Gmail.com');
+    saveApplicationsFolder({ id: 'fld_apps_bob', name: 'MyApps' }, 'bob@gmail.com');
+
+    expect(getSavedApplicationsFolder('alice@gmail.com')).toEqual({
+      id: 'fld_apps_alice',
+      name: 'Applications',
+    });
+    expect(getSavedApplicationsFolder('bob@gmail.com')).toEqual({
+      id: 'fld_apps_bob',
+      name: 'MyApps',
+    });
+    expect(getSavedApplicationsFolder('charlie@gmail.com')).toBeNull();
+
+    // Clearing Alice's binding must not wipe Bob's binding
+    saveApplicationsFolder(null, 'alice@gmail.com');
+    expect(getSavedApplicationsFolder('alice@gmail.com')).toBeNull();
+    expect(getSavedApplicationsFolder('bob@gmail.com')).toEqual({
+      id: 'fld_apps_bob',
+      name: 'MyApps',
+    });
   });
 });
 

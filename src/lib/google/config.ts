@@ -1,7 +1,9 @@
 import type { GoogleCredentialsConfig } from '../../types/domain';
 
 const STORAGE_KEY = 'ordervault.google.credentials.v1';
-const APPLICATIONS_FOLDER_STORAGE_KEY = 'trackmyorder.applications_folder.v1';
+const LEGACY_APPLICATIONS_FOLDER_STORAGE_KEY = 'trackmyorder.applications_folder.v1';
+const APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY = 'trackmyorder.applications_folders.v2';
+const DEFAULT_ACCOUNT_BUCKET = '__default__';
 
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -29,39 +31,90 @@ export interface SavedApplicationsFolder {
   name: string;
 }
 
-export function getSavedApplicationsFolder(): SavedApplicationsFolder | null {
-  if (typeof localStorage === 'undefined') return null;
+function normalizeAccountBucket(accountEmail?: string | null): string {
+  const clean = (accountEmail ?? '').trim().toLowerCase();
+  return clean || DEFAULT_ACCOUNT_BUCKET;
+}
+
+function readApplicationsFolderMap(): Record<string, SavedApplicationsFolder> {
+  if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(APPLICATIONS_FOLDER_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { id?: unknown; name?: unknown };
-    const id = typeof parsed?.id === 'string' ? parsed.id.trim() : '';
-    if (!id) return null;
-    const name =
-      typeof parsed?.name === 'string' && parsed.name.trim()
-        ? parsed.name.trim()
-        : DEFAULT_APPLICATIONS_FOLDER_NAME;
-    return { id, name };
+    const raw = localStorage.getItem(APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { id?: unknown; name?: unknown }>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const map: Record<string, SavedApplicationsFolder> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const id = typeof v?.id === 'string' ? v.id.trim() : '';
+      if (!id) continue;
+      const name =
+        typeof v?.name === 'string' && v.name.trim()
+          ? v.name.trim()
+          : DEFAULT_APPLICATIONS_FOLDER_NAME;
+      map[k] = { id, name };
+    }
+    return map;
   } catch {
-    return null;
+    return {};
   }
 }
 
-export function saveApplicationsFolder(folder: SavedApplicationsFolder | null): void {
+export function getSavedApplicationsFolder(
+  accountEmail?: string | null,
+): SavedApplicationsFolder | null {
+  if (typeof localStorage === 'undefined') return null;
+  const bucket = normalizeAccountBucket(accountEmail);
+  const map = readApplicationsFolderMap();
+  if (map[bucket]) {
+    return map[bucket];
+  }
+
+  // Only fall back to legacy global key when no accountEmail is specified
+  if (!accountEmail) {
+    try {
+      const legacyRaw = localStorage.getItem(LEGACY_APPLICATIONS_FOLDER_STORAGE_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw) as { id?: unknown; name?: unknown };
+        const id = typeof parsed?.id === 'string' ? parsed.id.trim() : '';
+        if (id) {
+          const name =
+            typeof parsed?.name === 'string' && parsed.name.trim()
+              ? parsed.name.trim()
+              : DEFAULT_APPLICATIONS_FOLDER_NAME;
+          return { id, name };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+export function saveApplicationsFolder(
+  folder: SavedApplicationsFolder | null,
+  accountEmail?: string | null,
+): void {
   if (typeof localStorage === 'undefined') return;
   try {
+    const bucket = normalizeAccountBucket(accountEmail);
+    const map = readApplicationsFolderMap();
     if (!folder || !folder.id.trim()) {
-      localStorage.removeItem(APPLICATIONS_FOLDER_STORAGE_KEY);
+      delete map[bucket];
+      if (Object.keys(map).length === 0) {
+        localStorage.removeItem(APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY);
+      } else {
+        localStorage.setItem(APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY, JSON.stringify(map));
+      }
+      if (!accountEmail) {
+        localStorage.removeItem(LEGACY_APPLICATIONS_FOLDER_STORAGE_KEY);
+      }
       return;
     }
+
     const name = folder.name?.trim() || DEFAULT_APPLICATIONS_FOLDER_NAME;
-    localStorage.setItem(
-      APPLICATIONS_FOLDER_STORAGE_KEY,
-      JSON.stringify({
-        id: folder.id.trim(),
-        name,
-      }),
-    );
+    map[bucket] = { id: folder.id.trim(), name };
+    localStorage.setItem(APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage access/quota errors
   }

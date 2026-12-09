@@ -1,3 +1,5 @@
+import type { DatabaseMeta, WorkspaceDescriptor } from '../types/domain';
+
 export interface WorkspaceLinkParams {
   sheetId: string;
   folderId?: string;
@@ -6,7 +8,22 @@ export interface WorkspaceLinkParams {
   name?: string;
 }
 
+export interface ShareTargetPlan {
+  /** Primary Drive resource ID whose ACL is managed (dedicated folder OR database Sheet) */
+  primaryTargetId: string;
+  targetType: 'folder' | 'sheet';
+  /** App-owned subfolders (`images/`, `attachments/`) to share alongside a non-dedicated Sheet */
+  companionFolderIds: string[];
+  /** Google Drive / Sheets web URL for the primary share target */
+  driveUrl: string;
+}
+
 export const PENDING_LINK_KEY = 'trackmyorder.pending_link.v1';
+export const PENDING_LINK_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+interface StoredPendingLink extends WorkspaceLinkParams {
+  savedAt: number;
+}
 
 const VALID_DRIVE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -128,6 +145,83 @@ export function parseWorkspaceLinkFromLocation(
 }
 
 /**
+ * Builds canonical `WorkspaceLinkParams` from a workspace descriptor and optional DB metadata.
+ * Security (H1): ONLY emits `folderId` when the workspace owns a dedicated app root folder
+ * (`isDedicatedRootFolder === true`), preventing accidental over-sharing of general parent folders.
+ */
+export function buildWorkspaceLinkParams(
+  ws: Pick<
+    WorkspaceDescriptor,
+    | 'id'
+    | 'name'
+    | 'rootFolderId'
+    | 'rootFolderName'
+    | 'imagesFolderId'
+    | 'attachmentsFolderId'
+    | 'isDedicatedRootFolder'
+  >,
+  meta?: Pick<DatabaseMeta, 'root_folder_id' | 'images_folder_id' | 'attachments_folder_id'> | null,
+): WorkspaceLinkParams {
+  const dedicatedFolderId =
+    ws.isDedicatedRootFolder === true ? ws.rootFolderId || meta?.root_folder_id || '' : '';
+  const imagesFolderId = ws.imagesFolderId || meta?.images_folder_id || '';
+  const attachmentsFolderId = ws.attachmentsFolderId || meta?.attachments_folder_id || '';
+  const name = ws.isDedicatedRootFolder ? ws.rootFolderName || ws.name : ws.name;
+
+  return {
+    sheetId: ws.id,
+    folderId: dedicatedFolderId || undefined,
+    imagesFolderId: imagesFolderId || undefined,
+    attachmentsFolderId: attachmentsFolderId || undefined,
+    name: name || undefined,
+  };
+}
+
+/**
+ * Determines the safe Drive ACL target(s) for sharing a workspace:
+ * - Dedicated root folder DBs share the dedicated folder (inheriting to Sheet, images/, attachments/, README.txt).
+ * - Non-dedicated / flat DBs share ONLY the database Sheet (plus app-owned images/ and attachments/ subfolders
+ *   if present), never exposing unrelated files in the parent directory.
+ */
+export function getShareTargetPlan(
+  ws: Pick<
+    WorkspaceDescriptor,
+    | 'id'
+    | 'rootFolderId'
+    | 'imagesFolderId'
+    | 'attachmentsFolderId'
+    | 'isDedicatedRootFolder'
+  >,
+  meta?: Pick<DatabaseMeta, 'root_folder_id' | 'images_folder_id' | 'attachments_folder_id'> | null,
+): ShareTargetPlan {
+  const dedicatedFolderId =
+    ws.isDedicatedRootFolder === true ? ws.rootFolderId || meta?.root_folder_id || '' : '';
+  if (dedicatedFolderId) {
+    return {
+      primaryTargetId: dedicatedFolderId,
+      targetType: 'folder',
+      companionFolderIds: [],
+      driveUrl: `https://drive.google.com/drive/folders/${encodeURIComponent(dedicatedFolderId)}`,
+    };
+  }
+
+  const companionFolderIds = Array.from(
+    new Set(
+      [
+        ws.imagesFolderId || meta?.images_folder_id || '',
+        ws.attachmentsFolderId || meta?.attachments_folder_id || '',
+      ].filter(Boolean),
+    ),
+  );
+  return {
+    primaryTargetId: ws.id,
+    targetType: 'sheet',
+    companionFolderIds,
+    driveUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(ws.id)}/edit`,
+  };
+}
+
+/**
  * Returns the primary Google Drive resource URL to share or request access on:
  * prefers the dedicated database folder when `folderId` is present, falling back to the Sheet.
  */
@@ -153,16 +247,41 @@ export function getPrimaryResourceInfo(params: WorkspaceLinkParams): {
 }
 
 /**
- * Saves (or clears) a pending workspace deep-link across OAuth redirect/popup flows
- * in both sessionStorage and localStorage.
+ * Returns both the dedicated folder URL (if present) and the Sheet URL so AccessBlockedView
+ * can present complete resource links when requesting access.
  */
-export function savePendingWorkspaceLink(params: WorkspaceLinkParams | null): void {
+export function getWorkspaceResourceLinks(params: WorkspaceLinkParams): {
+  folderUrl: string | null;
+  sheetUrl: string;
+} {
+  const folderId = params.folderId?.trim();
+  const sheetId = params.sheetId.trim();
+  return {
+    folderUrl: folderId
+      ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`
+      : null,
+    sheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit`,
+  };
+}
+
+/**
+ * Saves (or clears) a pending workspace deep-link with a 30-minute TTL.
+ * Prefers sessionStorage; only mirrors to localStorage when `persistAcrossRedirect` is true
+ * (for iOS Standalone PWA full-page OAuth redirect flows).
+ */
+export function savePendingWorkspaceLink(
+  params: WorkspaceLinkParams | null,
+  options?: { persistAcrossRedirect?: boolean; now?: number },
+): void {
   const normalized = params ? sanitizeParams(params) : null;
+  const payload: StoredPendingLink | null = normalized
+    ? { ...normalized, savedAt: options?.now ?? Date.now() }
+    : null;
 
   if (typeof sessionStorage !== 'undefined') {
     try {
-      if (normalized) {
-        sessionStorage.setItem(PENDING_LINK_KEY, JSON.stringify(normalized));
+      if (payload) {
+        sessionStorage.setItem(PENDING_LINK_KEY, JSON.stringify(payload));
       } else {
         sessionStorage.removeItem(PENDING_LINK_KEY);
       }
@@ -173,8 +292,8 @@ export function savePendingWorkspaceLink(params: WorkspaceLinkParams | null): vo
 
   if (typeof localStorage !== 'undefined') {
     try {
-      if (normalized) {
-        localStorage.setItem(PENDING_LINK_KEY, JSON.stringify(normalized));
+      if (payload && options?.persistAcrossRedirect) {
+        localStorage.setItem(PENDING_LINK_KEY, JSON.stringify(payload));
       } else {
         localStorage.removeItem(PENDING_LINK_KEY);
       }
@@ -185,15 +304,21 @@ export function savePendingWorkspaceLink(params: WorkspaceLinkParams | null): vo
 }
 
 /**
- * Reads a pending workspace deep-link without removing it (checks sessionStorage first, then localStorage).
+ * Reads a non-expired pending workspace deep-link (checks sessionStorage first, then localStorage).
+ * Expired entries (> 30 min) are automatically cleared.
  */
-export function loadPendingWorkspaceLink(): WorkspaceLinkParams | null {
+export function loadPendingWorkspaceLink(now = Date.now()): WorkspaceLinkParams | null {
   const tryRead = (storage: Storage | undefined): WorkspaceLinkParams | null => {
     if (!storage) return null;
     try {
       const raw = storage.getItem(PENDING_LINK_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<WorkspaceLinkParams>;
+      const parsed = JSON.parse(raw) as Partial<StoredPendingLink>;
+      const savedAt = typeof parsed?.savedAt === 'number' ? parsed.savedAt : null;
+      if (savedAt !== null && now - savedAt > PENDING_LINK_TTL_MS) {
+        storage.removeItem(PENDING_LINK_KEY);
+        return null;
+      }
       return sanitizeParams(parsed);
     } catch {
       return null;
@@ -210,10 +335,10 @@ export function loadPendingWorkspaceLink(): WorkspaceLinkParams | null {
 }
 
 /**
- * Reads and clears any pending workspace deep-link saved before OAuth sign-in.
+ * Reads and clears any non-expired pending workspace deep-link saved before OAuth sign-in.
  */
-export function consumePendingWorkspaceLink(): WorkspaceLinkParams | null {
-  const link = loadPendingWorkspaceLink();
+export function consumePendingWorkspaceLink(now = Date.now()): WorkspaceLinkParams | null {
+  const link = loadPendingWorkspaceLink(now);
   savePendingWorkspaceLink(null);
   return link;
 }

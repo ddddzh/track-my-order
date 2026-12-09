@@ -51,7 +51,15 @@ export interface DriveFileMeta {
     canMoveItemWithinDrive?: boolean;
     canShare?: boolean;
   };
+  properties?: Record<string, string>;
   appProperties?: Record<string, string>;
+}
+
+export interface DrivePermissionDetail {
+  permissionType?: string;
+  role?: string;
+  inherited?: boolean;
+  inheritedFrom?: string;
 }
 
 export interface DrivePermission {
@@ -61,6 +69,7 @@ export interface DrivePermission {
   emailAddress?: string;
   displayName?: string;
   photoLink?: string;
+  permissionDetails?: DrivePermissionDetail[];
 }
 
 async function driveFetch<T>(
@@ -212,7 +221,7 @@ export async function discoverAppDatabases(): Promise<DriveFileMeta[]> {
 export async function getDriveFileMetadata(fileId: string): Promise<DriveFileMeta> {
   const params = new URLSearchParams({
     fields:
-      'id,name,mimeType,webViewLink,parents,size,modifiedTime,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)',
+      'id,name,mimeType,webViewLink,parents,size,modifiedTime,trashed,ownedByMe,shared,properties,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)',
   });
   return driveFetch<DriveFileMeta>(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
@@ -232,32 +241,70 @@ export async function tryGetDriveFileMetadata(fileId: string): Promise<DriveFile
 }
 
 /**
+ * Best-effort tags a user-bound `Applications` folder with both public `properties`
+ * (visible across different serverless apps/OAuth projects) and private `appProperties`
+ * so other devices and apps can discover it automatically.
+ */
+export async function tagApplicationsFolder(folderId: string): Promise<void> {
+  await driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(folderId)}?fields=id,name,properties,appProperties`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        properties: {
+          [SERVERLESS_APPS_ROOT_KEY]: SERVERLESS_APPS_ROOT_VALUE,
+        },
+        appProperties: {
+          [SERVERLESS_APPS_ROOT_KEY]: SERVERLESS_APPS_ROOT_VALUE,
+          [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
+          [APP_ROLE_KEY]: APP_ROLE_APPLICATIONS_ROOT,
+        },
+      }),
+    },
+  );
+}
+
+/**
  * Finds an existing `~/Applications` folder bound or created by serverless apps under `drive.file`:
- * 1. Checks localStorage binding (`getSavedApplicationsFolder`) and verifies it still exists and isn't trashed.
- * 2. Searches Drive for non-trashed folders tagged with `serverless_apps_root=applications` or `ordervault_role=applications_root`.
+ * 1. Checks per-account localStorage binding (`getSavedApplicationsFolder(accountEmail)`), verifying
+ *    existence & ownership; only evicts the binding on definitive 403/404 or trashed status (never on transient errors).
+ * 2. Searches Drive for non-trashed folders tagged via public `properties` (cross-app) or private `appProperties`.
  * 3. Falls back to checking for a root-level non-trashed folder named `Applications` accessible to this app.
  */
-export async function findApplicationsFolder(): Promise<DriveFileMeta | null> {
-  const saved = getSavedApplicationsFolder();
+export async function findApplicationsFolder(
+  accountEmail?: string | null,
+): Promise<DriveFileMeta | null> {
+  const saved = getSavedApplicationsFolder(accountEmail);
   if (saved?.id) {
-    const meta = await tryGetDriveFileMetadata(saved.id);
-    if (meta && meta.mimeType === FOLDER_MIME_TYPE && !meta.trashed) {
-      if (meta.name && meta.name !== saved.name) {
-        saveApplicationsFolder({ id: meta.id, name: meta.name });
+    try {
+      const meta = await getDriveFileMetadata(saved.id);
+      if (meta.mimeType === FOLDER_MIME_TYPE && !meta.trashed) {
+        if (meta.name && meta.name !== saved.name) {
+          saveApplicationsFolder({ id: meta.id, name: meta.name }, accountEmail);
+        }
+        return meta;
       }
-      return meta;
+      // Folder was trashed or is no longer a folder -> definitively evict
+      saveApplicationsFolder(null, accountEmail);
+    } catch (err) {
+      if (err instanceof DriveApiError && (err.status === 403 || err.status === 404)) {
+        // Definitively inaccessible or deleted for this account -> evict
+        saveApplicationsFolder(null, accountEmail);
+      } else {
+        // Transient network / 401 error: do NOT destroy a valid binding
+        throw err;
+      }
     }
-    // Evict stale or cross-account inaccessible binding so the user won't hit 404 on create
-    saveApplicationsFolder(null);
   }
 
   const folderFields =
-    'files(id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare))';
+    'files(id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,properties,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare))';
 
   const taggedQuery = [
     `mimeType='${FOLDER_MIME_TYPE}'`,
     `trashed=false`,
-    `(appProperties has { key='${SERVERLESS_APPS_ROOT_KEY}' and value='${SERVERLESS_APPS_ROOT_VALUE}' } or appProperties has { key='${APP_ROLE_KEY}' and value='${APP_ROLE_APPLICATIONS_ROOT}' })`,
+    `(properties has { key='${SERVERLESS_APPS_ROOT_KEY}' and value='${SERVERLESS_APPS_ROOT_VALUE}' } or appProperties has { key='${SERVERLESS_APPS_ROOT_KEY}' and value='${SERVERLESS_APPS_ROOT_VALUE}' } or appProperties has { key='${APP_ROLE_KEY}' and value='${APP_ROLE_APPLICATIONS_ROOT}' })`,
   ].join(' and ');
 
   const taggedParams = new URLSearchParams({
@@ -273,8 +320,10 @@ export async function findApplicationsFolder(): Promise<DriveFileMeta | null> {
   const taggedFiles = taggedRes.files ?? [];
   if (taggedFiles.length > 0) {
     const found =
-      taggedFiles.find((f) => f.ownedByMe !== false) ?? taggedFiles[0];
-    saveApplicationsFolder({ id: found.id, name: found.name });
+      taggedFiles.find((f) => f.ownedByMe === true) ??
+      taggedFiles.find((f) => f.ownedByMe !== false) ??
+      taggedFiles[0];
+    saveApplicationsFolder({ id: found.id, name: found.name }, accountEmail);
     return found;
   }
 
@@ -298,8 +347,10 @@ export async function findApplicationsFolder(): Promise<DriveFileMeta | null> {
   const rootNameFiles = rootNameRes.files ?? [];
   if (rootNameFiles.length > 0) {
     const found =
-      rootNameFiles.find((f) => f.ownedByMe !== false) ?? rootNameFiles[0];
-    saveApplicationsFolder({ id: found.id, name: found.name });
+      rootNameFiles.find((f) => f.ownedByMe === true) ??
+      rootNameFiles.find((f) => f.ownedByMe !== false) ??
+      rootNameFiles[0];
+    saveApplicationsFolder({ id: found.id, name: found.name }, accountEmail);
     return found;
   }
 
@@ -308,14 +359,16 @@ export async function findApplicationsFolder(): Promise<DriveFileMeta | null> {
 
 /**
  * Ensures the user's `~/Applications` folder exists in My Drive root, reusing any bound/existing one
- * or creating a new tagged `Applications` folder if none is found.
+ * or creating a new tagged `Applications` folder (with both public `properties` and private `appProperties`).
  */
-export async function ensureApplicationsFolder(): Promise<DriveFileMeta> {
-  const existing = await findApplicationsFolder();
+export async function ensureApplicationsFolder(
+  accountEmail?: string | null,
+): Promise<DriveFileMeta> {
+  const existing = await findApplicationsFolder(accountEmail);
   if (existing) return existing;
 
   const created = await driveFetch<DriveFileMeta>(
-    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)`,
+    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents,trashed,ownedByMe,shared,properties,appProperties,capabilities(canEdit,canAddChildren,canRename,canTrash,canMoveItemWithinDrive,canShare)`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -323,6 +376,9 @@ export async function ensureApplicationsFolder(): Promise<DriveFileMeta> {
         name: DEFAULT_APPLICATIONS_FOLDER_NAME,
         mimeType: FOLDER_MIME_TYPE,
         parents: ['root'],
+        properties: {
+          [SERVERLESS_APPS_ROOT_KEY]: SERVERLESS_APPS_ROOT_VALUE,
+        },
         appProperties: {
           [SERVERLESS_APPS_ROOT_KEY]: SERVERLESS_APPS_ROOT_VALUE,
           [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
@@ -332,7 +388,7 @@ export async function ensureApplicationsFolder(): Promise<DriveFileMeta> {
     },
   );
 
-  saveApplicationsFolder({ id: created.id, name: created.name });
+  saveApplicationsFolder({ id: created.id, name: created.name }, accountEmail);
   return created;
 }
 
@@ -447,7 +503,8 @@ export async function moveDriveFile(
  */
 export async function listDrivePermissions(fileId: string): Promise<DrivePermission[]> {
   const params = new URLSearchParams({
-    fields: 'permissions(id,type,role,emailAddress,displayName,photoLink)',
+    fields:
+      'permissions(id,type,role,emailAddress,displayName,photoLink,permissionDetails(inherited,role,permissionType,inheritedFrom))',
   });
   const data = await driveFetch<{ permissions?: DrivePermission[] }>(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/permissions?${params.toString()}`,
