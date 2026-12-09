@@ -20,20 +20,42 @@ import { createSeedDemoDatabase } from '../lib/demoData';
 import { getDict } from '../i18n';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
-import { compressImageToDataUrl } from '../lib/itemImage';
+import { compressImageToDataUrl, compressImageToFile } from '../lib/itemImage';
 import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
+import {
+  buildWorkspaceAppUrl,
+  buildWorkspaceReadmeContent,
+  type WorkspaceLinkParams,
+} from '../lib/workspaceUrl';
 import {
   createRootFolder,
   createSpreadsheetInFolder,
   createSubfolder,
+  createTextFileInFolder,
   discoverAppDatabases,
+  DriveApiError,
+  ensureApplicationsFolder,
+  findApplicationsFolder,
   getDriveFileMetadata,
+  getDriveFolderUrl,
   getDrivePreviewUrl,
+  getSpreadsheetEditUrl,
+  moveDriveFile,
+  renameDriveFile,
+  trashDriveFile,
+  tryGetDriveFileMetadata,
   uploadFileToFolder,
+  type DriveFileMeta,
 } from '../lib/google/driveClient';
 import {
   APP_ROLE_ATTACHMENTS_ROOT,
+  APP_ROLE_IMAGES_ROOT,
+  APP_ROLE_KEY,
   APP_ROLE_ORDER_ATTACHMENTS,
+  APP_ROLE_README_FILE,
+  APP_ROLE_WORKSPACE_ROOT,
+  DEFAULT_DB_FOLDER_NAME,
+  getSavedApplicationsFolder,
 } from '../lib/google/config';
 import {
   appendRowsRaw,
@@ -44,6 +66,7 @@ import {
   hasAllSchemaTabs,
   initializeDatabaseSpreadsheet,
   rowSerializers,
+  SheetsApiError,
   updateRowsByIdRaw,
   writeMetaRaw,
 } from '../lib/google/sheetsClient';
@@ -52,6 +75,38 @@ const DEMO_STORAGE_KEY = 'ordervault.demo.database.v2';
 const RECENT_WORKSPACES_KEY = 'ordervault.recent.workspaces.v1';
 
 export const DEMO_WORKSPACE_ID = 'demo-local';
+
+export class WorkspaceAccessError extends Error {
+  code: 'NO_ACCESS' | 'NOT_FOUND' | 'READ_ONLY_UNINIT';
+  status: number;
+  link: WorkspaceLinkParams;
+
+  constructor(
+    code: 'NO_ACCESS' | 'NOT_FOUND' | 'READ_ONLY_UNINIT',
+    status: number,
+    link: WorkspaceLinkParams,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'WorkspaceAccessError';
+    this.code = code;
+    this.status = status;
+    this.link = link;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+function mapToWorkspaceAccessError(err: unknown, link: WorkspaceLinkParams): unknown {
+  if (err instanceof DriveApiError || err instanceof SheetsApiError) {
+    if (err.status === 403) {
+      return new WorkspaceAccessError('NO_ACCESS', 403, link, err.message);
+    }
+    if (err.status === 404) {
+      return new WorkspaceAccessError('NOT_FOUND', 404, link, err.message);
+    }
+  }
+  return err;
+}
 
 export function loadRecentWorkspaces(): WorkspaceDescriptor[] {
   try {
@@ -68,6 +123,16 @@ export function rememberWorkspace(ws: WorkspaceDescriptor): WorkspaceDescriptor[
   if (ws.mode === 'demo') return loadRecentWorkspaces();
   const existing = loadRecentWorkspaces().filter((item) => item.id !== ws.id);
   const next = [{ ...ws, lastOpenedAt: nowIso() }, ...existing].slice(0, 12);
+  try {
+    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function removeRecentWorkspace(workspaceId: string): WorkspaceDescriptor[] {
+  const next = loadRecentWorkspaces().filter((item) => item.id !== workspaceId);
   try {
     localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(next));
   } catch {
@@ -114,6 +179,7 @@ export function createDemoWorkspaceDescriptor(): WorkspaceDescriptor {
     mode: 'demo',
     rootFolderId: 'demo_folder_root',
     attachmentsFolderId: 'demo_folder_attachments',
+    imagesFolderId: 'demo_folder_images',
     canEdit: true,
     lastOpenedAt: nowIso(),
   };
@@ -121,15 +187,184 @@ export function createDemoWorkspaceDescriptor(): WorkspaceDescriptor {
 
 export async function listGoogleAppWorkspaces(): Promise<WorkspaceDescriptor[]> {
   const files = await discoverAppDatabases();
-  return files.map((file) => ({
-    id: file.id,
-    name: file.name,
+  if (files.length === 0) return [];
+
+  const savedApps = getSavedApplicationsFolder();
+  const uniqueRootIds = Array.from(
+    new Set(files.map((file) => file.parents?.[0]).filter((id): id is string => Boolean(id))),
+  );
+
+  const [appsFolderMeta, rootEntries] = await Promise.all([
+    findApplicationsFolder().catch(() => null),
+    Promise.all(
+      uniqueRootIds.map(async (id) => [id, await tryGetDriveFileMetadata(id)] as const),
+    ),
+  ]);
+
+  const appsFolder = appsFolderMeta
+    ? { id: appsFolderMeta.id, name: appsFolderMeta.name }
+    : savedApps;
+
+  const rootMetaMap = new Map<string, DriveFileMeta | null>(rootEntries);
+
+  const uniqueParentIds = Array.from(
+    new Set(
+      Array.from(rootMetaMap.values())
+        .map((meta) => meta?.parents?.[0])
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' &&
+            id.length > 0 &&
+            id !== appsFolder?.id &&
+            !rootMetaMap.has(id),
+        ),
+    ),
+  );
+
+  const parentMetaMap = new Map<string, DriveFileMeta | null>();
+  if (uniqueParentIds.length > 0) {
+    const parentEntries = await Promise.all(
+      uniqueParentIds.map(async (id) => [id, await tryGetDriveFileMetadata(id)] as const),
+    );
+    for (const [id, meta] of parentEntries) {
+      parentMetaMap.set(id, meta);
+    }
+  }
+
+  return files.map((file) => {
+    const rootFolderId = file.parents?.[0];
+    const rootMeta = rootFolderId ? rootMetaMap.get(rootFolderId) ?? null : null;
+    const isDedicatedRoot = rootMeta?.appProperties?.[APP_ROLE_KEY] === APP_ROLE_WORKSPACE_ROOT;
+    const parentFolderId = rootMeta?.parents?.[0];
+
+    let parentFolderName: string | undefined;
+    if (parentFolderId) {
+      if (appsFolder && parentFolderId === appsFolder.id) {
+        parentFolderName = appsFolder.name;
+      } else {
+        parentFolderName =
+          rootMetaMap.get(parentFolderId)?.name ?? parentMetaMap.get(parentFolderId)?.name;
+      }
+    }
+
+    return {
+      id: file.id,
+      name: isDedicatedRoot && rootMeta?.name ? rootMeta.name : file.name,
+      mode: 'google',
+      rootFolderId,
+      rootFolderName: rootMeta?.name,
+      isDedicatedRootFolder: isDedicatedRoot,
+      parentFolderId,
+      parentFolderName,
+      isOwner: file.ownedByMe ?? rootMeta?.ownedByMe ?? true,
+      isShared: Boolean(file.shared || rootMeta?.shared),
+      canEdit: file.capabilities?.canEdit ?? true,
+      webViewLink: file.webViewLink,
+      lastOpenedAt: file.modifiedTime || nowIso(),
+    };
+  });
+}
+
+export async function createGoogleWorkspace(options: {
+  locationMode: 'applications' | 'custom';
+  customParentFolder?: { id: string; name: string };
+  folderName: string;
+  includeReadme?: boolean;
+}): Promise<{
+  workspace: WorkspaceDescriptor;
+  snapshot: DatabaseSnapshot;
+  appUrl: string;
+  parentFolder: { id: string; name: string };
+}> {
+  let parentFolder: { id: string; name: string };
+  if (options.locationMode === 'applications') {
+    const apps = await ensureApplicationsFolder();
+    parentFolder = { id: apps.id, name: apps.name };
+  } else {
+    if (!options.customParentFolder?.id) {
+      throw new Error('Please choose a parent folder in Google Drive first.');
+    }
+    parentFolder = {
+      id: options.customParentFolder.id,
+      name: options.customParentFolder.name,
+    };
+  }
+
+  const cleanFolderName = options.folderName.trim() || DEFAULT_DB_FOLDER_NAME;
+  const rootFolder = await createSubfolder(
+    parentFolder.id,
+    cleanFolderName,
+    APP_ROLE_WORKSPACE_ROOT,
+  );
+
+  const [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
+    createSpreadsheetInFolder(rootFolder.id, `${cleanFolderName} (DB)`),
+    createSubfolder(rootFolder.id, 'images', APP_ROLE_IMAGES_ROOT),
+    createSubfolder(rootFolder.id, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
+  ]);
+
+  const meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
+    rootFolderId: rootFolder.id,
+    attachmentsFolderId: attachmentsFolder.id,
+    imagesFolderId: imagesFolder.id,
+  });
+
+  const appUrl = buildWorkspaceAppUrl({
+    sheetId: sheetFile.id,
+    folderId: rootFolder.id,
+    imagesFolderId: imagesFolder.id,
+    attachmentsFolderId: attachmentsFolder.id,
+    name: cleanFolderName,
+  });
+
+  if (options.includeReadme !== false) {
+    try {
+      await createTextFileInFolder(
+        rootFolder.id,
+        'README.txt',
+        buildWorkspaceReadmeContent({
+          dbName: cleanFolderName,
+          appUrl,
+          sheetUrl: getSpreadsheetEditUrl(sheetFile.id),
+          folderUrl: getDriveFolderUrl(rootFolder.id),
+          createdAt: meta.created_at,
+        }),
+        APP_ROLE_README_FILE,
+      );
+    } catch {
+      // Best-effort: do not fail entire DB creation if README creation fails
+    }
+  }
+
+  const workspace: WorkspaceDescriptor = {
+    id: sheetFile.id,
+    name: cleanFolderName,
     mode: 'google',
-    rootFolderId: file.parents?.[0],
-    webViewLink: file.webViewLink,
-    canEdit: file.capabilities?.canEdit ?? true,
-    lastOpenedAt: file.modifiedTime || nowIso(),
-  }));
+    rootFolderId: rootFolder.id,
+    rootFolderName: rootFolder.name,
+    imagesFolderId: imagesFolder.id,
+    attachmentsFolderId: attachmentsFolder.id,
+    parentFolderId: parentFolder.id,
+    parentFolderName: parentFolder.name,
+    webViewLink: sheetFile.webViewLink,
+    canEdit: sheetFile.capabilities?.canEdit ?? true,
+    isOwner: true,
+    isDedicatedRootFolder: true,
+    isShared: false,
+    lastOpenedAt: nowIso(),
+  };
+
+  const snapshot: DatabaseSnapshot = {
+    meta,
+    orders: [],
+    items: [],
+    shipments: [],
+    returns: [],
+    attachments: [],
+  };
+
+  rememberWorkspace(workspace);
+  return { workspace, snapshot, appUrl, parentFolder };
 }
 
 export async function createGoogleFolderWorkspace(options: {
@@ -139,8 +374,7 @@ export async function createGoogleFolderWorkspace(options: {
   createSubfolderNamed?: boolean;
 }): Promise<{ workspace: WorkspaceDescriptor; snapshot: DatabaseSnapshot }> {
   const trimmedName = (options.databaseName ?? '').trim();
-  const effectiveSubfolderName =
-    trimmedName || `OrderVault-${new Date().getFullYear()}`;
+  const effectiveSubfolderName = trimmedName || DEFAULT_DB_FOLDER_NAME;
   let targetFolderId = options.rootFolderId;
   let targetFolderName = options.rootFolderName;
 
@@ -148,7 +382,7 @@ export async function createGoogleFolderWorkspace(options: {
     const createdSubfolder = await createSubfolder(
       options.rootFolderId,
       effectiveSubfolderName,
-      'workspace_root',
+      APP_ROLE_WORKSPACE_ROOT,
     );
     targetFolderId = createdSubfolder.id;
     targetFolderName = createdSubfolder.name;
@@ -156,24 +390,33 @@ export async function createGoogleFolderWorkspace(options: {
 
   const sheetTitle = options.createSubfolderNamed
     ? `${effectiveSubfolderName} (DB)`
-    : trimmedName || `${targetFolderName} - OrderVault DB`;
+    : trimmedName || `${targetFolderName} - Track My Order DB`;
 
-  const [sheetFile, attachmentsFolder] = await Promise.all([
+  const [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
     createSpreadsheetInFolder(targetFolderId, sheetTitle),
+    createSubfolder(targetFolderId, 'images', APP_ROLE_IMAGES_ROOT),
     createSubfolder(targetFolderId, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
   ]);
 
   const meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
     rootFolderId: targetFolderId,
     attachmentsFolderId: attachmentsFolder.id,
+    imagesFolderId: imagesFolder.id,
   });
 
   const workspace: WorkspaceDescriptor = {
     id: sheetFile.id,
-    name: sheetFile.name,
+    name: options.createSubfolderNamed ? targetFolderName : sheetFile.name,
     mode: 'google',
     rootFolderId: targetFolderId,
+    rootFolderName: targetFolderName,
+    imagesFolderId: imagesFolder.id,
     attachmentsFolderId: attachmentsFolder.id,
+    parentFolderId: options.createSubfolderNamed ? options.rootFolderId : undefined,
+    parentFolderName: options.createSubfolderNamed ? options.rootFolderName : undefined,
+    isDedicatedRootFolder: Boolean(options.createSubfolderNamed),
+    isOwner: true,
+    isShared: false,
     webViewLink: sheetFile.webViewLink,
     canEdit: sheetFile.capabilities?.canEdit ?? true,
     lastOpenedAt: nowIso(),
@@ -194,51 +437,126 @@ export async function createGoogleFolderWorkspace(options: {
 
 /**
  * Picker-free workspace creation (especially reliable on iOS Safari Standalone PWA where Picker iframes
- * can be blocked by WebKit ITP): creates `<folderName>/` in My Drive, then initializes Sheet + `attachments/` inside it.
+ * can be blocked by WebKit ITP): creates `<folderName>/` in My Drive, then initializes Sheet + `images/` + `attachments/` inside it.
  */
 export async function createQuickGoogleFolderWorkspace(
   folderName: string,
 ): Promise<{ workspace: WorkspaceDescriptor; snapshot: DatabaseSnapshot }> {
-  const cleanName = folderName.trim() || `OrderVault-${new Date().getFullYear()}`;
+  const cleanName = folderName.trim() || DEFAULT_DB_FOLDER_NAME;
   const folder = await createRootFolder(cleanName);
-  return createGoogleFolderWorkspace({
+  const res = await createGoogleFolderWorkspace({
     rootFolderId: folder.id,
     rootFolderName: folder.name,
     databaseName: `${cleanName} (DB)`,
   });
+  const workspace: WorkspaceDescriptor = {
+    ...res.workspace,
+    name: cleanName,
+    rootFolderName: folder.name,
+    isDedicatedRootFolder: true,
+  };
+  rememberWorkspace(workspace);
+  return { workspace, snapshot: res.snapshot };
 }
 
 export async function openGoogleWorkspace(
   spreadsheetId: string,
+  linkHints?: Partial<WorkspaceLinkParams>,
 ): Promise<{ workspace: WorkspaceDescriptor; snapshot: DatabaseSnapshot }> {
-  const [driveMeta, structure] = await Promise.all([
-    getDriveFileMetadata(spreadsheetId),
-    getSpreadsheetStructure(spreadsheetId),
-  ]);
+  const link: WorkspaceLinkParams = {
+    sheetId: spreadsheetId,
+    folderId: linkHints?.folderId,
+    imagesFolderId: linkHints?.imagesFolderId,
+    attachmentsFolderId: linkHints?.attachmentsFolderId,
+    name: linkHints?.name,
+  };
+
+  let driveMeta: DriveFileMeta;
+  let structure: Awaited<ReturnType<typeof getSpreadsheetStructure>>;
+  try {
+    [driveMeta, structure] = await Promise.all([
+      getDriveFileMetadata(spreadsheetId),
+      getSpreadsheetStructure(spreadsheetId),
+    ]);
+  } catch (err) {
+    throw mapToWorkspaceAccessError(err, link);
+  }
 
   const canEdit = driveMeta.capabilities?.canEdit ?? false;
   const rootFolderId = driveMeta.parents?.[0] ?? '';
 
   if (!hasAllSchemaTabs(structure)) {
     if (!canEdit) {
-      throw new Error('This Google Sheet has not been initialized for OrderVault and your account only has read-only access.');
+      throw new WorkspaceAccessError(
+        'READ_ONLY_UNINIT',
+        403,
+        link,
+        'This Google Sheet has not been initialized for Track My Order and your account only has read-only access.',
+      );
     }
-    await initializeDatabaseSpreadsheet(spreadsheetId, {
-      rootFolderId,
-      attachmentsFolderId: '',
-    });
+    try {
+      await initializeDatabaseSpreadsheet(spreadsheetId, {
+        rootFolderId: rootFolderId || linkHints?.folderId || '',
+        attachmentsFolderId: linkHints?.attachmentsFolderId || '',
+        imagesFolderId: linkHints?.imagesFolderId || '',
+      });
+    } catch (err) {
+      throw mapToWorkspaceAccessError(err, link);
+    }
   } else if (canEdit) {
-    await ensureTrailingSchemaColumns(spreadsheetId, structure);
+    try {
+      await ensureTrailingSchemaColumns(spreadsheetId, structure);
+    } catch (err) {
+      throw mapToWorkspaceAccessError(err, link);
+    }
   }
 
-  const { snapshot } = await fetchFullDatabase(spreadsheetId);
+  let snapshot: DatabaseSnapshot;
+  try {
+    ({ snapshot } = await fetchFullDatabase(spreadsheetId));
+  } catch (err) {
+    throw mapToWorkspaceAccessError(err, link);
+  }
+
+  const resolvedRootFolderId =
+    snapshot.meta.root_folder_id || rootFolderId || linkHints?.folderId || '';
+  const rootMeta = resolvedRootFolderId
+    ? await tryGetDriveFileMetadata(resolvedRootFolderId)
+    : null;
+  const isDedicatedRoot = rootMeta?.appProperties?.[APP_ROLE_KEY] === APP_ROLE_WORKSPACE_ROOT;
+  const parentFolderId = rootMeta?.parents?.[0];
+
+  let parentFolderName: string | undefined;
+  if (parentFolderId) {
+    const savedApps = getSavedApplicationsFolder();
+    if (savedApps && savedApps.id === parentFolderId) {
+      parentFolderName = savedApps.name;
+    } else {
+      const parentMeta = await tryGetDriveFileMetadata(parentFolderId);
+      parentFolderName = parentMeta?.name;
+    }
+  }
 
   const workspace: WorkspaceDescriptor = {
     id: spreadsheetId,
-    name: driveMeta.name || structure.properties?.title || 'OrderVault DB',
+    name:
+      isDedicatedRoot && rootMeta?.name
+        ? rootMeta.name
+        : driveMeta.name ||
+          structure.properties?.title ||
+          linkHints?.name ||
+          'Track My Order DB',
     mode: 'google',
-    rootFolderId: snapshot.meta.root_folder_id || rootFolderId,
-    attachmentsFolderId: snapshot.meta.attachments_folder_id || '',
+    rootFolderId: resolvedRootFolderId,
+    rootFolderName: rootMeta?.name,
+    imagesFolderId: snapshot.meta.images_folder_id || linkHints?.imagesFolderId || '',
+    attachmentsFolderId:
+      snapshot.meta.attachments_folder_id || linkHints?.attachmentsFolderId || '',
+    isDedicatedRootFolder: isDedicatedRoot,
+    parentFolderId,
+    parentFolderName,
+    isOwner: driveMeta.ownedByMe ?? rootMeta?.ownedByMe,
+    isShared: Boolean(driveMeta.shared || rootMeta?.shared),
     webViewLink: driveMeta.webViewLink,
     canEdit,
     lastOpenedAt: nowIso(),
@@ -246,6 +564,77 @@ export async function openGoogleWorkspace(
 
   rememberWorkspace(workspace);
   return { workspace, snapshot };
+}
+
+export async function renameGoogleWorkspace(
+  ws: WorkspaceDescriptor,
+  newName: string,
+): Promise<WorkspaceDescriptor> {
+  const clean = newName.trim();
+  if (!clean) {
+    throw new Error('Database name cannot be empty.');
+  }
+
+  let updated: WorkspaceDescriptor;
+  if (ws.rootFolderId && ws.isDedicatedRootFolder) {
+    await Promise.all([
+      renameDriveFile(ws.rootFolderId, clean),
+      renameDriveFile(ws.id, `${clean} (DB)`),
+    ]);
+    updated = {
+      ...ws,
+      name: clean,
+      rootFolderName: clean,
+    };
+  } else {
+    await renameDriveFile(ws.id, clean);
+    updated = {
+      ...ws,
+      name: clean,
+    };
+  }
+
+  rememberWorkspace(updated);
+  return updated;
+}
+
+export async function moveGoogleWorkspace(
+  ws: WorkspaceDescriptor,
+  targetParent: { id: string; name: string },
+): Promise<WorkspaceDescriptor> {
+  if (!ws.rootFolderId || !ws.isDedicatedRootFolder) {
+    throw new Error(
+      'FLAT_WORKSPACE_CANNOT_MOVE: This database does not have a dedicated folder. Move it directly in Google Drive.',
+    );
+  }
+
+  await moveDriveFile(
+    ws.rootFolderId,
+    targetParent.id,
+    ws.parentFolderId ? [ws.parentFolderId] : undefined,
+  );
+
+  const updated: WorkspaceDescriptor = {
+    ...ws,
+    parentFolderId: targetParent.id,
+    parentFolderName: targetParent.name,
+  };
+  rememberWorkspace(updated);
+  return updated;
+}
+
+export async function trashGoogleWorkspace(
+  ws: WorkspaceDescriptor,
+): Promise<{ trashedTarget: 'folder' | 'sheet' }> {
+  if (ws.rootFolderId && ws.isDedicatedRootFolder) {
+    await trashDriveFile(ws.rootFolderId);
+    removeRecentWorkspace(ws.id);
+    return { trashedTarget: 'folder' };
+  }
+
+  await trashDriveFile(ws.id);
+  removeRecentWorkspace(ws.id);
+  return { trashedTarget: 'sheet' };
 }
 
 export interface NewItemInput {
@@ -533,8 +922,9 @@ export async function persistUpdateItem(
 /**
  * Uploads a product thumbnail image once:
  * - In Demo mode: compresses into a lightweight JPEG data URL for instant offline preview.
- * - In Google mode: uploads into `<root>/attachments/<order>/` (or `attachments/`) and returns `drive:<fileId>`,
- *   so multiple sizes of the same product can all reference the exact same Drive file without duplication.
+ * - In Google mode: compresses the image (<=400px, quality 0.70), uploads into `<root>/images/`
+ *   (lazily creating `images/` if needed, or falling back to `attachments/` if unavailable),
+ *   and returns `drive:<fileId>` so multiple sizes of the same product share one Drive file.
  */
 export async function persistUploadItemImage(
   workspace: WorkspaceDescriptor,
@@ -552,7 +942,46 @@ export async function persistUploadItemImage(
   }
 
   const now = nowIso();
+  const compressedFile = await compressImageToFile(file, { maxDim: 400, quality: 0.7 });
+  const safeMerchant = order?.merchant
+    ? order.merchant.replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20)
+    : '';
+  const prefix = safeMerchant ? `${safeMerchant}_` : '';
+  const dotIdx = compressedFile.name.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? compressedFile.name.slice(dotIdx + 1) || 'jpg' : 'jpg';
+  const fileName = `${prefix}item_${Date.now().toString(36)}.${ext}`;
+
   let updatedMeta: DatabaseMeta | undefined;
+  let imagesFolderId = meta.images_folder_id || workspace.imagesFolderId || '';
+
+  if (!imagesFolderId) {
+    const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
+    if (rootFolderId) {
+      try {
+        const createdImages = await createSubfolder(
+          rootFolderId,
+          'images',
+          APP_ROLE_IMAGES_ROOT,
+        );
+        imagesFolderId = createdImages.id;
+        updatedMeta = { ...meta, images_folder_id: imagesFolderId, updated_at: now };
+        await writeMetaRaw(workspace.id, updatedMeta);
+      } catch {
+        imagesFolderId = '';
+        updatedMeta = undefined;
+      }
+    }
+  }
+
+  if (imagesFolderId) {
+    const uploaded = await uploadFileToFolder(imagesFolderId, compressedFile, fileName);
+    return {
+      imageUrl: `drive:${uploaded.id}`,
+      updatedMeta,
+    };
+  }
+
+  // Graceful fallback to existing attachments/ folder path
   let attachmentsRootId = meta.attachments_folder_id || workspace.attachmentsFolderId || '';
 
   if (!attachmentsRootId) {
@@ -602,7 +1031,7 @@ export async function persistUploadItemImage(
     }
   }
 
-  const uploaded = await uploadFileToFolder(targetFolderId, file);
+  const uploaded = await uploadFileToFolder(targetFolderId, compressedFile, fileName);
   return {
     imageUrl: `drive:${uploaded.id}`,
     updatedOrder,
