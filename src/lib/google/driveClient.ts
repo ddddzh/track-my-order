@@ -241,6 +241,29 @@ export async function tryGetDriveFileMetadata(fileId: string): Promise<DriveFile
 }
 
 /**
+ * Best-effort removes Applications root tags from an old folder when the user rebinds
+ * `~/Applications` to a different directory (so other devices don't pick the old folder).
+ */
+export async function untagApplicationsFolder(folderId: string): Promise<void> {
+  await driveFetch<DriveFileMeta>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(folderId)}?fields=id,name`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        properties: {
+          [SERVERLESS_APPS_ROOT_KEY]: null,
+        },
+        appProperties: {
+          [SERVERLESS_APPS_ROOT_KEY]: null,
+          [APP_ROLE_KEY]: null,
+        },
+      }),
+    },
+  );
+}
+
+/**
  * Best-effort tags a user-bound `Applications` folder with both public `properties`
  * (visible across different serverless apps/OAuth projects) and private `appProperties`
  * so other devices and apps can discover it automatically.
@@ -318,13 +341,10 @@ export async function findApplicationsFolder(
     `${DRIVE_API_BASE}/files?${taggedParams.toString()}`,
   );
   const taggedFiles = taggedRes.files ?? [];
-  if (taggedFiles.length > 0) {
-    const found =
-      taggedFiles.find((f) => f.ownedByMe === true) ??
-      taggedFiles.find((f) => f.ownedByMe !== false) ??
-      taggedFiles[0];
-    saveApplicationsFolder({ id: found.id, name: found.name }, accountEmail);
-    return found;
+  const ownedTagged = taggedFiles.find((f) => f.ownedByMe === true);
+  if (ownedTagged) {
+    saveApplicationsFolder({ id: ownedTagged.id, name: ownedTagged.name }, accountEmail);
+    return ownedTagged;
   }
 
   const rootNameQuery = [
@@ -345,13 +365,10 @@ export async function findApplicationsFolder(
     `${DRIVE_API_BASE}/files?${rootNameParams.toString()}`,
   );
   const rootNameFiles = rootNameRes.files ?? [];
-  if (rootNameFiles.length > 0) {
-    const found =
-      rootNameFiles.find((f) => f.ownedByMe === true) ??
-      rootNameFiles.find((f) => f.ownedByMe !== false) ??
-      rootNameFiles[0];
-    saveApplicationsFolder({ id: found.id, name: found.name }, accountEmail);
-    return found;
+  const ownedRootNamed = rootNameFiles.find((f) => f.ownedByMe === true);
+  if (ownedRootNamed) {
+    saveApplicationsFolder({ id: ownedRootNamed.id, name: ownedRootNamed.name }, accountEmail);
+    return ownedRootNamed;
   }
 
   return null;

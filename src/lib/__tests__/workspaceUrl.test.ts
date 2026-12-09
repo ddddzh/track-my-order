@@ -274,6 +274,11 @@ describe('pending workspace link storage across OAuth (TTL & storage scoping)', 
     expect(loadPendingWorkspaceLink(baseTime + PENDING_LINK_TTL_MS + 1)).toBeNull();
     expect(mockLocal.getItem(PENDING_LINK_KEY)).toBeNull();
 
+    // Legacy entry missing savedAt is treated as expired and cleaned up (S5)
+    mockSession.setItem(PENDING_LINK_KEY, JSON.stringify({ sheetId: 'sheet_no_ts' }));
+    expect(loadPendingWorkspaceLink(baseTime)).toBeNull();
+    expect(mockSession.getItem(PENDING_LINK_KEY)).toBeNull();
+
     // Re-save and verify consume clears both storages
     savePendingWorkspaceLink(params, { persistAcrossRedirect: true, now: baseTime });
     const consumed = consumePendingWorkspaceLink(baseTime + 1000);

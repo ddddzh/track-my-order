@@ -315,7 +315,7 @@ export function loadPendingWorkspaceLink(now = Date.now()): WorkspaceLinkParams 
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<StoredPendingLink>;
       const savedAt = typeof parsed?.savedAt === 'number' ? parsed.savedAt : null;
-      if (savedAt !== null && now - savedAt > PENDING_LINK_TTL_MS) {
+      if (savedAt === null || now - savedAt > PENDING_LINK_TTL_MS) {
         storage.removeItem(PENDING_LINK_KEY);
         return null;
       }

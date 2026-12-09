@@ -33,6 +33,7 @@ import {
   ensureApplicationsFolder,
   findApplicationsFolder,
   tagApplicationsFolder,
+  untagApplicationsFolder,
 } from '../lib/google/driveClient';
 import {
   buildWorkspaceHash,
@@ -531,7 +532,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         return;
       }
       const email = get().userProfile?.email;
+      const prevBound = get().applicationsFolder;
       const bound: SavedApplicationsFolder = { id: picked.id, name: picked.name };
+      // S4: When rebinding to a different folder, best-effort untag the previous folder
+      // so other devices don't auto-discover the old folder first.
+      if (prevBound?.id && prevBound.id !== picked.id) {
+        try {
+          await untagApplicationsFolder(prevBound.id);
+        } catch {
+          // Ignore if previous folder is no longer accessible or editable
+        }
+      }
       // M1: Best-effort tag picked folder with public `properties` + private `appProperties`
       // so other devices and serverless apps can also auto-discover it
       try {
