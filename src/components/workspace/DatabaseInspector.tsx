@@ -29,7 +29,7 @@ export function DatabaseInspector() {
   if (!activeWorkspace || !snapshot) return null;
 
   const counts: Record<SheetTabName, number> = {
-    _Meta: 7,
+    _Meta: serializeMetaToRows(snapshot.meta).length - 1,
     Orders: snapshot.orders.length,
     Items: snapshot.items.length,
     Shipments: snapshot.shipments.length,
@@ -163,6 +163,9 @@ export function DatabaseInspector() {
             <p className="mt-0.5 font-mono text-xs text-slate-400">
               Sheet ID: {activeWorkspace.id}
               {snapshot.meta.root_folder_id ? ` · Folder: ${snapshot.meta.root_folder_id}` : ''}
+              {snapshot.meta.images_folder_id
+                ? ` · images/: ${snapshot.meta.images_folder_id}`
+                : ''}
               {snapshot.meta.attachments_folder_id
                 ? ` · attachments/: ${snapshot.meta.attachments_folder_id}`
                 : ''}
@@ -190,6 +193,17 @@ export function DatabaseInspector() {
                   >
                     <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
                     {dict.inspector.openRoot}
+                  </a>
+                )}
+                {snapshot.meta.images_folder_id && (
+                  <a
+                    href={getDriveFolderUrl(snapshot.meta.images_folder_id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-teal-600" />
+                    {dict.inspector.openImages}
                   </a>
                 )}
                 {snapshot.meta.attachments_folder_id && (

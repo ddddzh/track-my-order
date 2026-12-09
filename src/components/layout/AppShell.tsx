@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Share2,
 } from 'lucide-react';
 import { buildActionInbox } from '../../lib/statusEngine';
 import { useI18n } from '../../i18n';
@@ -28,6 +29,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     syncActiveWorkspace,
     reconnectGoogle,
     closeWorkspace,
+    openShareModal,
   } = useAppStore();
 
   const counts = useMemo(() => {
@@ -201,15 +203,27 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              disabled={Boolean(busyMessage)}
-              onClick={syncActiveWorkspace}
-              title={dict.app.sync}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
-            >
-              <RefreshCw className={`h-4 w-4 ${busyMessage ? 'animate-spin' : ''}`} />
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              {activeWorkspace.mode === 'google' && (
+                <button
+                  type="button"
+                  onClick={() => openShareModal(activeWorkspace)}
+                  title={dict.app.share}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#007AFF] hover:bg-[#007AFF]/10"
+                >
+                  <Share2 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={Boolean(busyMessage)}
+                onClick={syncActiveWorkspace}
+                title={dict.app.sync}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
+              >
+                <RefreshCw className={`h-4 w-4 ${busyMessage ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -242,6 +256,16 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </div>
             <div className="flex items-center gap-1.5">
+              {activeWorkspace.mode === 'google' && (
+                <button
+                  type="button"
+                  onClick={() => openShareModal(activeWorkspace)}
+                  aria-label={dict.app.share}
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#007AFF] active:bg-black/[0.06]"
+                >
+                  <Share2 className="h-[18px] w-[18px]" />
+                </button>
+              )}
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}

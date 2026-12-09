@@ -1,12 +1,41 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   createDemoWorkspaceDescriptor,
+  loadRecentWorkspaces,
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
   persistNewOrder,
   persistUpdateShipment,
+  rememberWorkspace,
+  removeRecentWorkspace,
+  WorkspaceAccessError,
 } from '../../services/workspaceService';
+import type { WorkspaceDescriptor } from '../../types/domain';
 import { createSeedDemoDatabase } from '../demoData';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
 
 describe('workspaceService Split-on-Demand & metadata persistence', () => {
   it('splits a multi-quantity item row atomically when shipping only part of its quantity', async () => {
@@ -137,5 +166,109 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     });
     expect(edited.splitNewItems).toHaveLength(2);
     expect(edited.splitNewItems.every((i) => i.shipment_id === '' && i.quantity === 1)).toBe(true);
+  });
+});
+
+describe('workspaceService recent workspaces, access errors & demo descriptor', () => {
+  const originalLocalStorage = globalThis.localStorage;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: originalLocalStorage,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('includes imagesFolderId in createDemoWorkspaceDescriptor', () => {
+    const demo = createDemoWorkspaceDescriptor();
+    expect(demo.mode).toBe('demo');
+    expect(demo.rootFolderId).toBe('demo_folder_root');
+    expect(demo.attachmentsFolderId).toBe('demo_folder_attachments');
+    expect(demo.imagesFolderId).toBe('demo_folder_images');
+    expect(demo.canEdit).toBe(true);
+  });
+
+  it('constructs WorkspaceAccessError with code, status, link, and Error semantics', () => {
+    const link = {
+      sheetId: 'sheet_blocked_1',
+      folderId: 'fld_blocked_1',
+      imagesFolderId: 'img_blocked_1',
+      attachmentsFolderId: 'att_blocked_1',
+      name: 'Family Orders',
+    };
+    const err = new WorkspaceAccessError('NO_ACCESS', 403, link, 'Drive API (403): Forbidden');
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(WorkspaceAccessError);
+    expect(err.name).toBe('WorkspaceAccessError');
+    expect(err.code).toBe('NO_ACCESS');
+    expect(err.status).toBe(403);
+    expect(err.link).toEqual(link);
+    expect(err.message).toBe('Drive API (403): Forbidden');
+
+    const uninitErr = new WorkspaceAccessError(
+      'READ_ONLY_UNINIT',
+      403,
+      { sheetId: 'sheet_2' },
+      'Not initialized',
+    );
+    expect(uninitErr.code).toBe('READ_ONLY_UNINIT');
+    expect(uninitErr.status).toBe(403);
+  });
+
+  it('round-trips rememberWorkspace and removeRecentWorkspace with localStorage', () => {
+    const mockLocal = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: mockLocal,
+      configurable: true,
+      writable: true,
+    });
+
+    const ws1: WorkspaceDescriptor = {
+      id: 'sheet_alpha',
+      name: 'Alpha Orders',
+      mode: 'google',
+      rootFolderId: 'fld_alpha',
+      imagesFolderId: 'img_alpha',
+      attachmentsFolderId: 'att_alpha',
+      canEdit: true,
+      lastOpenedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const ws2: WorkspaceDescriptor = {
+      id: 'sheet_beta',
+      name: 'Beta Orders',
+      mode: 'google',
+      rootFolderId: 'fld_beta',
+      canEdit: false,
+      lastOpenedAt: '2026-12-02T00:00:00.000Z',
+    };
+
+    expect(loadRecentWorkspaces()).toEqual([]);
+
+    const afterFirst = rememberWorkspace(ws1);
+    expect(afterFirst.map((w) => w.id)).toEqual(['sheet_alpha']);
+
+    // Demo workspaces should not be persisted into recent workspaces
+    const afterDemo = rememberWorkspace(createDemoWorkspaceDescriptor());
+    expect(afterDemo.map((w) => w.id)).toEqual(['sheet_alpha']);
+
+    const afterSecond = rememberWorkspace(ws2);
+    expect(afterSecond.map((w) => w.id)).toEqual(['sheet_beta', 'sheet_alpha']);
+    expect(loadRecentWorkspaces().map((w) => w.id)).toEqual(['sheet_beta', 'sheet_alpha']);
+
+    // Re-remembering ws1 moves it to the front without duplicating
+    const afterReorder = rememberWorkspace({ ...ws1, name: 'Alpha Renamed' });
+    expect(afterReorder.map((w) => w.id)).toEqual(['sheet_alpha', 'sheet_beta']);
+    expect(afterReorder[0].name).toBe('Alpha Renamed');
+
+    // Removing ws1 leaves only ws2
+    const afterRemove = removeRecentWorkspace('sheet_alpha');
+    expect(afterRemove.map((w) => w.id)).toEqual(['sheet_beta']);
+    expect(loadRecentWorkspaces().map((w) => w.id)).toEqual(['sheet_beta']);
+
+    // Removing a non-existent id is a safe no-op
+    const afterNoop = removeRecentWorkspace('sheet_nonexistent');
+    expect(afterNoop.map((w) => w.id)).toEqual(['sheet_beta']);
   });
 });

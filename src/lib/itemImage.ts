@@ -97,3 +97,99 @@ export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.78)
     reader.readAsDataURL(file);
   });
 }
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    if (typeof canvas.toBlob !== 'function') {
+      resolve(null);
+      return;
+    }
+    try {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Compresses an uploaded image file into a lightweight WebP (or JPEG fallback) File
+ * suitable for storing in the database's Google Drive `images/` folder.
+ * Scales down proportionally to `maxDim` (never upscales) and keeps the original file
+ * if compression is unavailable, unsupported, or does not reduce file size.
+ */
+export function compressImageToFile(
+  file: File,
+  options?: { maxDim?: number; quality?: number },
+): Promise<File> {
+  const maxDim = options?.maxDim ?? 400;
+  const quality = options?.quality ?? 0.7;
+
+  if (
+    typeof window === 'undefined' ||
+    typeof FileReader === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    !file.type.startsWith('image/')
+  ) {
+    return Promise.resolve(file);
+  }
+
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(file);
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve(file);
+      img.onload = async () => {
+        try {
+          const naturalWidth = img.naturalWidth || img.width || 1;
+          const naturalHeight = img.naturalHeight || img.height || 1;
+          const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
+          const width = Math.max(1, Math.round(naturalWidth * scale));
+          const height = Math.max(1, Math.round(naturalHeight * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(file);
+            return;
+          }
+
+          // Fill white background before drawing so transparent PNGs convert cleanly to JPEG
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+
+          let blob = await canvasToBlob(canvas, 'image/webp', quality);
+          let ext = '.webp';
+
+          if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
+            blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+            ext = '.jpg';
+          }
+
+          if (!blob || blob.size === 0 || blob.size >= file.size) {
+            resolve(file);
+            return;
+          }
+
+          const baseName = file.name.replace(/\.[^.]+$/, '') || 'item-image';
+          const cleanName = `${baseName}${ext}`;
+          resolve(new File([blob], cleanName, { type: blob.type }));
+        } catch {
+          resolve(file);
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}

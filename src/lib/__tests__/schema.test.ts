@@ -59,6 +59,7 @@ describe('Google Sheets 6-tab schema & RAW serialization', () => {
     // Meta preserves folder IDs and autocomplete dictionaries
     expect(snapshot.meta.root_folder_id).toBe('demo_folder_root');
     expect(snapshot.meta.attachments_folder_id).toBe('demo_folder_attachments');
+    expect(snapshot.meta.images_folder_id).toBe('demo_folder_images');
     expect(snapshot.meta.saved_cards).toContain('PPG Amex Platinum 1003');
   });
 

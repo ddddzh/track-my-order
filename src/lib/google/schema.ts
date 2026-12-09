@@ -19,7 +19,7 @@ import type {
 } from '../../types/domain';
 import { nowIso } from '../id';
 
-export const SCHEMA_VERSION = '1.3';
+export const SCHEMA_VERSION = '1.4';
 
 export const SHEET_TABS: SheetTabName[] = [
   '_Meta',
@@ -177,12 +177,17 @@ function readCol(row: unknown[], headerIndex: Map<string, number>, colName: stri
   return row[idx];
 }
 
-export function createDefaultMeta(rootFolderId = '', attachmentsFolderId = ''): DatabaseMeta {
+export function createDefaultMeta(
+  rootFolderId = '',
+  attachmentsFolderId = '',
+  imagesFolderId = '',
+): DatabaseMeta {
   const now = nowIso();
   return {
     schema_version: SCHEMA_VERSION,
     root_folder_id: rootFolderId,
     attachments_folder_id: attachmentsFolderId,
+    images_folder_id: imagesFolderId,
     saved_cards: [],
     saved_merchants: [],
     created_at: now,
@@ -196,6 +201,7 @@ export function serializeMetaToRows(meta: DatabaseMeta): SheetCellValue[][] {
     ['schema_version', meta.schema_version || SCHEMA_VERSION],
     ['root_folder_id', meta.root_folder_id || ''],
     ['attachments_folder_id', meta.attachments_folder_id || ''],
+    ['images_folder_id', meta.images_folder_id || ''],
     ['saved_cards', JSON.stringify(meta.saved_cards ?? [])],
     ['saved_merchants', JSON.stringify(meta.saved_merchants ?? [])],
     ['created_at', meta.created_at || nowIso()],
@@ -217,6 +223,7 @@ export function parseMetaRows(rows: unknown[][] | undefined): DatabaseMeta {
   meta.schema_version = kv.get('schema_version') || SCHEMA_VERSION;
   meta.root_folder_id = kv.get('root_folder_id') || '';
   meta.attachments_folder_id = kv.get('attachments_folder_id') || '';
+  meta.images_folder_id = kv.get('images_folder_id') || '';
   meta.created_at = kv.get('created_at') || meta.created_at;
   meta.updated_at = kv.get('updated_at') || meta.updated_at;
 

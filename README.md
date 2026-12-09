@@ -1,13 +1,15 @@
-# OrderVault — Serverless Personal Order Tracker
+# Track My Order — Serverless Personal Order Tracker
 
 **English** | [简体中文](README.zh-CN.md)
 
-A **100% serverless** personal shopping, multi-shipment logistics, and return/refund tracking web app hosted on **GitHub Pages**, using **Google Drive folders (Google Sheets + `attachments/` directory)** as your private database. Zero backend servers, zero subscriptions, native Google Drive sharing ACLs, and full **iPhone Safari PWA** support.
+A **100% serverless** personal shopping, multi-shipment logistics, and return/refund tracking web app hosted on **GitHub Pages**, using **Google Drive folders (Google Sheets + `images/` + `attachments/` + `README.txt`)** as your private database. Zero backend servers, zero subscriptions, native Google Drive sharing ACLs, and full **iPhone Safari PWA** support.
 
 ## Key Features
 
 - **1 Drive Folder = 1 Self-Contained Database (`drive.file` Least Privilege)**
-  - Pick any Google Drive folder and OrderVault initializes a normalized 6-tab Google Sheet (`_Meta`, `Orders`, `Items`, `Shipments`, `Returns`, `Attachments`) alongside an `attachments/` subfolder for receipts, PDF return labels, store QR codes, and photos.
+  - Default convention stores databases cleanly under `My Drive / Applications / Track-My-Order/` (reusable across your serverless apps), or pick any custom parent folder in Drive.
+  - Initializes a normalized 6-tab Google Sheet (`_Meta`, `Orders`, `Items`, `Shipments`, `Returns`, `Attachments`), a compressed `images/` folder for tiny product thumbnails (<=400px, ~10–25 KB), an `attachments/` subfolder for original invoices/return labels/QR codes, and a `README.txt` with a direct App link.
+  - Supports **complex deep-link URLs** (`#/open?sheet=...&folder=...`), guided permission requests & one-tap Google Picker unlock, built-in **Drive invite emails**, and DB rename/move/trash management.
   - Uses Google's **non-sensitive `drive.file` scope** (no CASA audit, no access to unrelated personal files) and respects native Google Drive sharing permissions (Owner/Editor = Read-Write, Viewer = Read-Only).
   - Enforces `valueInputOption: "RAW"` + Plain Text (`@`) column formatting so leading-zero order numbers (e.g. `0438256363`) and 22-digit USPS tracking numbers are never truncated.
 - **Lifecycle & Tracking-Number Grouped Order View**

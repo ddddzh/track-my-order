@@ -31,6 +31,7 @@ export interface DatabaseMeta {
   schema_version: string;
   root_folder_id: string;
   attachments_folder_id: string;
+  images_folder_id: string;
   saved_cards: string[];
   saved_merchants: string[];
   created_at: string;
@@ -186,8 +187,19 @@ export interface WorkspaceDescriptor {
   mode: 'google' | 'demo';
   rootFolderId?: string;
   attachmentsFolderId?: string;
+  imagesFolderId?: string;
+  rootFolderName?: string;
+  parentFolderId?: string;
+  parentFolderName?: string;
+  isOwner?: boolean;
+  isDedicatedRootFolder?: boolean;
+  isShared?: boolean;
   webViewLink?: string;
   canEdit: boolean;
+  canRename?: boolean;
+  canMove?: boolean;
+  canTrash?: boolean;
+  canShare?: boolean;
   lastOpenedAt: string;
 }
 

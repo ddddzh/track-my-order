@@ -295,6 +295,14 @@ export async function requestGoogleAccessToken(options?: {
   }
   const client = getOrInitTokenClient(clientId);
 
+  const prompt =
+    options?.prompt !== undefined
+      ? options.prompt
+      : options?.interactive === false
+        ? ''
+        : 'select_account';
+  const isAccountSwitch = prompt === 'select_account' || prompt === 'consent';
+
   const token = await new Promise<string>((resolve, reject) => {
     client.callback = (resp: GisTokenResponse) => {
       if (resp.error || !resp.access_token) {
@@ -303,7 +311,9 @@ export async function requestGoogleAccessToken(options?: {
       }
       const expiresInSec = Number(resp.expires_in) || 3600;
       const expiresAt = Date.now() + expiresInSec * 1000;
-      const prevProfile = cachedToken?.profile ?? readSessionToken()?.profile ?? null;
+      const prevProfile = isAccountSwitch
+        ? null
+        : cachedToken?.profile ?? readSessionToken()?.profile ?? null;
       writeSessionToken({
         accessToken: resp.access_token,
         expiresAt,
@@ -316,17 +326,10 @@ export async function requestGoogleAccessToken(options?: {
       reject(new Error(err?.message || err?.type || 'Google sign-in popup was blocked or closed.'));
     };
 
-    const prompt =
-      options?.prompt !== undefined
-        ? options.prompt
-        : options?.interactive === false
-          ? ''
-          : 'select_account';
-
     client.requestAccessToken({ prompt });
   });
 
-  const existingProfile = cachedToken?.profile ?? null;
+  const existingProfile = isAccountSwitch ? null : cachedToken?.profile ?? null;
   const profile = existingProfile || (await fetchGoogleProfile(token));
   if (cachedToken) {
     writeSessionToken({ ...cachedToken, profile });

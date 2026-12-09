@@ -16,6 +16,7 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       schema_version: SCHEMA_VERSION,
       root_folder_id: 'demo_folder_root',
       attachments_folder_id: 'demo_folder_attachments',
+      images_folder_id: 'demo_folder_images',
       saved_cards: [
         'PPG Amex Platinum 1003',
         'Amex Platinum CS 1002',

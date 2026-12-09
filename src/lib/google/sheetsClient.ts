@@ -30,6 +30,16 @@ const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
 export type DataTabName = Exclude<SheetTabName, '_Meta'>;
 
+export class SheetsApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'SheetsApiError';
+    this.status = status;
+  }
+}
+
 interface SpreadsheetMetaResponse {
   spreadsheetId: string;
   properties?: { title?: string };
@@ -71,7 +81,7 @@ async function sheetsFetch<T>(
     } catch {
       // ignore
     }
-    throw new Error(message);
+    throw new SheetsApiError(message, res.status);
   }
 
   return (await res.json()) as T;
@@ -89,7 +99,7 @@ export async function getSpreadsheetStructure(
 }
 
 /**
- * Checks whether a spreadsheet already contains all 6 required OrderVault tabs.
+ * Checks whether a spreadsheet already contains all 6 required Track My Order tabs.
  */
 export function hasAllSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
   const titles = new Set((meta.sheets ?? []).map((s) => s.properties?.title));
@@ -188,7 +198,7 @@ export async function ensureTrailingSchemaColumns(
 }
 
 /**
- * Initializes all 6 OrderVault worksheets inside a newly created (or blank) Google Sheet:
+ * Initializes all 6 Track My Order worksheets inside a newly created (or blank) Google Sheet:
  * 1. Creates any missing tabs (and deletes default "Sheet1" / "工作表1" if empty & unused).
  * 2. Freezes row 1, styles bold dark slate headers, and applies Plain Text ('@') numberFormat
  *    on order_number / tracking_number / ID columns so manual Google Sheets edits never corrupt digits.
@@ -199,6 +209,7 @@ export async function initializeDatabaseSpreadsheet(
   options: {
     rootFolderId: string;
     attachmentsFolderId: string;
+    imagesFolderId?: string;
     initialMeta?: Partial<DatabaseMeta>;
   },
 ): Promise<DatabaseMeta> {
@@ -333,14 +344,19 @@ export async function initializeDatabaseSpreadsheet(
 
   // Step 3: Write headers + `_Meta` using valueInputOption=RAW
   const meta: DatabaseMeta = {
-    ...createDefaultMeta(options.rootFolderId, options.attachmentsFolderId),
+    ...createDefaultMeta(
+      options.rootFolderId,
+      options.attachmentsFolderId,
+      options.imagesFolderId || '',
+    ),
     ...(options.initialMeta ?? {}),
   };
 
+  const metaRows = serializeMetaToRows(meta);
   const valueData = [
     {
-      range: `_Meta!A1:B8`,
-      values: serializeMetaToRows(meta),
+      range: `_Meta!A1:B${metaRows.length}`,
+      values: metaRows,
     },
     ...SHEET_TABS.filter((t): t is DataTabName => t !== '_Meta').map((tab) => {
       const headers = SHEET_HEADERS[tab];
