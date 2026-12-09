@@ -1,6 +1,6 @@
 # Google Cloud Console Minimal Setup Checklist
 
-OrderVault is a pure client-side static web app using Google's **non-sensitive `https://www.googleapis.com/auth/drive.file`** scope (no CASA security audit required, completely free, no billing card needed). Complete these 5 steps (~5 minutes):
+Track My Order is a pure client-side static web app using Google's **non-sensitive `https://www.googleapis.com/auth/drive.file`** scope (no CASA security audit required, completely free, no billing card needed). Complete these 5 steps (~5 minutes):
 
 ## 1. Create a Google Cloud Project
 1. Open [Google Cloud Console](https://console.cloud.google.com/).
@@ -15,7 +15,7 @@ Go to **APIs & Services → Library**, search and click **Enable** for each:
 ## 3. Configure OAuth Consent Screen (Google Auth Platform)
 1. Go to **Google Auth Platform** (or **APIs & Services → OAuth consent screen**).
 2. Choose **External** user type.
-3. Fill in App name (e.g. `OrderVault`) and your support email.
+3. Fill in App name (e.g. `Track My Order`) and your support email.
 4. Under **Data Access / Scopes**, add these 3 **non-sensitive** scopes:
    - `https://www.googleapis.com/auth/drive.file`
    - `https://www.googleapis.com/auth/userinfo.email`
@@ -43,8 +43,8 @@ Go to **APIs & Services → Library**, search and click **Enable** for each:
    - **API restrictions**: **Restrict key** → check **Google Picker API** only.
 3. Save and copy the **API Key**.
 
-## 6. Configure in OrderVault
+## 6. Configure in Track My Order
 Choose any of the following (GitHub Actions Variables recommended for zero-config multi-device access):
 - **Option A (GitHub Actions Variables — Recommended)**: In your GitHub repo **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY`, then deploy the `release` branch.
-- **Option B (In-App Settings)**: Open OrderVault → **Google Config** → paste Client ID & API Key (saved locally in browser `localStorage`).
+- **Option B (In-App Settings)**: Open Track My Order → **Google Config** → paste Client ID & API Key (saved locally in browser `localStorage`).
 - **Option C (Local `.env.local`)**: Copy `.env.example` to `.env.local` and fill both variables.
