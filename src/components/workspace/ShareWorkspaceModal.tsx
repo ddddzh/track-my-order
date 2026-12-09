@@ -20,10 +20,12 @@ import {
 import {
   createDrivePermission,
   deleteDrivePermission,
+  DriveApiError,
   listDrivePermissions,
   updateDrivePermissionRole,
   type DrivePermission,
 } from '../../lib/google/driveClient';
+import { syncCompanionFolderPermissions } from '../../lib/google/shareSync';
 import {
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
@@ -305,6 +307,9 @@ export function ShareWorkspaceModal() {
     const succeeded: string[] = [];
     const failedEmails: string[] = [];
     const errorMessages: string[] = [];
+    const companionWarnings: string[] = [];
+    const expectedParentFolderId =
+      targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
 
     for (const email of parsedEmailResult.valid) {
       try {
@@ -314,17 +319,20 @@ export function ShareWorkspaceModal() {
           sendNotificationEmail,
           emailMessage: inviteMessage,
         });
-        // For non-dedicated flat DBs, silently grant matching access to app-owned images/ & attachments/
-        // subfolders so collaborators can view/upload media without touching the parent directory.
-        for (const companionId of sharePlan.companionFolderIds) {
-          try {
-            await createDrivePermission(companionId, {
-              emailAddress: email,
-              role,
-              sendNotificationEmail: false,
-            });
-          } catch {
-            // Best-effort for companion folders
+        // R1 + S1 + S2: For non-dedicated flat DBs, verify and grant matching access to app-owned
+        // images/ & attachments/ subfolders; surface any sync failure instead of swallowing it.
+        if (sharePlan.targetType === 'sheet' && sharePlan.companionFolderIds.length > 0) {
+          const syncRes = await syncCompanionFolderPermissions({
+            action: 'grant',
+            companionFolderIds: sharePlan.companionFolderIds,
+            emailAddress: email,
+            role,
+            expectedParentFolderId,
+          });
+          if (syncRes.failedFolders.length > 0) {
+            companionWarnings.push(
+              fmt(dict.shareModal.companionSyncWarnGrant, { email }),
+            );
           }
         }
         succeeded.push(email);
@@ -348,11 +356,23 @@ export function ShareWorkspaceModal() {
       await fetchPermissions();
     }
 
-    if (errorMessages.length > 0) {
-      setInviteError(errorMessages.join(' · '));
+    const combinedWarnings = [...errorMessages, ...companionWarnings];
+    if (combinedWarnings.length > 0) {
+      setInviteError(combinedWarnings.join(' · '));
     }
 
     setSubmittingInvite(false);
+  };
+
+  const formatMemberActionError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (
+      (err instanceof DriveApiError && err.status === 403) ||
+      /inherited|cannotModifyInherited/i.test(raw)
+    ) {
+      return `${dict.shareModal.inheritedActionError} (${raw})`;
+    }
+    return raw;
   };
 
   const handleRoleUpdate = async (perm: DrivePermission, nextRole: 'reader' | 'writer') => {
@@ -364,8 +384,27 @@ export function ShareWorkspaceModal() {
       setPermissions((prev) =>
         prev.map((item) => (item.id === perm.id ? { ...item, ...updated } : item)),
       );
+      // R1: Synchronize role changes to companion images/ & attachments/ subfolders on flat DBs
+      if (
+        sharePlan.targetType === 'sheet' &&
+        sharePlan.companionFolderIds.length > 0 &&
+        perm.emailAddress
+      ) {
+        const expectedParentFolderId =
+          targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
+        const syncRes = await syncCompanionFolderPermissions({
+          action: 'update',
+          companionFolderIds: sharePlan.companionFolderIds,
+          emailAddress: perm.emailAddress,
+          role: nextRole,
+          expectedParentFolderId,
+        });
+        if (syncRes.failedFolders.length > 0) {
+          setMemberActionError(dict.shareModal.companionSyncWarnMutate);
+        }
+      }
     } catch (err) {
-      setMemberActionError(err instanceof Error ? err.message : String(err));
+      setMemberActionError(formatMemberActionError(err));
     } finally {
       setBusyPermissionId(null);
     }
@@ -379,8 +418,26 @@ export function ShareWorkspaceModal() {
       await deleteDrivePermission(shareTargetId, perm.id);
       setPermissions((prev) => prev.filter((item) => item.id !== perm.id));
       setConfirmRemoveId(null);
+      // R1: Revoke access on companion images/ & attachments/ subfolders too so invoices/receipts aren't left exposed
+      if (
+        sharePlan.targetType === 'sheet' &&
+        sharePlan.companionFolderIds.length > 0 &&
+        perm.emailAddress
+      ) {
+        const expectedParentFolderId =
+          targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
+        const syncRes = await syncCompanionFolderPermissions({
+          action: 'remove',
+          companionFolderIds: sharePlan.companionFolderIds,
+          emailAddress: perm.emailAddress,
+          expectedParentFolderId,
+        });
+        if (syncRes.failedFolders.length > 0) {
+          setMemberActionError(dict.shareModal.companionSyncWarnMutate);
+        }
+      }
     } catch (err) {
-      setMemberActionError(err instanceof Error ? err.message : String(err));
+      setMemberActionError(formatMemberActionError(err));
     } finally {
       setBusyPermissionId(null);
     }
