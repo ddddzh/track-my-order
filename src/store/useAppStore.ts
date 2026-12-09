@@ -13,6 +13,7 @@ import type {
 import {
   consumeOAuthRedirectHash,
   getCachedSession,
+  isIosStandalonePwa,
   preloadGisScript,
   requestGoogleAccessToken,
   signOutGoogle,
@@ -28,9 +29,14 @@ import {
   saveApplicationsFolder,
   type SavedApplicationsFolder,
 } from '../lib/google/config';
-import { ensureApplicationsFolder, findApplicationsFolder } from '../lib/google/driveClient';
+import {
+  ensureApplicationsFolder,
+  findApplicationsFolder,
+  tagApplicationsFolder,
+} from '../lib/google/driveClient';
 import {
   buildWorkspaceHash,
+  buildWorkspaceLinkParams,
   consumePendingWorkspaceLink,
   parseWorkspaceLinkFromLocation,
   savePendingWorkspaceLink,
@@ -38,9 +44,7 @@ import {
 } from '../lib/workspaceUrl';
 import {
   createDemoWorkspaceDescriptor,
-  createGoogleFolderWorkspace,
   createGoogleWorkspace,
-  createQuickGoogleFolderWorkspace,
   DEMO_WORKSPACE_ID,
   listGoogleAppWorkspaces,
   loadDemoSnapshot,
@@ -89,9 +93,10 @@ export interface OrderFocusTarget {
 
 export interface AccessBlockedState {
   link: WorkspaceLinkParams;
+  code: 'NO_ACCESS' | 'NOT_FOUND' | 'READ_ONLY_UNINIT';
   status: number;
   rawMessage: string;
-  triedUnlock: boolean;
+  unlockAttempt: 'none' | 'empty_or_cancelled' | 'picked_still_blocked';
 }
 
 interface AppState {
@@ -150,8 +155,8 @@ interface AppState {
   signInWithGoogle: (preferRedirect?: boolean) => Promise<void>;
   reconnectGoogle: () => Promise<void>;
   signOut: () => void;
-  refreshDiscoveredWorkspaces: () => Promise<void>;
-  refreshApplicationsFolder: () => Promise<void>;
+  refreshDiscoveredWorkspaces: (knownAppsFolder?: SavedApplicationsFolder | null) => Promise<void>;
+  refreshApplicationsFolder: () => Promise<SavedApplicationsFolder | null>;
   bindExistingApplicationsFolder: () => Promise<void>;
   openDemoWorkspace: () => void;
   resetDemoWorkspace: () => void;
@@ -161,14 +166,8 @@ interface AppState {
     folderName: string;
     includeReadme?: boolean;
   }) => Promise<void>;
-  createWorkspaceInPickedFolder: (
-    customName?: string,
-    createSubfolderNamed?: boolean,
-  ) => Promise<void>;
-  createQuickWorkspaceFolder: (folderName: string) => Promise<void>;
   openWorkspaceViaPicker: () => Promise<void>;
   openGoogleWorkspaceByLink: (link: WorkspaceLinkParams) => Promise<void>;
-  openGoogleWorkspaceById: (spreadsheetId: string) => Promise<void>;
   unlockBlockedWorkspaceViaPicker: () => Promise<void>;
   renameWorkspace: (ws: WorkspaceDescriptor, newName: string) => Promise<boolean>;
   moveWorkspaceToApplications: (ws: WorkspaceDescriptor) => Promise<boolean>;
@@ -368,10 +367,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             : getDict().messages.signedInOk,
         });
         const savedPending = consumePendingWorkspaceLink() || urlLink;
-        await Promise.all([
-          get().refreshDiscoveredWorkspaces(),
-          get().refreshApplicationsFolder(),
-        ]);
+        const appsFolder = await get().refreshApplicationsFolder();
+        await get().refreshDiscoveredWorkspaces(appsFolder);
         if (savedPending) {
           if (savedPending.sheetId === DEMO_WORKSPACE_ID) {
             get().openDemoWorkspace();
@@ -403,11 +400,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       isAuthenticated: true,
       userProfile: cached.profile,
       sessionExpired: false,
+      applicationsFolder: getSavedApplicationsFolder(cached.profile?.email),
     });
-    await Promise.all([
-      get().refreshDiscoveredWorkspaces(),
-      get().refreshApplicationsFolder(),
-    ]);
+    const appsFolder = await get().refreshApplicationsFolder();
+    await get().refreshDiscoveredWorkspaces(appsFolder);
 
     if (urlLink) {
       await get().openGoogleWorkspaceByLink(urlLink);
@@ -417,7 +413,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   signInWithGoogle: async (preferRedirect = false) => {
     const currentPending = get().pendingLink;
     if (currentPending) {
-      savePendingWorkspaceLink(currentPending);
+      savePendingWorkspaceLink(currentPending, {
+        persistAcrossRedirect: preferRedirect || isIosStandalonePwa(),
+      });
     }
     set({ busyMessage: getDict().messages.connectingGoogle, errorMessage: null });
     try {
@@ -431,14 +429,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         userProfile: profile,
         sessionExpired: false,
         accessBlocked: null,
+        applicationsFolder: getSavedApplicationsFolder(profile?.email),
         toastMessage: profile
           ? fmt(getDict().messages.signedInAs, { email: profile.email })
           : getDict().messages.signedInOk,
       });
-      await Promise.all([
-        get().refreshDiscoveredWorkspaces(),
-        get().refreshApplicationsFolder(),
-      ]);
+      const appsFolder = await get().refreshApplicationsFolder();
+      await get().refreshDiscoveredWorkspaces(appsFolder);
       const nextLink = get().pendingLink || consumePendingWorkspaceLink();
       if (nextLink) {
         savePendingWorkspaceLink(null);
@@ -490,7 +487,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       snapshot: null,
       pendingLink: null,
       accessBlocked: null,
-      applicationsFolder: getSavedApplicationsFolder(),
+      applicationsFolder: null,
       shareModalOpen: false,
       shareTargetWorkspace: null,
       selectedOrderId: null,
@@ -501,9 +498,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  refreshDiscoveredWorkspaces: async () => {
+  refreshDiscoveredWorkspaces: async (knownAppsFolder) => {
     try {
-      const discovered = await listGoogleAppWorkspaces();
+      const email = get().userProfile?.email;
+      const discovered = await listGoogleAppWorkspaces(email, knownAppsFolder);
       set({ discoveredWorkspaces: discovered, recentWorkspaces: loadRecentWorkspaces() });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -512,13 +510,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshApplicationsFolder: async () => {
+    const email = get().userProfile?.email;
     try {
-      const found = await findApplicationsFolder();
-      set({
-        applicationsFolder: found ? { id: found.id, name: found.name } : null,
-      });
+      const found = await findApplicationsFolder(email);
+      const next = found ? { id: found.id, name: found.name } : null;
+      set({ applicationsFolder: next });
+      return next;
     } catch {
-      set({ applicationsFolder: getSavedApplicationsFolder() });
+      const cached = getSavedApplicationsFolder(email);
+      set({ applicationsFolder: cached });
+      return cached;
     }
   },
 
@@ -529,8 +530,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!picked) {
         return;
       }
+      const email = get().userProfile?.email;
       const bound: SavedApplicationsFolder = { id: picked.id, name: picked.name };
-      saveApplicationsFolder(bound);
+      // M1: Best-effort tag picked folder with public `properties` + private `appProperties`
+      // so other devices and serverless apps can also auto-discover it
+      try {
+        await tagApplicationsFolder(picked.id);
+      } catch {
+        // Ignore if user lacks metadata edit permission on the bound folder
+      }
+      saveApplicationsFolder(bound, email);
       set({
         applicationsFolder: bound,
         toastMessage: fmt(getDict().messages.boundAppsFolder, { name: picked.name }),
@@ -581,16 +590,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       errorMessage: null,
     });
     try {
-      const { workspace, snapshot, parentFolder } = await createGoogleWorkspace(options);
-      setBrowserHash(
-        buildWorkspaceHash({
-          sheetId: workspace.id,
-          folderId: workspace.rootFolderId,
-          imagesFolderId: workspace.imagesFolderId,
-          attachmentsFolderId: workspace.attachmentsFolderId,
-          name: workspace.rootFolderName || workspace.name,
-        }),
-      );
+      const email = get().userProfile?.email;
+      const { workspace, snapshot, parentFolder } = await createGoogleWorkspace({
+        ...options,
+        accountEmail: email,
+      });
+      setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(workspace, snapshot.meta)));
+      const nextApps =
+        options.locationMode === 'applications' ? parentFolder : get().applicationsFolder;
       set({
         activeWorkspace: workspace,
         snapshot,
@@ -602,99 +609,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeShipmentId: null,
         activeReturnId: null,
         recentWorkspaces: loadRecentWorkspaces(),
-        applicationsFolder:
-          options.locationMode === 'applications' ? parentFolder : get().applicationsFolder,
+        applicationsFolder: nextApps,
         toastMessage: fmt(getDict().messages.createdDb, { name: workspace.name }),
       });
-      await get().refreshDiscoveredWorkspaces();
-    } catch (err) {
-      const { message, isSessionExpired } = handleErrorMessage(err);
-      set({ errorMessage: message, sessionExpired: isSessionExpired });
-    } finally {
-      set({ busyMessage: null });
-    }
-  },
-
-  createWorkspaceInPickedFolder: async (customName?: string, createSubfolderNamed = false) => {
-    set({ busyMessage: getDict().messages.pickingFolder, errorMessage: null });
-    try {
-      const folder = await pickDriveFolder();
-      if (!folder) {
-        set({ busyMessage: null });
-        return;
-      }
-
-      const trimmedName = (customName ?? '').trim();
-      const subfolderLabel = trimmedName || DEFAULT_DB_FOLDER_NAME;
-      const targetDisplayName = createSubfolderNamed
-        ? `${folder.name}/${subfolderLabel}`
-        : folder.name;
-
-      set({
-        busyMessage: fmt(getDict().messages.initializingFolder, { name: targetDisplayName }),
-      });
-      const { workspace, snapshot } = await createGoogleFolderWorkspace({
-        rootFolderId: folder.id,
-        rootFolderName: folder.name,
-        databaseName: customName,
-        createSubfolderNamed,
-      });
-
-      setBrowserHash(
-        buildWorkspaceHash({
-          sheetId: workspace.id,
-          folderId: workspace.rootFolderId,
-          imagesFolderId: workspace.imagesFolderId,
-          attachmentsFolderId: workspace.attachmentsFolderId,
-          name: workspace.rootFolderName || workspace.name,
-        }),
-      );
-      set({
-        activeWorkspace: workspace,
-        snapshot,
-        activeTab: 'inbox',
-        pendingLink: null,
-        accessBlocked: null,
-        recentWorkspaces: loadRecentWorkspaces(),
-        toastMessage: fmt(getDict().messages.createdDbInFolder, { name: targetDisplayName }),
-      });
-      await get().refreshDiscoveredWorkspaces();
-    } catch (err) {
-      const { message, isSessionExpired } = handleErrorMessage(err);
-      set({ errorMessage: message, sessionExpired: isSessionExpired });
-    } finally {
-      set({ busyMessage: null });
-    }
-  },
-
-  createQuickWorkspaceFolder: async (folderName: string) => {
-    set({
-      busyMessage: fmt(getDict().messages.creatingQuickFolder, {
-        name: folderName || DEFAULT_DB_FOLDER_NAME,
-      }),
-      errorMessage: null,
-    });
-    try {
-      const { workspace, snapshot } = await createQuickGoogleFolderWorkspace(folderName);
-      setBrowserHash(
-        buildWorkspaceHash({
-          sheetId: workspace.id,
-          folderId: workspace.rootFolderId,
-          imagesFolderId: workspace.imagesFolderId,
-          attachmentsFolderId: workspace.attachmentsFolderId,
-          name: workspace.rootFolderName || workspace.name,
-        }),
-      );
-      set({
-        activeWorkspace: workspace,
-        snapshot,
-        activeTab: 'inbox',
-        pendingLink: null,
-        accessBlocked: null,
-        recentWorkspaces: loadRecentWorkspaces(),
-        toastMessage: fmt(getDict().messages.createdQuickDb, { name: workspace.name }),
-      });
-      await get().refreshDiscoveredWorkspaces();
+      await get().refreshDiscoveredWorkspaces(nextApps);
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -715,13 +633,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const known =
         discoveredWorkspaces.find((w) => w.id === file.id) ||
         recentWorkspaces.find((w) => w.id === file.id);
-      await get().openGoogleWorkspaceByLink({
-        sheetId: file.id,
-        folderId: known?.rootFolderId,
-        imagesFolderId: known?.imagesFolderId,
-        attachmentsFolderId: known?.attachmentsFolderId,
-        name: known?.rootFolderName || known?.name || file.name,
-      });
+      await get().openGoogleWorkspaceByLink(
+        known
+          ? buildWorkspaceLinkParams(known)
+          : { sheetId: file.id, name: file.name },
+      );
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -737,17 +653,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       pendingLink: link,
     });
     try {
-      const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link);
+      const email = get().userProfile?.email;
+      const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link, email);
       savePendingWorkspaceLink(null);
-      setBrowserHash(
-        buildWorkspaceHash({
-          sheetId: workspace.id,
-          folderId: workspace.rootFolderId,
-          imagesFolderId: workspace.imagesFolderId,
-          attachmentsFolderId: workspace.attachmentsFolderId,
-          name: workspace.rootFolderName || workspace.name,
-        }),
-      );
+      setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(workspace, snapshot.meta)));
       set({
         activeWorkspace: workspace,
         snapshot,
@@ -767,9 +676,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({
           accessBlocked: {
             link: err.link,
+            code: err.code,
             status: err.status,
             rawMessage: err.message,
-            triedUnlock: false,
+            unlockAttempt: 'none',
           },
           activeWorkspace: null,
           snapshot: null,
@@ -783,22 +693,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       set({ busyMessage: null });
     }
-  },
-
-  openGoogleWorkspaceById: async (spreadsheetId: string) => {
-    const { activeWorkspace, discoveredWorkspaces, recentWorkspaces } = get();
-    const known =
-      (activeWorkspace?.id === spreadsheetId ? activeWorkspace : undefined) ||
-      discoveredWorkspaces.find((w) => w.id === spreadsheetId) ||
-      recentWorkspaces.find((w) => w.id === spreadsheetId);
-
-    await get().openGoogleWorkspaceByLink({
-      sheetId: spreadsheetId,
-      folderId: known?.rootFolderId,
-      imagesFolderId: known?.imagesFolderId,
-      attachmentsFolderId: known?.attachmentsFolderId,
-      name: known?.rootFolderName || known?.name,
-    });
   },
 
   unlockBlockedWorkspaceViaPicker: async () => {
@@ -824,12 +718,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         const stillBlocked = get().accessBlocked;
         if (stillBlocked) {
           set({
-            accessBlocked: { ...stillBlocked, triedUnlock: true },
+            accessBlocked: { ...stillBlocked, unlockAttempt: 'picked_still_blocked' },
           });
         }
       } else {
         set({
-          accessBlocked: { ...blocked, triedUnlock: true },
+          accessBlocked: { ...blocked, unlockAttempt: 'empty_or_cancelled' },
         });
       }
     } catch (err) {
@@ -848,15 +742,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = await renameGoogleWorkspace(ws, clean);
       const isCurrent = get().activeWorkspace?.id === ws.id;
       if (isCurrent) {
-        setBrowserHash(
-          buildWorkspaceHash({
-            sheetId: updated.id,
-            folderId: updated.rootFolderId,
-            imagesFolderId: updated.imagesFolderId,
-            attachmentsFolderId: updated.attachmentsFolderId,
-            name: updated.rootFolderName || updated.name,
-          }),
-        );
+        setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(updated, get().snapshot?.meta)));
       }
       set({
         activeWorkspace: isCurrent ? updated : get().activeWorkspace,
@@ -881,7 +767,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   moveWorkspaceToApplications: async (ws) => {
     set({ busyMessage: getDict().messages.movingDb, errorMessage: null });
     try {
-      const apps = await ensureApplicationsFolder();
+      const email = get().userProfile?.email;
+      const apps = await ensureApplicationsFolder(email);
       const target = { id: apps.id, name: apps.name };
       const updated = await moveGoogleWorkspace(ws, target);
       const isCurrent = get().activeWorkspace?.id === ws.id;
@@ -990,7 +877,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ snapshot: loadDemoSnapshot(), toastMessage: getDict().messages.refreshed });
       return;
     }
-    await get().openGoogleWorkspaceById(ws.id);
+    await get().openGoogleWorkspaceByLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta));
   },
 
   closeWorkspace: () => {
@@ -1233,13 +1120,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           };
           if (nextWorkspace.mode === 'google') {
             setBrowserHash(
-              buildWorkspaceHash({
-                sheetId: nextWorkspace.id,
-                folderId: nextWorkspace.rootFolderId,
-                imagesFolderId: nextWorkspace.imagesFolderId,
-                attachmentsFolderId: nextWorkspace.attachmentsFolderId,
-                name: nextWorkspace.rootFolderName || nextWorkspace.name,
-              }),
+              buildWorkspaceHash(buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta)),
             );
           }
         }

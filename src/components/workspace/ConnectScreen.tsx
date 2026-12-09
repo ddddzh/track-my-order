@@ -28,6 +28,7 @@ import {
 } from '../../lib/google/config';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { pickDriveFolder } from '../../lib/google/picker';
+import { buildWorkspaceLinkParams } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { AccessBlockedView } from './AccessBlockedView';
@@ -120,13 +121,7 @@ export function ConnectScreen() {
   };
 
   const handleOpenWorkspaceRow = (ws: WorkspaceDescriptor) => {
-    void openGoogleWorkspaceByLink({
-      sheetId: ws.id,
-      folderId: ws.rootFolderId,
-      imagesFolderId: ws.imagesFolderId,
-      attachmentsFolderId: ws.attachmentsFolderId,
-      name: ws.rootFolderName || ws.name,
-    });
+    void openGoogleWorkspaceByLink(buildWorkspaceLinkParams(ws));
   };
 
   return (
@@ -303,7 +298,7 @@ export function ConnectScreen() {
                   <button
                     type="button"
                     disabled={Boolean(busyMessage)}
-                    onClick={refreshDiscoveredWorkspaces}
+                    onClick={() => void refreshDiscoveredWorkspaces()}
                     className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#007AFF] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3 w-3" />
@@ -318,10 +313,9 @@ export function ConnectScreen() {
                     </div>
                   ) : (
                     mergedWorkspaces.map((ws) => {
-                      const isInApps =
-                        Boolean(
-                          applicationsFolder?.id && ws.parentFolderId === applicationsFolder.id,
-                        ) || ws.parentFolderName === DEFAULT_APPLICATIONS_FOLDER_NAME;
+                      const isInApps = Boolean(
+                        applicationsFolder?.id && ws.parentFolderId === applicationsFolder.id,
+                      );
 
                       return (
                         <div

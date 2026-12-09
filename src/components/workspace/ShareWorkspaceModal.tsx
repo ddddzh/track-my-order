@@ -20,8 +20,6 @@ import {
 import {
   createDrivePermission,
   deleteDrivePermission,
-  getDriveFolderUrl,
-  getSpreadsheetEditUrl,
   listDrivePermissions,
   updateDrivePermissionRole,
   type DrivePermission,
@@ -29,6 +27,8 @@ import {
 import {
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
+  buildWorkspaceLinkParams,
+  getShareTargetPlan,
   type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
@@ -64,21 +64,27 @@ async function copyTextSafely(text: string): Promise<boolean> {
   }
 }
 
-function parseEmailList(raw: string): string[] {
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function parseEmailList(raw: string): { valid: string[]; invalid: string[] } {
   const parts = raw
     .split(/[,;\s]+/)
     .map((item) => item.trim())
     .filter(Boolean);
   const seen = new Set<string>();
-  const unique: string[] = [];
+  const valid: string[] = [];
+  const invalid: string[] = [];
   for (const email of parts) {
     const lower = email.toLowerCase();
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      unique.push(email);
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    if (BASIC_EMAIL_RE.test(email)) {
+      valid.push(email);
+    } else {
+      invalid.push(email);
     }
   }
-  return unique;
+  return { valid, invalid };
 }
 
 export function ShareWorkspaceModal() {
@@ -88,6 +94,7 @@ export function ShareWorkspaceModal() {
     shareTargetWorkspace,
     activeWorkspace,
     snapshot,
+    userProfile,
     closeShareModal,
   } = useAppStore();
 
@@ -97,43 +104,32 @@ export function ShareWorkspaceModal() {
   const isActiveTarget = Boolean(
     targetWs && activeWorkspace && targetWs.id === activeWorkspace.id,
   );
+  const targetMeta = isActiveTarget ? snapshot?.meta ?? null : null;
 
   const linkParams = useMemo<WorkspaceLinkParams | null>(() => {
     if (!targetWs || targetWs.mode !== 'google') return null;
-    const folderId =
-      targetWs.rootFolderId ||
-      (isActiveTarget ? snapshot?.meta.root_folder_id || undefined : undefined);
-    const imagesFolderId =
-      targetWs.imagesFolderId ||
-      (isActiveTarget ? snapshot?.meta.images_folder_id || undefined : undefined);
-    const attachmentsFolderId =
-      targetWs.attachmentsFolderId ||
-      (isActiveTarget ? snapshot?.meta.attachments_folder_id || undefined : undefined);
-    const name = targetWs.rootFolderName || targetWs.name;
-    return {
-      sheetId: targetWs.id,
-      folderId: folderId || undefined,
-      imagesFolderId: imagesFolderId || undefined,
-      attachmentsFolderId: attachmentsFolderId || undefined,
-      name: name || undefined,
-    };
-  }, [
-    targetWs,
-    isActiveTarget,
-    snapshot?.meta.root_folder_id,
-    snapshot?.meta.images_folder_id,
-    snapshot?.meta.attachments_folder_id,
-  ]);
+    return buildWorkspaceLinkParams(targetWs, targetMeta);
+  }, [targetWs, targetMeta]);
 
-  const dbName = targetWs?.rootFolderName || targetWs?.name || '';
+  const sharePlan = useMemo(() => {
+    if (!targetWs || targetWs.mode !== 'google') return null;
+    return getShareTargetPlan(targetWs, targetMeta);
+  }, [targetWs, targetMeta]);
+
+  const dbName = targetWs
+    ? targetWs.isDedicatedRootFolder
+      ? targetWs.rootFolderName || targetWs.name
+      : targetWs.name
+    : '';
   const appUrl = useMemo(() => (linkParams ? buildWorkspaceAppUrl(linkParams) : ''), [linkParams]);
-  const shareTargetId = linkParams ? linkParams.folderId || linkParams.sheetId : '';
-  const driveUrl = useMemo(() => {
-    if (!linkParams) return '';
-    return linkParams.folderId
-      ? getDriveFolderUrl(linkParams.folderId)
-      : getSpreadsheetEditUrl(linkParams.sheetId);
-  }, [linkParams]);
+  const shareTargetId = sharePlan?.primaryTargetId ?? '';
+  const driveUrl = sharePlan?.driveUrl ?? '';
+  const canManageSharing = targetWs
+    ? targetWs.canShare !== undefined
+      ? targetWs.canShare
+      : targetWs.canEdit
+    : false;
+  const currentUserEmail = (userProfile?.email ?? '').trim().toLowerCase();
 
   const [emailInput, setEmailInput] = useState('');
   const [role, setRole] = useState<'writer' | 'reader'>('writer');
@@ -197,7 +193,7 @@ export function ShareWorkspaceModal() {
   }, [isOpen, messageEdited, defaultInviteMessage]);
 
   const fetchPermissions = useCallback(async () => {
-    if (!shareTargetId) return;
+    if (!shareTargetId || !canManageSharing) return;
     setLoadingPermissions(true);
     setPermissionsUnavailable(false);
     setMemberActionError(null);
@@ -210,11 +206,15 @@ export function ShareWorkspaceModal() {
     } finally {
       setLoadingPermissions(false);
     }
-  }, [shareTargetId]);
+  }, [shareTargetId, canManageSharing]);
 
-  // Load Drive permissions on modal open
+  // Load Drive permissions on modal open (only when user can manage sharing)
   useEffect(() => {
-    if (!isOpen || !shareTargetId) return;
+    if (!isOpen || !shareTargetId || !canManageSharing) {
+      setPermissions([]);
+      setLoadingPermissions(false);
+      return;
+    }
     let cancelled = false;
     setLoadingPermissions(true);
     setPermissionsUnavailable(false);
@@ -239,11 +239,11 @@ export function ShareWorkspaceModal() {
     return () => {
       cancelled = true;
     };
-  }, [isOpen, shareTargetId]);
+  }, [isOpen, shareTargetId, canManageSharing]);
 
-  const parsedEmails = useMemo(() => parseEmailList(emailInput), [emailInput]);
+  const parsedEmailResult = useMemo(() => parseEmailList(emailInput), [emailInput]);
 
-  if (!isOpen || !targetWs || !linkParams) return null;
+  if (!isOpen || !targetWs || !linkParams || !sharePlan) return null;
 
   const triggerCopy = async (key: 'link' | 'message', value: string) => {
     const ok = await copyTextSafely(value);
@@ -286,7 +286,17 @@ export function ShareWorkspaceModal() {
 
   const handleGrantAccess = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!shareTargetId || parsedEmails.length === 0 || submittingInvite) return;
+    if (!shareTargetId || !canManageSharing || submittingInvite) return;
+    if (parsedEmailResult.invalid.length > 0) {
+      setInviteSuccess(null);
+      setInviteError(
+        fmt(dict.shareModal.invalidEmailsError, {
+          emails: parsedEmailResult.invalid.join(', '),
+        }),
+      );
+      return;
+    }
+    if (parsedEmailResult.valid.length === 0) return;
 
     setSubmittingInvite(true);
     setInviteSuccess(null);
@@ -296,7 +306,7 @@ export function ShareWorkspaceModal() {
     const failedEmails: string[] = [];
     const errorMessages: string[] = [];
 
-    for (const email of parsedEmails) {
+    for (const email of parsedEmailResult.valid) {
       try {
         await createDrivePermission(shareTargetId, {
           emailAddress: email,
@@ -304,6 +314,19 @@ export function ShareWorkspaceModal() {
           sendNotificationEmail,
           emailMessage: inviteMessage,
         });
+        // For non-dedicated flat DBs, silently grant matching access to app-owned images/ & attachments/
+        // subfolders so collaborators can view/upload media without touching the parent directory.
+        for (const companionId of sharePlan.companionFolderIds) {
+          try {
+            await createDrivePermission(companionId, {
+              emailAddress: email,
+              role,
+              sendNotificationEmail: false,
+            });
+          } catch {
+            // Best-effort for companion folders
+          }
+        }
         succeeded.push(email);
       } catch (err) {
         failedEmails.push(email);
@@ -453,7 +476,24 @@ export function ShareWorkspaceModal() {
             <span>{dict.shareModal.secDirectInvite}</span>
           </h3>
 
-          <form onSubmit={(e) => void handleGrantAccess(e)} className="ios-card space-y-3.5 p-4">
+          {sharePlan.targetType === 'sheet' && (
+            <div className="flex items-start gap-2 rounded-xl bg-[#FF9500]/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-[#9A5B00]">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#FF9500]" />
+              <span>{dict.shareModal.flatSheetOnlyNotice}</span>
+            </div>
+          )}
+
+          {!canManageSharing ? (
+            <div className="ios-card flex items-start gap-2.5 px-4 py-3.5 text-[12.5px] leading-relaxed text-[#6E6E73]">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#007AFF]" />
+              <span>{dict.shareModal.noSharePermissionNotice}</span>
+            </div>
+          ) : (
+            <>
+              <form
+                onSubmit={(e) => void handleGrantAccess(e)}
+                className="ios-card space-y-3.5 p-4"
+              >
             {/* Recipient Emails */}
             <div>
               <label
@@ -577,7 +617,10 @@ export function ShareWorkspaceModal() {
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={submittingInvite || parsedEmails.length === 0}
+              disabled={
+                submittingInvite ||
+                (parsedEmailResult.valid.length === 0 && parsedEmailResult.invalid.length === 0)
+              }
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#007AFF] px-4 py-3 text-[14px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.99] disabled:opacity-45"
             >
               {submittingInvite ? (
@@ -630,7 +673,19 @@ export function ShareWorkspaceModal() {
                 <div className="divide-y divide-black/[0.06]">
                   {permissions.map((perm) => {
                     const isOwner = perm.role === 'owner';
+                    const isOrganizer =
+                      perm.role === 'organizer' || perm.role === 'fileOrganizer';
+                    const isProtectedRole = isOwner || isOrganizer;
                     const isAnyone = perm.type === 'anyone';
+                    const isSelf = Boolean(
+                      currentUserEmail &&
+                        perm.emailAddress &&
+                        perm.emailAddress.trim().toLowerCase() === currentUserEmail,
+                    );
+                    const isInherited = Boolean(
+                      perm.permissionDetails?.some((detail) => detail.inherited === true),
+                    );
+                    const canMutateRow = !isProtectedRole && !isSelf && !isInherited;
                     const primaryLabel = isAnyone
                       ? dict.shareModal.anyoneRole
                       : perm.displayName || perm.emailAddress || perm.id;
@@ -640,10 +695,7 @@ export function ShareWorkspaceModal() {
                         : null;
                     const isRowBusy = busyPermissionId === perm.id;
                     const isConfirmingRemove = confirmRemoveId === perm.id;
-                    const isWriter =
-                      perm.role === 'writer' ||
-                      perm.role === 'organizer' ||
-                      perm.role === 'fileOrganizer';
+                    const isWriter = perm.role === 'writer' || isOrganizer;
 
                     return (
                       <div key={perm.id} className="px-3.5 py-3">
@@ -653,7 +705,7 @@ export function ShareWorkspaceModal() {
                               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${
                                 isAnyone
                                   ? 'bg-[#34C759]/12 text-[#1E8739]'
-                                  : isOwner
+                                  : isProtectedRole
                                     ? 'bg-[#FF9500]/12 text-[#B86800]'
                                     : 'bg-[#007AFF]/10 text-[#007AFF]'
                               }`}
@@ -665,8 +717,20 @@ export function ShareWorkspaceModal() {
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-[13.5px] font-semibold text-[#1C1C1E]">
-                                {primaryLabel}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-[13.5px] font-semibold text-[#1C1C1E]">
+                                  {primaryLabel}
+                                </span>
+                                {isSelf && (
+                                  <span className="rounded-full bg-[#007AFF]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#007AFF]">
+                                    {dict.shareModal.selfBadge}
+                                  </span>
+                                )}
+                                {isInherited && (
+                                  <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E6E73]">
+                                    {dict.shareModal.inheritedBadge}
+                                  </span>
+                                )}
                               </div>
                               {secondaryLabel && (
                                 <div className="truncate font-mono text-[11px] text-[#8E8E93]">
@@ -677,9 +741,21 @@ export function ShareWorkspaceModal() {
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {isOwner ? (
-                              <span className="rounded-full bg-[#FF9500]/12 px-2.5 py-1 text-[11px] font-semibold text-[#B86800]">
-                                {dict.shareModal.ownerRole}
+                            {!canMutateRow ? (
+                              <span
+                                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                                  isProtectedRole
+                                    ? 'bg-[#FF9500]/12 text-[#B86800]'
+                                    : 'bg-[#F2F2F7] text-[#6E6E73]'
+                                }`}
+                              >
+                                {isOwner
+                                  ? dict.shareModal.ownerRole
+                                  : isOrganizer
+                                    ? dict.shareModal.organizerRole
+                                    : isWriter
+                                      ? dict.app.readWrite
+                                      : dict.app.readOnly}
                               </span>
                             ) : (
                               <>
@@ -731,7 +807,7 @@ export function ShareWorkspaceModal() {
                           </div>
                         </div>
 
-                        {isConfirmingRemove && (
+                        {canMutateRow && isConfirmingRemove && (
                           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FF3B30]/[0.08] px-3 py-2 text-[12px]">
                             <span className="min-w-0 font-medium text-[#C62828]">
                               {fmt(dict.shareModal.removeMemberConfirm, {
@@ -777,6 +853,8 @@ export function ShareWorkspaceModal() {
               )}
             </div>
           </div>
+            </>
+          )}
         </section>
 
         {/* Section C: Alternative — Copy Message or Open Google Drive Web */}
@@ -824,7 +902,11 @@ export function ShareWorkspaceModal() {
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[13px] font-semibold text-[#007AFF] transition hover:bg-[#E5E5EA] active:scale-[0.99]"
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-              <span>{dict.shareModal.openDriveGuideBtn}</span>
+              <span>
+                {sharePlan.targetType === 'folder'
+                  ? dict.shareModal.openDriveGuideBtn
+                  : dict.shareModal.openSheetGuideBtn}
+              </span>
             </a>
 
             <p className="text-[12px] leading-relaxed text-[#6E6E73]">

@@ -24,6 +24,7 @@ export function WorkspaceManageModal({ workspace, onClose }: WorkspaceManageModa
   const { dict } = useI18n();
   const {
     applicationsFolder,
+    discoveredWorkspaces,
     busyMessage,
     renameWorkspace,
     moveWorkspaceToApplications,
@@ -48,16 +49,19 @@ export function WorkspaceManageModal({ workspace, onClose }: WorkspaceManageModa
 
   const isBusy = Boolean(busyMessage);
   const trimmedName = nameInput.trim();
-  const canRename = workspace.canEdit !== false;
-  const canTrash =
-    workspace.isOwner === true ||
-    (workspace.isOwner === undefined && workspace.canEdit && !workspace.isShared);
+  const canRename = workspace.canRename ?? workspace.canEdit;
+  const canMove = Boolean(
+    workspace.isDedicatedRootFolder && (workspace.canMove ?? workspace.isOwner === true),
+  );
+  const canTrash = workspace.canTrash ?? workspace.isOwner === true;
+  const isAutoDiscovered = discoveredWorkspaces.some((w) => w.id === workspace.id);
   const isAlreadyInApps = Boolean(
     applicationsFolder?.id && workspace.parentFolderId === applicationsFolder.id,
   );
-  const driveUrl = workspace.rootFolderId
-    ? getDriveFolderUrl(workspace.rootFolderId)
-    : getSpreadsheetEditUrl(workspace.id);
+  const driveUrl =
+    workspace.isDedicatedRootFolder && workspace.rootFolderId
+      ? getDriveFolderUrl(workspace.rootFolderId)
+      : getSpreadsheetEditUrl(workspace.id);
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,7 +178,7 @@ export function WorkspaceManageModal({ workspace, onClose }: WorkspaceManageModa
           </h3>
 
           <div className="ios-card space-y-3 p-4">
-            {workspace.isDedicatedRootFolder ? (
+            {canMove ? (
               <div className="space-y-2">
                 {!isAlreadyInApps && (
                   <button
@@ -223,70 +227,74 @@ export function WorkspaceManageModal({ workspace, onClose }: WorkspaceManageModa
         </section>
 
         {/* Section 3: Delete / Remove */}
-        <section>
-          <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            <AlertTriangle className="h-3.5 w-3.5 text-[#FF3B30]" />
-            <span>{dict.manageModal.secDanger}</span>
-          </h3>
+        {(canTrash || !isAutoDiscovered) && (
+          <section>
+            <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+              <AlertTriangle className="h-3.5 w-3.5 text-[#FF3B30]" />
+              <span>{dict.manageModal.secDanger}</span>
+            </h3>
 
-          <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-            {canTrash && (
-              <div className="space-y-3 p-4">
-                <p className="text-[12.5px] leading-relaxed text-[#6E6E73]">
-                  {workspace.isDedicatedRootFolder
-                    ? dict.manageModal.trashDbWarn
-                    : dict.manageModal.trashFlatWarn}
-                </p>
+            <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+              {canTrash && (
+                <div className="space-y-3 p-4">
+                  <p className="text-[12.5px] leading-relaxed text-[#6E6E73]">
+                    {workspace.isDedicatedRootFolder
+                      ? dict.manageModal.trashDbWarn
+                      : dict.manageModal.trashFlatWarn}
+                  </p>
 
-                {!confirmTrash ? (
+                  {!confirmTrash ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => setConfirmTrash(true)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#FF3B30]/10 px-4 py-2.5 text-[13.5px] font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/15 active:scale-[0.99] disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4 shrink-0" />
+                      <span>{dict.manageModal.trashDbBtn}</span>
+                    </button>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => setConfirmTrash(false)}
+                        className="rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[13.5px] font-semibold text-[#48484A] transition hover:bg-[#E5E5EA] disabled:opacity-50"
+                      >
+                        {dict.app.cancel}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleConfirmTrash()}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-[#FF3B30] px-3.5 py-2.5 text-[13.5px] font-semibold text-white shadow-sm transition hover:bg-[#E02E24] active:scale-[0.98] disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4 shrink-0" />
+                        <span>{dict.app.confirmDelete}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!isAutoDiscovered && (
+                <div className="space-y-2 p-4">
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => setConfirmTrash(true)}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#FF3B30]/10 px-4 py-2.5 text-[13.5px] font-semibold text-[#FF3B30] transition hover:bg-[#FF3B30]/15 active:scale-[0.99] disabled:opacity-50"
+                    onClick={handleRemoveRecent}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#F2F2F7] px-4 py-2.5 text-[13.5px] font-semibold text-[#48484A] transition hover:bg-[#E5E5EA] active:scale-[0.99] disabled:opacity-50"
                   >
-                    <Trash2 className="h-4 w-4 shrink-0" />
-                    <span>{dict.manageModal.trashDbBtn}</span>
+                    <span>{dict.manageModal.removeRecentBtn}</span>
                   </button>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => setConfirmTrash(false)}
-                      className="rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[13.5px] font-semibold text-[#48484A] transition hover:bg-[#E5E5EA] disabled:opacity-50"
-                    >
-                      {dict.app.cancel}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleConfirmTrash()}
-                      className="flex items-center justify-center gap-1.5 rounded-xl bg-[#FF3B30] px-3.5 py-2.5 text-[13.5px] font-semibold text-white shadow-sm transition hover:bg-[#E02E24] active:scale-[0.98] disabled:opacity-50"
-                    >
-                      <Trash2 className="h-4 w-4 shrink-0" />
-                      <span>{dict.app.confirmDelete}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-2 p-4">
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={handleRemoveRecent}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#F2F2F7] px-4 py-2.5 text-[13.5px] font-semibold text-[#48484A] transition hover:bg-[#E5E5EA] active:scale-[0.99] disabled:opacity-50"
-              >
-                <span>{dict.manageModal.removeRecentBtn}</span>
-              </button>
-              <p className="text-[12px] leading-relaxed text-[#8E8E93]">
-                {dict.manageModal.removeRecentDesc}
-              </p>
+                  <p className="text-[12px] leading-relaxed text-[#8E8E93]">
+                    {dict.manageModal.removeRecentDesc}
+                  </p>
+                </div>
+              )}
             </div>
-          </div>
-        </section>
+          </section>
+        )}
       </div>
     </SheetModal>
   );
