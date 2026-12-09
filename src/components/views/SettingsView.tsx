@@ -6,11 +6,14 @@ import {
   Database,
   ExternalLink,
   FileDown,
+  FolderCog,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   KeyRound,
   LogOut,
   RotateCcw,
+  Share2,
   Smartphone,
   Table2,
 } from 'lucide-react';
@@ -20,6 +23,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { DatabaseInspector } from '../workspace/DatabaseInspector';
 import { SetupGuidePanel } from '../workspace/SetupGuidePanel';
+import { WorkspaceManageModal } from '../workspace/WorkspaceManageModal';
 import { StatsPanel } from './StatsPanel';
 
 export function SettingsView() {
@@ -34,9 +38,11 @@ export function SettingsView() {
     closeWorkspace,
     resetDemoWorkspace,
     signOut,
+    openShareModal,
   } = useAppStore();
 
   const [subPage, setSubPage] = useState<'main' | 'stats' | 'inspector' | 'guide'>('main');
+  const [manageOpen, setManageOpen] = useState(false);
 
   if (!activeWorkspace || !snapshot) return null;
 
@@ -124,6 +130,28 @@ export function SettingsView() {
 
           {activeWorkspace.mode === 'google' && (
             <>
+              <button
+                type="button"
+                onClick={() => openShareModal(activeWorkspace)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] font-medium text-[#007AFF] hover:bg-black/[0.02]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Share2 className="h-4 w-4 text-[#007AFF]" />
+                  {dict.settings.shareDbRow}
+                </span>
+                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setManageOpen(true)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <FolderCog className="h-4 w-4 text-[#5856D6]" />
+                  {dict.settings.manageDbRow}
+                </span>
+                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              </button>
               <a
                 href={getSpreadsheetEditUrl(activeWorkspace.id)}
                 target="_blank"
@@ -136,9 +164,11 @@ export function SettingsView() {
                 </span>
                 <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
               </a>
-              {snapshot.meta.root_folder_id && (
+              {(snapshot.meta.root_folder_id || activeWorkspace.rootFolderId) && (
                 <a
-                  href={getDriveFolderUrl(snapshot.meta.root_folder_id)}
+                  href={getDriveFolderUrl(
+                    snapshot.meta.root_folder_id || activeWorkspace.rootFolderId || '',
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
@@ -146,6 +176,22 @@ export function SettingsView() {
                   <span className="flex items-center gap-2.5">
                     <FolderOpen className="h-4 w-4 text-[#FF9500]" />
                     {dict.settings.openRootFolder}
+                  </span>
+                  <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
+                </a>
+              )}
+              {(snapshot.meta.images_folder_id || activeWorkspace.imagesFolderId) && (
+                <a
+                  href={getDriveFolderUrl(
+                    snapshot.meta.images_folder_id || activeWorkspace.imagesFolderId || '',
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ImageIcon className="h-4 w-4 text-[#30B0C7]" />
+                    {dict.settings.openImagesFolder}
                   </span>
                   <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
                 </a>
@@ -313,6 +359,10 @@ export function SettingsView() {
           </div>
         </section>
       )}
+      <WorkspaceManageModal
+        workspace={manageOpen ? activeWorkspace : null}
+        onClose={() => setManageOpen(false)}
+      />
     </div>
   );
 }
