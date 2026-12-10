@@ -6,24 +6,32 @@ import {
   Database,
   ExternalLink,
   FileDown,
-  FolderCog,
+  FolderInput,
   FolderOpen,
   Globe,
   Image as ImageIcon,
+  Info,
   KeyRound,
   LogOut,
-  RotateCcw,
+  Pencil,
   Share2,
   Smartphone,
   Table2,
+  Trash2,
 } from 'lucide-react';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
+import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { DatabaseInspector } from '../workspace/DatabaseInspector';
 import { SetupGuidePanel } from '../workspace/SetupGuidePanel';
-import { WorkspaceManageModal } from '../workspace/WorkspaceManageModal';
+import {
+  WorkspaceDeleteModal,
+  WorkspaceMoveModal,
+  WorkspaceRenameModal,
+} from '../workspace/WorkspaceActionModals';
+import { WorkspaceInfoModal } from '../workspace/WorkspaceInfoModal';
 import { StatsPanel } from './StatsPanel';
 
 export function SettingsView() {
@@ -36,13 +44,15 @@ export function SettingsView() {
     setConfigModalOpen,
     setImportSheetOpen,
     closeWorkspace,
-    resetDemoWorkspace,
     signOut,
     openShareModal,
   } = useAppStore();
 
   const [subPage, setSubPage] = useState<'main' | 'stats' | 'inspector' | 'guide'>('main');
-  const [manageOpen, setManageOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
 
   if (!activeWorkspace || !snapshot) return null;
 
@@ -92,6 +102,17 @@ export function SettingsView() {
   }
 
   const iosPwa = isIosStandalonePwa();
+  const displayName = getWorkspaceDisplayName(activeWorkspace);
+  const isDedicatedFolder = Boolean(activeWorkspace.isDedicatedRootFolder);
+  const dedicatedRootFolderId = isDedicatedFolder
+    ? activeWorkspace.rootFolderId || snapshot.meta.root_folder_id || ''
+    : '';
+  const imagesFolderId = activeWorkspace.imagesFolderId || snapshot.meta.images_folder_id || '';
+  const canRename = activeWorkspace.canRename ?? activeWorkspace.canEdit;
+  const canMove = Boolean(
+    isDedicatedFolder && (activeWorkspace.canMove ?? activeWorkspace.isOwner === true),
+  );
+  const canTrash = activeWorkspace.canTrash ?? activeWorkspace.isOwner === true;
 
   return (
     <div className="space-y-6">
@@ -100,7 +121,7 @@ export function SettingsView() {
         <p className="mt-0.5 text-[14px] text-[#8E8E93]">{dict.settings.subtitle}</p>
       </div>
 
-      {/* Active Database Card */}
+      {/* Active Database Card — Split Direct Quick Entries */}
       <section>
         <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
           {dict.settings.secActiveDb}
@@ -109,14 +130,10 @@ export function SettingsView() {
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
             <div className="min-w-0">
               <div className="truncate text-[15px] font-semibold text-[#1C1C1E]">
-                {activeWorkspace.name}
+                {displayName}
               </div>
               <div className="mt-0.5 text-[12px] text-[#8E8E93]">
-                {activeWorkspace.mode === 'google'
-                  ? activeWorkspace.canEdit
-                    ? dict.settings.googleRw
-                    : dict.settings.googleRo
-                  : dict.settings.demoDesc}
+                {activeWorkspace.canEdit ? dict.settings.googleRw : dict.settings.googleRo}
               </div>
             </div>
             <button
@@ -132,26 +149,71 @@ export function SettingsView() {
             <>
               <button
                 type="button"
-                onClick={() => openShareModal(activeWorkspace)}
-                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] font-medium text-[#007AFF] hover:bg-black/[0.02]"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Share2 className="h-4 w-4 text-[#007AFF]" />
-                  {dict.settings.shareDbRow}
-                </span>
-                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setManageOpen(true)}
+                onClick={() => setInfoOpen(true)}
                 className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
               >
                 <span className="flex items-center gap-2.5">
-                  <FolderCog className="h-4 w-4 text-[#5856D6]" />
-                  {dict.settings.manageDbRow}
+                  <Info className="h-4 w-4 text-[#007AFF]" />
+                  <span>{dict.settings.infoDbRow}</span>
                 </span>
                 <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
               </button>
+
+              <button
+                type="button"
+                onClick={() => openShareModal(activeWorkspace)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Share2 className="h-4 w-4 text-[#007AFF]" />
+                  <span>{dict.settings.shareDbRow}</span>
+                </span>
+                <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              </button>
+
+              {canRename && (
+                <button
+                  type="button"
+                  onClick={() => setRenameOpen(true)}
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Pencil className="h-4 w-4 text-[#5856D6]" />
+                    <span>{dict.settings.renameDbRow}</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+                </button>
+              )}
+
+              {canMove && (
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(true)}
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FolderInput className="h-4 w-4 text-[#FF9500]" />
+                    <span>{dict.settings.moveDbRow}</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+                </button>
+              )}
+
+              {dedicatedRootFolderId && (
+                <a
+                  href={getDriveFolderUrl(dedicatedRootFolderId)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <FolderOpen className="h-4 w-4 text-[#FF9500]" />
+                    <span>{dict.settings.openRootFolder}</span>
+                  </span>
+                  <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
+                </a>
+              )}
+
               <a
                 href={getSpreadsheetEditUrl(activeWorkspace.id)}
                 target="_blank"
@@ -160,57 +222,40 @@ export function SettingsView() {
               >
                 <span className="flex items-center gap-2.5">
                   <Database className="h-4 w-4 text-[#34C759]" />
-                  {dict.settings.openSheetShare}
+                  <span>{dict.settings.openSheetShare}</span>
                 </span>
                 <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
               </a>
-              {(snapshot.meta.root_folder_id || activeWorkspace.rootFolderId) && (
+
+              {imagesFolderId && (
                 <a
-                  href={getDriveFolderUrl(
-                    snapshot.meta.root_folder_id || activeWorkspace.rootFolderId || '',
-                  )}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <FolderOpen className="h-4 w-4 text-[#FF9500]" />
-                    {dict.settings.openRootFolder}
-                  </span>
-                  <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
-                </a>
-              )}
-              {(snapshot.meta.images_folder_id || activeWorkspace.imagesFolderId) && (
-                <a
-                  href={getDriveFolderUrl(
-                    snapshot.meta.images_folder_id || activeWorkspace.imagesFolderId || '',
-                  )}
+                  href={getDriveFolderUrl(imagesFolderId)}
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
                 >
                   <span className="flex items-center gap-2.5">
                     <ImageIcon className="h-4 w-4 text-[#30B0C7]" />
-                    {dict.settings.openImagesFolder}
+                    <span>{dict.settings.openImagesFolder}</span>
                   </span>
                   <ExternalLink className="h-4 w-4 text-[#C7C7CC]" />
                 </a>
               )}
-            </>
-          )}
 
-          {activeWorkspace.mode === 'demo' && (
-            <button
-              type="button"
-              onClick={resetDemoWorkspace}
-              className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#007AFF] hover:bg-black/[0.02]"
-            >
-              <span className="flex items-center gap-2.5">
-                <RotateCcw className="h-4 w-4" />
-                {dict.settings.resetDemo}
-              </span>
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-            </button>
+              {canTrash && (
+                <button
+                  type="button"
+                  onClick={() => setTrashOpen(true)}
+                  className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/[0.04]"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Trash2 className="h-4 w-4" />
+                    <span>{dict.settings.trashDbRow}</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+                </button>
+              )}
+            </>
           )}
         </div>
       </section>
@@ -223,7 +268,7 @@ export function SettingsView() {
         <div className="ios-card flex items-center justify-between gap-3 px-4 py-3">
           <span className="flex items-center gap-2.5 text-[14px] font-medium text-[#1C1C1E]">
             <Globe className="h-4 w-4 text-[#007AFF]" />
-            {dict.app.language}
+            <span>{dict.app.language}</span>
           </span>
           <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
             <button
@@ -264,7 +309,7 @@ export function SettingsView() {
             >
               <span className="flex items-center gap-2.5">
                 <FileDown className="h-4 w-4 text-[#007AFF]" />
-                {dict.settings.importMarkdownRow}
+                <span>{dict.settings.importMarkdownRow}</span>
               </span>
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
             </button>
@@ -277,7 +322,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <BarChart3 className="h-4 w-4 text-[#5856D6]" />
-              {dict.settings.statsRow}
+              <span>{dict.settings.statsRow}</span>
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -289,7 +334,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <Table2 className="h-4 w-4 text-[#FF9500]" />
-              {dict.settings.inspectorRow}
+              <span>{dict.settings.inspectorRow}</span>
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -301,7 +346,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <KeyRound className="h-4 w-4 text-[#5856D6]" />
-              {dict.settings.gcpConfigRow}
+              <span>{dict.settings.gcpConfigRow}</span>
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -313,7 +358,7 @@ export function SettingsView() {
           >
             <span className="flex items-center gap-2.5">
               <BookOpen className="h-4 w-4 text-[#34C759]" />
-              {dict.settings.gcpGuideRow}
+              <span>{dict.settings.gcpGuideRow}</span>
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -354,14 +399,29 @@ export function SettingsView() {
               className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/10 px-3 py-1.5 text-[13px] font-semibold text-[#FF3B30]"
             >
               <LogOut className="h-3.5 w-3.5" />
-              {dict.settings.signOut}
+              <span>{dict.settings.signOut}</span>
             </button>
           </div>
         </section>
       )}
-      <WorkspaceManageModal
-        workspace={manageOpen ? activeWorkspace : null}
-        onClose={() => setManageOpen(false)}
+
+      {/* Split Focused Modals */}
+      <WorkspaceInfoModal
+        workspace={infoOpen ? activeWorkspace : null}
+        onClose={() => setInfoOpen(false)}
+      />
+      <WorkspaceRenameModal
+        workspace={renameOpen ? activeWorkspace : null}
+        onClose={() => setRenameOpen(false)}
+      />
+      <WorkspaceMoveModal
+        workspace={moveOpen ? activeWorkspace : null}
+        onClose={() => setMoveOpen(false)}
+      />
+      <WorkspaceDeleteModal
+        workspace={trashOpen ? activeWorkspace : null}
+        mode="trash"
+        onClose={() => setTrashOpen(false)}
       />
     </div>
   );

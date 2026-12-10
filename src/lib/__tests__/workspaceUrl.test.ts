@@ -7,8 +7,12 @@ import {
   buildWorkspaceLinkParams,
   buildWorkspaceReadmeContent,
   consumePendingWorkspaceLink,
+  decodeWorkspaceToken,
+  encodeWorkspaceToken,
   getPrimaryResourceInfo,
   getShareTargetPlan,
+  getWorkspaceDisplayName,
+  getWorkspaceLocationText,
   getWorkspaceResourceLinks,
   loadPendingWorkspaceLink,
   parseWorkspaceLinkFromLocation,
@@ -43,21 +47,25 @@ function createMemoryStorage(): Storage {
   };
 }
 
-describe('workspaceUrl builders & parsers', () => {
-  it('round-trips full workspace link params via buildWorkspaceAppUrl and parseWorkspaceLinkFromLocation', () => {
+describe('workspaceUrl compact token builders & backward-compatible parsers', () => {
+  it('encodes full workspace link params (including Unicode names) into a single #/open/<token> segment and round-trips cleanly', () => {
     const params: WorkspaceLinkParams = {
       sheetId: '1AbCdEf_GhIjKlMnOpQrStUvWxYz-012345',
       folderId: 'fld_root_98765',
       imagesFolderId: 'fld_img_12345',
       attachmentsFolderId: 'fld_att_67890',
-      name: 'Family Orders 2026',
+      name: '2026 家庭订单 Family Orders',
     };
 
     const url = buildWorkspaceAppUrl(
       params,
       'https://trackmyorder.app/order-tracker/?stale=1#old-hash',
     );
-    expect(url.startsWith('https://trackmyorder.app/order-tracker/#/open?')).toBe(true);
+    expect(url).toMatch(/^https:\/\/trackmyorder\.app\/order-tracker\/#\/open\/[A-Za-z0-9_-]+$/);
+    expect(url).not.toContain('?');
+    expect(url).not.toContain('&');
+    expect(url).not.toContain('sheet=');
+    expect(url).not.toContain('folder=');
     expect(url).not.toContain('stale=1');
     expect(url).not.toContain('old-hash');
 
@@ -66,7 +74,13 @@ describe('workspaceUrl builders & parsers', () => {
     expect(parsed).toEqual(params);
   });
 
-  it('round-trips minimal workspace link params and omits empty optional query keys', () => {
+  it('round-trips minimal workspace link params and trims empty optional fields in the compact token', () => {
+    const token = encodeWorkspaceToken({
+      sheetId: 'sheet_minimal_1',
+      folderId: '',
+      imagesFolderId: '   ',
+      name: '',
+    });
     const hash = buildWorkspaceHash({
       sheetId: 'sheet_minimal_1',
       folderId: '',
@@ -74,22 +88,44 @@ describe('workspaceUrl builders & parsers', () => {
       name: '',
     });
 
-    expect(hash).toBe('#/open?sheet=sheet_minimal_1');
+    expect(hash).toBe(`#/open/${token}`);
+    expect(decodeWorkspaceToken(token)).toEqual({ sheetId: 'sheet_minimal_1' });
     expect(parseWorkspaceLinkFromLocation(hash)).toEqual({
       sheetId: 'sheet_minimal_1',
     });
   });
 
-  it('parses legacy #/db/<sheetId> and #/db/demo-local routes', () => {
+  it('remains backward-compatible with legacy #/open?sheet=... query links and #/db/<sheetId> routes while rejecting removed demo-local', () => {
+    expect(
+      parseWorkspaceLinkFromLocation(
+        '#/open?sheet=1Sheet_Legacy_Query&folder=fld_legacy_1&img=img_1&att=att_1&name=Legacy+DB',
+      ),
+    ).toEqual({
+      sheetId: '1Sheet_Legacy_Query',
+      folderId: 'fld_legacy_1',
+      imagesFolderId: 'img_1',
+      attachmentsFolderId: 'att_1',
+      name: 'Legacy DB',
+    });
+
     expect(parseWorkspaceLinkFromLocation('#/db/1Sheet_Legacy-99')).toEqual({
       sheetId: '1Sheet_Legacy-99',
     });
-    expect(parseWorkspaceLinkFromLocation('#/db/demo-local')).toEqual({
-      sheetId: 'demo-local',
-    });
+
+    expect(parseWorkspaceLinkFromLocation('#/db/demo-local')).toBeNull();
+    expect(parseWorkspaceLinkFromLocation('#/open?sheet=demo-local')).toBeNull();
   });
 
-  it('supports query-string fallback (?sheet=... and ?db=...) when hash does not match', () => {
+  it('supports query-string fallback (?open=<token>, ?sheet=..., and ?db=...) when hash does not match', () => {
+    const token = encodeWorkspaceToken({
+      sheetId: 'sheet_from_qs_token',
+      folderId: 'fld_from_qs_token',
+    });
+    expect(parseWorkspaceLinkFromLocation('', `?open=${token}`)).toEqual({
+      sheetId: 'sheet_from_qs_token',
+      folderId: 'fld_from_qs_token',
+    });
+
     expect(
       parseWorkspaceLinkFromLocation(
         '',
@@ -108,17 +144,82 @@ describe('workspaceUrl builders & parsers', () => {
     });
   });
 
-  it('supports db alias inside #/open and rejects invalid or empty sheet IDs', () => {
+  it('supports db alias inside legacy #/open?... and rejects malformed tokens or invalid sheet IDs', () => {
     expect(parseWorkspaceLinkFromLocation('#/open?db=sheet_alias_42&folder=fld_42')).toEqual({
       sheetId: 'sheet_alias_42',
       folderId: 'fld_42',
     });
 
+    expect(parseWorkspaceLinkFromLocation('#/open/not_a_valid_v1_token')).toBeNull();
     expect(parseWorkspaceLinkFromLocation('#/open?sheet=')).toBeNull();
     expect(parseWorkspaceLinkFromLocation('#/open?sheet=bad/id..!')).toBeNull();
     expect(parseWorkspaceLinkFromLocation('#/db/bad$id!')).toBeNull();
     expect(parseWorkspaceLinkFromLocation('', '?sheet=not valid id')).toBeNull();
     expect(parseWorkspaceLinkFromLocation('', '')).toBeNull();
+  });
+});
+
+describe('getWorkspaceDisplayName & getWorkspaceLocationText accuracy', () => {
+  it('never displays the parent folder name as the DB name for standalone non-dedicated Sheets', () => {
+    const dedicated = {
+      name: '2026-Orders (DB)',
+      rootFolderName: '2026-Orders',
+      isDedicatedRootFolder: true,
+    };
+    expect(getWorkspaceDisplayName(dedicated)).toBe('2026-Orders');
+
+    const flatSheetInDocuments = {
+      name: 'My-Legacy-Orders',
+      rootFolderName: 'Documents',
+      isDedicatedRootFolder: false,
+    };
+    expect(getWorkspaceDisplayName(flatSheetInDocuments)).toBe('My-Legacy-Orders');
+  });
+
+  it('computes clean human-readable Drive location paths for folder DBs, standalone Sheets, and shared DBs', () => {
+    const appsFolder = { id: 'fld_apps_1', name: 'Applications' };
+    const labels = {
+      applicationsFolder: appsFolder,
+      myDriveLabel: 'My Drive',
+      sharedWithMeLabel: 'Shared with me',
+    };
+
+    expect(
+      getWorkspaceLocationText(
+        {
+          isDedicatedRootFolder: true,
+          parentFolderId: 'fld_apps_1',
+          parentFolderName: 'Applications',
+          isOwner: true,
+          isShared: false,
+        },
+        labels,
+      ),
+    ).toBe('My Drive / Applications');
+
+    expect(
+      getWorkspaceLocationText(
+        {
+          isDedicatedRootFolder: false,
+          rootFolderId: 'fld_docs',
+          rootFolderName: 'Documents',
+          isOwner: true,
+          isShared: false,
+        },
+        labels,
+      ),
+    ).toBe('My Drive / Documents');
+
+    expect(
+      getWorkspaceLocationText(
+        {
+          isDedicatedRootFolder: true,
+          isOwner: false,
+          isShared: true,
+        },
+        labels,
+      ),
+    ).toBe('Shared with me');
   });
 });
 
@@ -151,7 +252,7 @@ describe('getPrimaryResourceInfo', () => {
 });
 
 describe('H1 safe sharing & deep-link scope (dedicated folder vs flat legacy Sheet)', () => {
-  it('shares the dedicated root folder and emits folder= only when isDedicatedRootFolder is true', () => {
+  it('shares the dedicated root folder and encodes folderId only when isDedicatedRootFolder is true', () => {
     const dedicatedWs = {
       id: 'sheet_dedicated_1',
       name: 'Track-My-Order',
@@ -164,7 +265,9 @@ describe('H1 safe sharing & deep-link scope (dedicated folder vs flat legacy She
 
     const linkParams = buildWorkspaceLinkParams(dedicatedWs);
     expect(linkParams.folderId).toBe('fld_dedicated_root');
-    expect(buildWorkspaceHash(linkParams)).toContain('folder=fld_dedicated_root');
+    const hash = buildWorkspaceHash(linkParams);
+    expect(hash.startsWith('#/open/')).toBe(true);
+    expect(parseWorkspaceLinkFromLocation(hash)?.folderId).toBe('fld_dedicated_root');
 
     const plan = getShareTargetPlan(dedicatedWs);
     expect(plan).toEqual({
@@ -189,10 +292,11 @@ describe('H1 safe sharing & deep-link scope (dedicated folder vs flat legacy She
     const linkParams = buildWorkspaceLinkParams(flatWs);
     expect(linkParams.folderId).toBeUndefined();
     expect(linkParams.sheetId).toBe('sheet_flat_1');
+    expect(linkParams.name).toBe('Legacy Orders (DB)');
     expect(linkParams.imagesFolderId).toBe('fld_img_2');
     expect(linkParams.attachmentsFolderId).toBe('fld_att_2');
-    expect(buildWorkspaceHash(linkParams)).not.toContain('folder=');
-    expect(buildWorkspaceHash(linkParams)).not.toContain('fld_user_my_drive_parent');
+    const hash = buildWorkspaceHash(linkParams);
+    expect(parseWorkspaceLinkFromLocation(hash)?.folderId).toBeUndefined();
 
     const plan = getShareTargetPlan(flatWs);
     expect(plan).toEqual({

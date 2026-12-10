@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   clearSavedGoogleCredentials,
   getGoogleCredentials,
@@ -20,6 +20,7 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
   const [apiKey, setApiKey] = useState('');
   const [source, setSource] = useState<'env' | 'localStorage' | 'none'>('none');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showSteps, setShowSteps] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -27,6 +28,7 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
     setClientId(cfg.clientId);
     setApiKey(cfg.apiKey);
     setSource(cfg.source);
+    setShowSteps(!cfg.clientId || !cfg.apiKey);
   }, [open]);
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -101,52 +103,6 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
       }
     >
       <form id="google-config-form" onSubmit={handleSave} className="space-y-4">
-        <div className="rounded-2xl bg-[#34C759]/10 p-3.5 text-[12px] leading-relaxed text-[#146C2E]">
-          <div className="flex items-start gap-2">
-            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#34C759]" />
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="font-semibold">{dict.gcpModal.whitelistTitle}</p>
-              <p>{dict.gcpModal.whitelistDesc}</p>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-[#8E8E93]">JS Origin</div>
-                    <code className="block truncate font-mono text-[11px] text-[#1C1C1E]">
-                      {currentOrigin}
-                    </code>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyValue('origin', currentOrigin)}
-                    className="shrink-0 rounded-md bg-[#F2F2F7] px-2 py-1 text-[11px] font-semibold text-[#007AFF]"
-                  >
-                    {copiedKey === 'origin' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-medium text-[#8E8E93]">
-                      {dict.gcpModal.redirectHint}
-                    </div>
-                    <code className="block truncate font-mono text-[11px] text-[#1C1C1E]">
-                      {currentRedirectUri}
-                    </code>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyValue('redirect', currentRedirectUri)}
-                    className="shrink-0 rounded-md bg-[#F2F2F7] px-2 py-1 text-[11px] font-semibold text-[#007AFF]"
-                  >
-                    {copiedKey === 'redirect' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
         <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">
@@ -172,6 +128,98 @@ export function GoogleConfigModal({ open, onClose, onSaved }: GoogleConfigModalP
               className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
             />
           </div>
+        </div>
+
+        <div className="rounded-2xl bg-[#34C759]/10 p-3.5 text-[12px] leading-relaxed text-[#146C2E]">
+          <div className="flex items-start gap-2">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#34C759]" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="font-semibold">{dict.gcpModal.whitelistTitle}</p>
+              <p>{dict.gcpModal.whitelistDesc}</p>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-[#8E8E93]">JS Origin</div>
+                    <code className="block truncate font-mono text-[11px] text-[#1C1C1E]">
+                      {currentOrigin}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyValue('origin', currentOrigin)}
+                    className="shrink-0 rounded-md bg-[#F2F2F7] px-2 py-1 text-[11px] font-semibold text-[#007AFF]"
+                  >
+                    {copiedKey === 'origin' ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/90 px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-medium text-[#8E8E93]">
+                      {dict.gcpModal.redirectHint}
+                    </div>
+                    <code className="block truncate font-mono text-[11px] text-[#1C1C1E]">
+                      {currentRedirectUri}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyValue('redirect', currentRedirectUri)}
+                    className="shrink-0 rounded-md bg-[#F2F2F7] px-2 py-1 text-[11px] font-semibold text-[#007AFF]"
+                  >
+                    {copiedKey === 'redirect' ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Inline Expandable 5-Step Guide for Self-Hosters */}
+        <div>
+          <div className="flex items-center justify-between px-1">
+            <button
+              type="button"
+              onClick={() => setShowSteps((v) => !v)}
+              className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#007AFF]"
+            >
+              <span>{showSteps ? dict.gcpModal.hideStepsBtn : dict.gcpModal.showStepsBtn}</span>
+              {showSteps ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <a
+              href="https://console.cloud.google.com/apis/library"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#6E6E73] hover:text-[#1C1C1E]"
+            >
+              <span>{dict.gcpModal.openGcpConsole}</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+
+          {showSteps && (
+            <div className="ios-card mt-2.5 divide-y divide-black/[0.06] overflow-hidden text-[12px]">
+              {dict.guide.steps.map((step) => (
+                <div key={step.title} className="px-3.5 py-2.5">
+                  <div className="font-semibold text-[#1C1C1E]">{step.title}</div>
+                  <p className="mt-0.5 leading-relaxed text-[#6E6E73]">{step.body}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </form>
     </SheetModal>

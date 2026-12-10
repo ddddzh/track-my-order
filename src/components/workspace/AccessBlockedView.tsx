@@ -19,6 +19,7 @@ import {
 } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { SharedUnlockGuideSvg } from './OnboardingSvgGuides';
 
 async function copyTextSafely(text: string): Promise<boolean> {
   if (!text) return false;
@@ -141,6 +142,8 @@ export function AccessBlockedView() {
           </p>
         </div>
       </div>
+
+      {!prioritizeRequest && <SharedUnlockGuideSvg dbName={link.name} />}
 
       <button
         type="button"

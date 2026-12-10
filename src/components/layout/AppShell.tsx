@@ -12,6 +12,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { buildActionInbox } from '../../lib/statusEngine';
+import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore, type ActiveTab } from '../../store/useAppStore';
 
@@ -99,8 +100,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   ];
 
   const pageTitle = navItems.find((n) => n.id === activeTab)?.label ?? dict.app.name;
-  const workspaceDisplayName =
-    activeWorkspace.mode === 'demo' ? dict.messages.demoWorkspaceName : activeWorkspace.name;
+  const workspaceDisplayName = getWorkspaceDisplayName(activeWorkspace);
 
   return (
     <div className="flex min-h-screen bg-[#F2F2F7] text-[#1C1C1E]">
@@ -186,16 +186,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#3A3A3C]">
-                <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    activeWorkspace.mode === 'google' ? 'bg-[#34C759]' : 'bg-[#FF9500]'
-                  }`}
-                />
-                <span className="truncate">
-                  {activeWorkspace.mode === 'google'
-                    ? dict.nav.googleConnected
-                    : dict.nav.demoMode}
-                </span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-[#34C759]" />
+                <span className="truncate">{dict.nav.googleConnected}</span>
               </div>
               {!activeWorkspace.canEdit && (
                 <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#B25E00]">
