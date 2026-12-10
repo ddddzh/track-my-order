@@ -1,5 +1,9 @@
 import { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
+import {
+  getTokenExpiresInSeconds,
+  subscribeAuthStorageChanges,
+} from './lib/google/auth';
 import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
 import { useAppStore } from './store/useAppStore';
 import { AppShell } from './components/layout/AppShell';
@@ -20,6 +24,8 @@ export default function App() {
   const {
     activeTab,
     activeWorkspace,
+    isAuthenticated,
+    sessionExpired,
     newOrderSheetOpen,
     importSheetOpen,
     configModalOpen,
@@ -27,6 +33,8 @@ export default function App() {
     errorMessage,
     toastMessage,
     restoreSessionIfPresent,
+    checkSessionStatus,
+    syncAuthFromOtherTab,
     setNewOrderSheetOpen,
     setImportSheetOpen,
     setConfigModalOpen,
@@ -38,9 +46,61 @@ export default function App() {
     void restoreSessionIfPresent();
   }, [restoreSessionIfPresent]);
 
+  // Synchronize refreshed tokens & sign-outs across browser tabs
+  useEffect(() => {
+    return subscribeAuthStorageChanges({
+      onSessionRefreshed: (token) => syncAuthFromOtherTab({ kind: 'refreshed', token }),
+      onSignedOut: () => syncAuthFromOtherTab({ kind: 'signed_out' }),
+    });
+  }, [syncAuthFromOtherTab]);
+
+  // Re-check session status when returning to a backgrounded tab or window
+  useEffect(() => {
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        checkSessionStatus();
+      }
+    };
+    const handleFocus = () => checkSessionStatus();
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [checkSessionStatus]);
+
+  // Proactively mark session expired right when the 1-hour OAuth access token runs out
+  useEffect(() => {
+    if (!isAuthenticated || sessionExpired) return;
+    let timerId: number | null = null;
+    const schedule = () => {
+      const remainingSec = getTokenExpiresInSeconds();
+      if (remainingSec <= 0) {
+        checkSessionStatus();
+        return;
+      }
+      // Wake up right around the 15s expiry margin (capped at 60m to stay safe across timer clamping)
+      const delayMs = Math.min(remainingSec * 1000 + 1000, 60 * 60 * 1000);
+      timerId = window.setTimeout(() => {
+        checkSessionStatus();
+        if (useAppStore.getState().isAuthenticated && !useAppStore.getState().sessionExpired) {
+          schedule();
+        }
+      }, delayMs);
+    };
+    schedule();
+    return () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [isAuthenticated, sessionExpired, checkSessionStatus]);
+
   useEffect(() => {
     const handleHashChange = () => {
-      if (window.location.hash.includes('access_token=')) return;
+      const hash = window.location.hash;
+      if (hash.includes('access_token=') || (!hash.startsWith('#/') && hash.includes('error='))) {
+        return;
+      }
       const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
       if (!link) return;
       const state = useAppStore.getState();

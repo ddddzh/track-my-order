@@ -154,6 +154,9 @@ export const en = {
 
   connect: {
     continueGoogle: 'Continue with Google',
+    continueAsEmail: 'Continue as {email}',
+    useAnotherAccount: 'Use another Google account',
+    staySignedInHint: 'Auto-reconnect enabled for this browser',
     configureGoogleFirst: 'Set Up Google Cloud Credentials',
     iosPwaDetected: 'iOS Home Screen mode active',
     supportsMobile: 'Works on Desktop & iPhone Home Screen',
@@ -772,6 +775,9 @@ export const en = {
     pwaActive: 'Running in iOS Home Screen Standalone PWA mode',
     pwaHintTitle: 'Installable on iPhone Home Screen',
     pwaHintBody: 'In iPhone Safari tap Share → Add to Home Screen for the full-screen native experience. Standalone PWA mode automatically uses full-page OAuth redirect to bypass Safari popup blockers.',
+    secAccount: 'Google Account & Session',
+    staySignedInTitle: 'Keep signed in (Auto-reconnect)',
+    staySignedInDesc: 'Saves session across browser restarts and automatically renews after Google’s 1-hour OAuth token limit.',
     signOut: 'Sign Out',
   },
 
@@ -816,7 +822,7 @@ export const en = {
     sourceNone: 'Not configured',
     whitelistTitle: 'Required APIs & Authorized Origins',
     whitelistDesc: 'Enable Drive API, Sheets API, and Picker API, then add these entries to your OAuth Client:',
-    redirectHint: 'Redirect URI (Required for iPhone Safari PWA)',
+    redirectHint: 'Redirect URI (Required for auto-reconnect & iPhone PWA)',
     clientIdLabel: 'OAuth 2.0 Client ID (Web application)',
     apiKeyLabel: 'Google Picker API Key',
     showStepsBtn: 'Show 5-Step Setup Guide',
@@ -847,7 +853,7 @@ export const en = {
       },
       {
         title: '4. Create a Web OAuth 2.0 Client ID',
-        body: 'Add the exact JS Origin below (no repo subpath) AND add the Redirect URI below for iPhone Safari PWA sign-in.',
+        body: 'Add the exact JS Origin below (no repo subpath) AND add the Redirect URI below for automatic reconnect & iPhone Safari PWA sign-in.',
       },
       {
         title: '5. Create a Restricted API Key (for Google Picker)',
@@ -858,10 +864,13 @@ export const en = {
 
   messages: {
     connectingGoogle: 'Connecting to Google...',
+    autoReconnecting: 'Restoring Google session...',
     signedInAs: 'Signed in as {email}',
     signedInOk: 'Google authorized',
     reconnecting: 'Refreshing Google session...',
     sessionRefreshed: 'Google session renewed',
+    staySignedInOn: 'Auto-reconnect enabled for this browser',
+    staySignedInOff: 'Auto-reconnect disabled (session ends when tab closes)',
     signedOut: 'Signed out of Google',
     pickingFolder: 'Select a target Google Drive folder...',
     initializingFolder: 'Initializing Sheet & attachments/ in "{name}"...',

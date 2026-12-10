@@ -30,7 +30,7 @@ Go to **APIs & Services → Library**, search and click **Enable** for each:
 3. Under **Authorized JavaScript origins**, add:
    - Local dev: `http://localhost:5173`
    - GitHub Pages: `https://ddddzh.github.io` *(origin only — no repo path, no trailing slash)*
-4. *(Required for iPhone Safari Standalone PWA)* Under **Authorized redirect URIs**, add:
+4. *(Required for automatic silent reconnect after 1h & iPhone Safari Standalone PWA)* Under **Authorized redirect URIs**, add:
    - Local dev: `http://localhost:5173/`
    - GitHub Pages: `https://ddddzh.github.io/track-my-order/`
 5. Click **Create** and copy the **Client ID** (`123456789012-xxxx.apps.googleusercontent.com`).

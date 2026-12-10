@@ -41,8 +41,13 @@ export function SettingsView() {
     snapshot,
     isAuthenticated,
     userProfile,
+    staySignedIn,
+    sessionExpired,
+    busyMessage,
     setConfigModalOpen,
     setImportSheetOpen,
+    setStaySignedIn,
+    reconnectGoogle,
     closeWorkspace,
     signOut,
     openShareModal,
@@ -383,24 +388,68 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Account */}
+      {/* Account & Session */}
       {isAuthenticated && (
-        <section className="ios-card overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3.5">
-            <div className="min-w-0">
-              <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">
-                {userProfile?.name || 'Google'}
+        <section>
+          <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+            {dict.settings.secAccount}
+          </h2>
+          <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">
+                  {userProfile?.name || 'Google'}
+                </div>
+                <div className="truncate text-[12px] text-[#8E8E93]">{userProfile?.email}</div>
               </div>
-              <div className="truncate text-[12px] text-[#8E8E93]">{userProfile?.email}</div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {sessionExpired && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyMessage)}
+                    onClick={() => void reconnectGoogle()}
+                    className="rounded-full bg-[#FF9500]/15 px-3 py-1.5 text-[13px] font-semibold text-[#B25E00] disabled:opacity-50"
+                  >
+                    {dict.app.reconnect}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/10 px-3 py-1.5 text-[13px] font-semibold text-[#FF3B30]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{dict.settings.signOut}</span>
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={signOut}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/10 px-3 py-1.5 text-[13px] font-semibold text-[#FF3B30]"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>{dict.settings.signOut}</span>
-            </button>
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className="min-w-0">
+                <div className="text-[14px] font-medium text-[#1C1C1E]">
+                  {dict.settings.staySignedInTitle}
+                </div>
+                <p className="mt-0.5 text-[12px] leading-relaxed text-[#8E8E93]">
+                  {dict.settings.staySignedInDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={staySignedIn}
+                aria-label={dict.settings.staySignedInTitle}
+                onClick={() => setStaySignedIn(!staySignedIn)}
+                className={`relative inline-flex h-[28px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
+                  staySignedIn ? 'bg-[#34C759]' : 'bg-[#E5E5EA]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-[24px] w-[24px] transform rounded-full bg-white shadow-sm transition-transform ${
+                    staySignedIn ? 'translate-x-[20px]' : 'translate-x-[2px]'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </section>
       )}

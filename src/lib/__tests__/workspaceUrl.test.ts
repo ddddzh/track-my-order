@@ -9,15 +9,18 @@ import {
   consumePendingWorkspaceLink,
   decodeWorkspaceToken,
   encodeWorkspaceToken,
+  getLastWorkspaceLink,
   getPrimaryResourceInfo,
   getShareTargetPlan,
   getWorkspaceDisplayName,
   getWorkspaceLocationText,
   getWorkspaceResourceLinks,
+  LAST_WORKSPACE_KEY,
   loadPendingWorkspaceLink,
   parseWorkspaceLinkFromLocation,
   PENDING_LINK_KEY,
   PENDING_LINK_TTL_MS,
+  saveLastWorkspaceLink,
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
 } from '../workspaceUrl';
@@ -420,6 +423,42 @@ describe('pending workspace link storage across OAuth (TTL & storage scoping)', 
       id: 'fld_apps_bob',
       name: 'MyApps',
     });
+  });
+
+  it('persists and isolates last active workspace links per Google account', () => {
+    const mockLocal = createMemoryStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: mockLocal,
+      configurable: true,
+      writable: true,
+    });
+
+    const aliceWs: WorkspaceLinkParams = {
+      sheetId: 'sheet_alice_1',
+      folderId: 'fld_alice_1',
+      name: 'Alice Orders',
+    };
+    const bobWs: WorkspaceLinkParams = {
+      sheetId: 'sheet_bob_1',
+      folderId: 'fld_bob_1',
+      name: 'Bob Orders',
+    };
+
+    saveLastWorkspaceLink(aliceWs, 'Alice@Gmail.com');
+    saveLastWorkspaceLink(bobWs, 'bob@gmail.com');
+
+    expect(getLastWorkspaceLink('alice@gmail.com')).toEqual(aliceWs);
+    expect(getLastWorkspaceLink('bob@gmail.com')).toEqual(bobWs);
+    expect(getLastWorkspaceLink('charlie@gmail.com')).toBeNull();
+
+    // Clearing Alice's last workspace leaves Bob's intact
+    saveLastWorkspaceLink(null, 'alice@gmail.com');
+    expect(getLastWorkspaceLink('alice@gmail.com')).toBeNull();
+    expect(getLastWorkspaceLink('bob@gmail.com')).toEqual(bobWs);
+
+    // Clearing the final entry removes the storage key cleanly
+    saveLastWorkspaceLink(null, 'bob@gmail.com');
+    expect(mockLocal.getItem(LAST_WORKSPACE_KEY)).toBeNull();
   });
 });
 

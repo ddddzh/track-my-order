@@ -17,6 +17,7 @@ This repository separates granular development history (`main`) from clean per-v
 > **CRITICAL RULES**
 > - **NEVER** run `git merge main`, `git merge --no-ff main`, or `git merge --squash main` into `release`.
 > - **NEVER** bump `package.json` during normal feature/fix commits; only bump when preparing a release.
+> - **NEVER** bump `MINOR` (`0.X.0`) or `MAJOR` (`X.0.0`) unless the user explicitly specifies it; default incremental releases strictly to `PATCH` (`0.3.1` → `0.3.2`) and confirm the version number if unspecified.
 > - **ONLY** cut or push a release when the user explicitly requests a release.
 
 ## Standard Release Procedure

@@ -11,12 +11,18 @@ import type {
   WorkspaceDescriptor,
 } from '../types/domain';
 import {
+  canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
-  getCachedSession,
+  getRememberedAccount,
   isIosStandalonePwa,
+  isStaySignedInEnabled,
   preloadGisScript,
   requestGoogleAccessToken,
+  setStaySignedInEnabled,
   signOutGoogle,
+  startSilentOAuthReconnect,
+  syncCachedSessionFromStorage,
+  type StoredToken,
 } from '../lib/google/auth';
 import {
   pickDriveFolder,
@@ -39,7 +45,10 @@ import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
   consumePendingWorkspaceLink,
+  getLastWorkspaceLink,
+  loadPendingWorkspaceLink,
   parseWorkspaceLinkFromLocation,
+  saveLastWorkspaceLink,
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
 } from '../lib/workspaceUrl';
@@ -111,6 +120,8 @@ interface AppState {
   // Auth
   isAuthenticated: boolean;
   userProfile: GoogleUserProfile | null;
+  rememberedAccount: GoogleUserProfile | null;
+  staySignedIn: boolean;
   sessionExpired: boolean;
 
   // Workspaces
@@ -148,8 +159,15 @@ interface AppState {
 
   // Auth & Workspace Lifecycle
   restoreSessionIfPresent: () => Promise<void>;
-  signInWithGoogle: (preferRedirect?: boolean) => Promise<void>;
+  signInWithGoogle: (
+    options?: boolean | { preferRedirect?: boolean; switchAccount?: boolean },
+  ) => Promise<void>;
   reconnectGoogle: () => Promise<void>;
+  setStaySignedIn: (enabled: boolean) => void;
+  checkSessionStatus: () => void;
+  syncAuthFromOtherTab: (
+    event: { kind: 'refreshed'; token: StoredToken } | { kind: 'signed_out' },
+  ) => void;
   signOut: () => void;
   refreshDiscoveredWorkspaces: (knownAppsFolder?: SavedApplicationsFolder | null) => Promise<void>;
   refreshApplicationsFolder: () => Promise<SavedApplicationsFolder | null>;
@@ -161,7 +179,10 @@ interface AppState {
     includeReadme?: boolean;
   }) => Promise<void>;
   openWorkspaceViaPicker: () => Promise<void>;
-  openGoogleWorkspaceByLink: (link: WorkspaceLinkParams) => Promise<void>;
+  openGoogleWorkspaceByLink: (
+    link: WorkspaceLinkParams,
+    options?: { isAutoRestore?: boolean },
+  ) => Promise<void>;
   unlockBlockedWorkspaceViaPicker: () => Promise<void>;
   renameWorkspace: (ws: WorkspaceDescriptor, newName: string) => Promise<boolean>;
   moveWorkspaceToApplications: (ws: WorkspaceDescriptor) => Promise<boolean>;
@@ -250,6 +271,8 @@ function handleErrorMessage(err: unknown): { message: string; isSessionExpired: 
   };
 }
 
+let restoreSessionPromise: Promise<void> | null = null;
+
 export const useAppStore = create<AppState>((set, get) => ({
   activeTab: 'inbox',
   selectedOrderId: null,
@@ -264,6 +287,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   isAuthenticated: false,
   userProfile: null,
+  rememberedAccount: getRememberedAccount(),
+  staySignedIn: isStaySignedInEnabled(),
   sessionExpired: false,
 
   discoveredWorkspaces: [],
@@ -337,58 +362,119 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearToast: () => set({ toastMessage: null }),
 
   restoreSessionIfPresent: async () => {
-    preloadGisScript();
+    if (restoreSessionPromise) return restoreSessionPromise;
+    restoreSessionPromise = (async () => {
+      preloadGisScript();
 
-    const urlLink = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
+      const urlLink = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
 
-    // 1. Check OAuth redirect callback hash first (iOS Standalone PWA flow)
-    try {
-      const redirected = await consumeOAuthRedirectHash();
-      if (redirected) {
+      // 1. Check OAuth redirect callback hash first (cold-start silent reconnect OR iOS PWA flow)
+      try {
+        const redirected = await consumeOAuthRedirectHash();
+        if (redirected?.kind === 'success') {
+          const email = redirected.profile?.email;
+          set({
+            isAuthenticated: true,
+            userProfile: redirected.profile,
+            rememberedAccount: getRememberedAccount() ?? redirected.profile,
+            sessionExpired: false,
+            accessBlocked: null,
+            busyMessage: null,
+            applicationsFolder: getSavedApplicationsFolder(email),
+            toastMessage: redirected.silent
+              ? null
+              : redirected.profile
+                ? fmt(getDict().messages.signedInAs, { email: redirected.profile.email })
+                : getDict().messages.signedInOk,
+          });
+          const savedPending = consumePendingWorkspaceLink() || urlLink;
+          const appsFolder = await get().refreshApplicationsFolder();
+          await get().refreshDiscoveredWorkspaces(appsFolder);
+          if (get().sessionExpired) return;
+          if (savedPending) {
+            await get().openGoogleWorkspaceByLink(savedPending);
+          } else if (get().staySignedIn) {
+            const lastWs = getLastWorkspaceLink(email);
+            if (lastWs) {
+              await get().openGoogleWorkspaceByLink(lastWs, { isAutoRestore: true });
+            }
+          }
+          return;
+        }
+
+        if (redirected?.kind === 'silent_failed') {
+          // Cold-start `prompt=none` required interaction; calmly fall back to ConnectScreen
+          // without losing any explicit shared deep-link or flashing an error banner.
+          const preserved = loadPendingWorkspaceLink() || urlLink;
+          if (preserved) {
+            setBrowserHash(buildWorkspaceHash(preserved));
+            set({ pendingLink: preserved });
+          }
+          set({ busyMessage: null, rememberedAccount: getRememberedAccount() });
+          return;
+        }
+      } catch (err) {
+        const { message } = handleErrorMessage(err);
+        set({ errorMessage: message, busyMessage: null });
+      }
+
+      if (urlLink) {
+        set({ pendingLink: urlLink });
+      }
+
+      // 2. Restore cached Google session (persisted in localStorage when staySignedIn is ON)
+      const cached = syncCachedSessionFromStorage();
+      if (cached) {
+        const email = cached.profile?.email;
         set({
           isAuthenticated: true,
-          userProfile: redirected.profile,
+          userProfile: cached.profile,
+          rememberedAccount: getRememberedAccount() ?? cached.profile,
           sessionExpired: false,
-          accessBlocked: null,
-          toastMessage: redirected.profile
-            ? fmt(getDict().messages.signedInAs, { email: redirected.profile.email })
-            : getDict().messages.signedInOk,
+          applicationsFolder: getSavedApplicationsFolder(email),
         });
-        const savedPending = consumePendingWorkspaceLink() || urlLink;
         const appsFolder = await get().refreshApplicationsFolder();
         await get().refreshDiscoveredWorkspaces(appsFolder);
-        if (savedPending) {
-          await get().openGoogleWorkspaceByLink(savedPending);
+        if (get().sessionExpired) return;
+
+        if (urlLink) {
+          await get().openGoogleWorkspaceByLink(urlLink);
+        } else if (get().staySignedIn) {
+          const lastWs = getLastWorkspaceLink(email);
+          if (lastWs) {
+            await get().openGoogleWorkspaceByLink(lastWs, { isAutoRestore: true });
+          }
         }
         return;
       }
-    } catch (err) {
-      const { message } = handleErrorMessage(err);
-      set({ errorMessage: message });
-    }
 
-    if (urlLink) {
-      set({ pendingLink: urlLink });
-    }
-
-    // 2. Restore cached Google session
-    const cached = getCachedSession();
-    if (!cached) return;
-    set({
-      isAuthenticated: true,
-      userProfile: cached.profile,
-      sessionExpired: false,
-      applicationsFolder: getSavedApplicationsFolder(cached.profile?.email),
+      // 3. Access token expired (>1h), but user stayed signed in previously:
+      //    attempt zero-click top-level silent OAuth redirect (`prompt=none` + `login_hint`).
+      if (canAttemptSilentReconnect()) {
+        if (urlLink) {
+          savePendingWorkspaceLink(urlLink, { persistAcrossRedirect: true });
+        }
+        set({ busyMessage: getDict().messages.autoReconnecting, errorMessage: null });
+        if (startSilentOAuthReconnect()) {
+          return;
+        }
+        set({ busyMessage: null });
+      }
+    })().finally(() => {
+      restoreSessionPromise = null;
     });
-    const appsFolder = await get().refreshApplicationsFolder();
-    await get().refreshDiscoveredWorkspaces(appsFolder);
 
-    if (urlLink) {
-      await get().openGoogleWorkspaceByLink(urlLink);
-    }
+    return restoreSessionPromise;
   },
 
-  signInWithGoogle: async (preferRedirect = false) => {
+  signInWithGoogle: async (options = false) => {
+    const opts = typeof options === 'boolean' ? { preferRedirect: options } : options;
+    const preferRedirect = Boolean(opts.preferRedirect);
+    const switchAccount = Boolean(opts.switchAccount);
+    const rememberedEmail = switchAccount
+      ? undefined
+      : get().rememberedAccount?.email || getRememberedAccount()?.email;
+
     const currentPending = get().pendingLink;
     if (currentPending) {
       savePendingWorkspaceLink(currentPending, {
@@ -399,25 +485,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { profile } = await requestGoogleAccessToken({
         interactive: true,
-        prompt: 'select_account',
+        prompt: !switchAccount && rememberedEmail ? '' : 'select_account',
+        hint: rememberedEmail,
         preferRedirect,
+        switchAccount,
       });
+      const email = profile?.email;
       set({
         isAuthenticated: true,
         userProfile: profile,
+        rememberedAccount: getRememberedAccount() ?? profile,
         sessionExpired: false,
         accessBlocked: null,
-        applicationsFolder: getSavedApplicationsFolder(profile?.email),
+        applicationsFolder: getSavedApplicationsFolder(email),
         toastMessage: profile
           ? fmt(getDict().messages.signedInAs, { email: profile.email })
           : getDict().messages.signedInOk,
       });
       const appsFolder = await get().refreshApplicationsFolder();
       await get().refreshDiscoveredWorkspaces(appsFolder);
+      if (get().sessionExpired) return;
       const nextLink = get().pendingLink || consumePendingWorkspaceLink();
       if (nextLink) {
         savePendingWorkspaceLink(null);
         await get().openGoogleWorkspaceByLink(nextLink);
+      } else if (!switchAccount && get().staySignedIn) {
+        const lastWs = getLastWorkspaceLink(email);
+        if (lastWs) {
+          await get().openGoogleWorkspaceByLink(lastWs, { isAutoRestore: true });
+        }
       }
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -428,15 +524,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   reconnectGoogle: async () => {
+    const ws = get().activeWorkspace;
+    if (ws && isIosStandalonePwa()) {
+      savePendingWorkspaceLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta), {
+        persistAcrossRedirect: true,
+      });
+    }
     set({ busyMessage: getDict().messages.reconnecting, errorMessage: null });
     try {
+      const hint = get().userProfile?.email || get().rememberedAccount?.email;
       const { profile } = await requestGoogleAccessToken({
         interactive: true,
         prompt: '',
+        hint,
       });
+      const nextProfile = profile ?? get().userProfile;
       set({
         isAuthenticated: true,
-        userProfile: profile ?? get().userProfile,
+        userProfile: nextProfile,
+        rememberedAccount: getRememberedAccount() ?? nextProfile,
         sessionExpired: false,
         toastMessage: getDict().messages.sessionRefreshed,
       });
@@ -448,13 +554,90 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  signOut: () => {
-    signOutGoogle();
+  setStaySignedIn: (enabled) => {
+    setStaySignedInEnabled(enabled);
+    const email = get().userProfile?.email;
+    if (!enabled) {
+      saveLastWorkspaceLink(null, email);
+    } else if (get().activeWorkspace) {
+      saveLastWorkspaceLink(
+        buildWorkspaceLinkParams(get().activeWorkspace!, get().snapshot?.meta),
+        email,
+      );
+    }
+    set({
+      staySignedIn: enabled,
+      rememberedAccount: enabled ? getRememberedAccount() ?? get().userProfile : null,
+      toastMessage: enabled
+        ? getDict().messages.staySignedInOn
+        : getDict().messages.staySignedInOff,
+    });
+  },
+
+  checkSessionStatus: () => {
+    const state = get();
+    if (!state.isAuthenticated) return;
+    const valid = syncCachedSessionFromStorage();
+    if (valid) {
+      if (state.sessionExpired) {
+        set({
+          sessionExpired: false,
+          errorMessage: null,
+          userProfile: valid.profile ?? state.userProfile,
+          rememberedAccount: getRememberedAccount() ?? valid.profile ?? state.rememberedAccount,
+        });
+      }
+    } else if (!state.sessionExpired) {
+      set({ sessionExpired: true });
+    }
+  },
+
+  syncAuthFromOtherTab: (event) => {
+    const state = get();
+    if (event.kind === 'refreshed') {
+      if (!state.isAuthenticated) return;
+      set({
+        sessionExpired: false,
+        errorMessage: state.sessionExpired ? null : state.errorMessage,
+        userProfile: event.token.profile ?? state.userProfile,
+        rememberedAccount: getRememberedAccount() ?? event.token.profile ?? state.rememberedAccount,
+      });
+      return;
+    }
+
+    if (!state.isAuthenticated && !state.rememberedAccount) return;
     savePendingWorkspaceLink(null);
     setBrowserHash('');
     set({
       isAuthenticated: false,
       userProfile: null,
+      rememberedAccount: null,
+      sessionExpired: false,
+      discoveredWorkspaces: [],
+      activeWorkspace: null,
+      snapshot: null,
+      pendingLink: null,
+      accessBlocked: null,
+      applicationsFolder: null,
+      shareModalOpen: false,
+      shareTargetWorkspace: null,
+      selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
+    });
+  },
+
+  signOut: () => {
+    const email = get().userProfile?.email || get().rememberedAccount?.email;
+    signOutGoogle();
+    savePendingWorkspaceLink(null);
+    saveLastWorkspaceLink(null, email);
+    setBrowserHash('');
+    set({
+      isAuthenticated: false,
+      userProfile: null,
+      rememberedAccount: null,
       sessionExpired: false,
       discoveredWorkspaces: [],
       activeWorkspace: null,
@@ -548,7 +731,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...options,
         accountEmail: email,
       });
-      setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(workspace, snapshot.meta)));
+      const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
+      setBrowserHash(buildWorkspaceHash(linkParams));
+      if (get().staySignedIn) {
+        saveLastWorkspaceLink(linkParams, email);
+      }
       const nextApps =
         options.locationMode === 'applications' ? parentFolder : get().applicationsFolder;
       set({
@@ -598,18 +785,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  openGoogleWorkspaceByLink: async (link: WorkspaceLinkParams) => {
+  openGoogleWorkspaceByLink: async (
+    link: WorkspaceLinkParams,
+    options?: { isAutoRestore?: boolean },
+  ) => {
+    const isAutoRestore = Boolean(options?.isAutoRestore);
     set({
       busyMessage: getDict().messages.syncingDb,
       errorMessage: null,
       accessBlocked: null,
-      pendingLink: link,
+      pendingLink: isAutoRestore ? get().pendingLink : link,
     });
     try {
       const email = get().userProfile?.email;
       const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link, email);
+      const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
       savePendingWorkspaceLink(null);
-      setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(workspace, snapshot.meta)));
+      if (get().staySignedIn) {
+        saveLastWorkspaceLink(linkParams, email);
+      }
+      setBrowserHash(buildWorkspaceHash(linkParams));
       set({
         activeWorkspace: workspace,
         snapshot,
@@ -620,12 +815,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         orderFocusTarget: null,
         activeShipmentId: null,
         activeReturnId: null,
-        toastMessage: workspace.canEdit
-          ? fmt(getDict().messages.openedDb, { name: workspace.name })
-          : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
+        toastMessage: isAutoRestore
+          ? get().toastMessage
+          : workspace.canEdit
+            ? fmt(getDict().messages.openedDb, { name: workspace.name })
+            : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
       });
     } catch (err) {
       if (err instanceof WorkspaceAccessError) {
+        if (isAutoRestore) {
+          saveLastWorkspaceLink(null, get().userProfile?.email);
+          return;
+        }
         set({
           accessBlocked: {
             link: err.link,
@@ -695,7 +896,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updated = await renameGoogleWorkspace(ws, clean);
       const isCurrent = get().activeWorkspace?.id === ws.id;
       if (isCurrent) {
-        setBrowserHash(buildWorkspaceHash(buildWorkspaceLinkParams(updated, get().snapshot?.meta)));
+        const nextLink = buildWorkspaceLinkParams(updated, get().snapshot?.meta);
+        setBrowserHash(buildWorkspaceHash(nextLink));
+        if (get().staySignedIn) {
+          saveLastWorkspaceLink(nextLink, get().userProfile?.email);
+        }
       }
       set({
         activeWorkspace: isCurrent ? updated : get().activeWorkspace,
@@ -787,9 +992,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ busyMessage: getDict().messages.trashingDb, errorMessage: null });
     try {
       await trashGoogleWorkspace(ws);
+      const email = get().userProfile?.email;
       const isCurrent = get().activeWorkspace?.id === ws.id;
       if (isCurrent) {
         setBrowserHash('');
+      }
+      if (isCurrent || getLastWorkspaceLink(email)?.sheetId === ws.id) {
+        saveLastWorkspaceLink(null, email);
       }
       set({
         activeWorkspace: isCurrent ? null : get().activeWorkspace,
@@ -830,6 +1039,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   closeWorkspace: () => {
+    saveLastWorkspaceLink(null, get().userProfile?.email);
     setBrowserHash('');
     set({
       activeWorkspace: null,
