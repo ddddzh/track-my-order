@@ -21,14 +21,17 @@ npm run dev
 ```
 按 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) 配置 Google Cloud Client ID 与 API Key（可通过 `.env.local` 或首页「自部署凭证配置」弹窗填写）。
 
-## 部署到 GitHub Pages（`release` 分支发布）
-- `main` 分支：日常开发分支，推送时自动触发 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 执行类型检查、单元测试和构建验证；
-- `release` 分支：正式发布分支，合并并推送至 `release` 时触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 自动发布至 GitHub Pages。
+## 版本控制与部署到 GitHub Pages（`release` 快照分支）
+- **`main` 分支（开发分支）**：日常小步提交开发代码与版本 Tag（`vX.Y.Z`），推送时自动触发 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 执行类型检查、单元测试和构建验证；
+- **`release` 分支（版本快照分支）**：独立于 `main` 的线性发布分支，**每个版本严格对应 1 个汇总快照 commit**（`release: v0.1.0` → `v0.2.0` → `v0.3.0` → …），推送时触发 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) 自动部署至 GitHub Pages。
 
+发布新版本时请使用 [`scripts/release.sh`](scripts/release.sh)（**切勿**直接 `git merge main` 到 `release`）：
 ```bash
-git checkout release
-git merge main
-git push origin release
+# 先预览校验与将要生成的发布提交
+./scripts/release.sh 0.4.0 --dry-run
+
+# 自动在 main 完成版本 bump 与打 tag，向 release 追加 1 条快照 commit 并推送发布
+./scripts/release.sh 0.4.0 --push
 ```
 
 ## 文档索引

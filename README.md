@@ -39,20 +39,22 @@ npm run dev
 
 Follow [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) to configure your Google Cloud OAuth Client ID and Picker API Key (via `.env.local` or the in-app **Self-host API setup** modal).
 
-## Deploying to GitHub Pages (`release` branch)
+## Versioning & Deploying to GitHub Pages (`release` branch)
 
-This repository uses two GitHub Actions workflows:
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): runs typecheck, unit tests, and build verification on pushes/PRs to `main`.
-- [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): builds and deploys to GitHub Pages whenever changes are pushed to the **`release`** branch (or triggered manually via `workflow_dispatch`).
+This repository uses two branches and two GitHub Actions workflows:
+- **`main` (development branch)**: stores granular development commits and annotated version tags (`vX.Y.Z`). Pushes/PRs trigger [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (typecheck, unit tests, and build verification).
+- **`release` (version snapshot branch)**: an independent linear branch where **1 commit = 1 released version** (`release: v0.1.0` → `v0.2.0` → `v0.3.0` → …). Pushes to `release` trigger [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) to build and deploy to GitHub Pages (also runnable manually via `workflow_dispatch`).
 
 Setup steps:
 1. In GitHub repo **Settings → Pages**, set **Source** to **GitHub Actions**.
 2. *(Optional)* In **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY` so every device is pre-configured automatically (you can also enter/override them in-app via **Google Config**).
-3. Merge `main` into `release` and push `release` to publish:
+3. Cut and publish a new release from `main` using [`scripts/release.sh`](scripts/release.sh) (**do not** `git merge main` into `release`):
    ```bash
-   git checkout release
-   git merge main
-   git push origin release
+   # Preview checks and planned release commit
+   ./scripts/release.sh 0.4.0 --dry-run
+
+   # Bump version on main, tag v0.4.0 on main, append 1 snapshot commit to release, and push
+   ./scripts/release.sh 0.4.0 --push
    ```
 
 ## Documentation
