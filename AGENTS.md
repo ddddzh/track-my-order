@@ -20,9 +20,13 @@ This file defines mandatory Git branching, versioning, and release rules for all
 ## Versioning & Tagging (Scheme A)
 
 - Semantic Versioning (`MAJOR.MINOR.PATCH`) is tracked in `package.json` and `package-lock.json`.
+- **Version Number Selection (MANDATORY)**:
+  - **NEVER** bump `MINOR` (`0.X.0`) or `MAJOR` (`X.0.0`) on your own initiative — even when commits use `feat(...)`.
+  - Incremental improvements, bug fixes, and single-feature updates default strictly to **`PATCH`** bumps (e.g., `0.3.1` → `0.3.2`).
+  - Only bump `MINOR` or `MAJOR` when the user explicitly requests it or specifies that exact version number. If the user asks to release without naming a version, default to the next `PATCH` version (or confirm with the user first).
 - Version bumps happen **only** at release time as a dedicated commit on `main`:
   `chore(release): bump version to X.Y.Z`
-- Annotated Git tags (`vX.Y.Z`) are placed on the corresponding `main` release commit (e.g., `git tag -a v0.4.0 -m "Release v0.4.0"`), **not** on `release` commits, because a Git tag can only point to one commit SHA and tagging `main` preserves per-commit changelog/comparison history.
+- Annotated Git tags (`vX.Y.Z`) are placed on the corresponding `main` release commit (e.g., `git tag -a v0.3.2 -m "Release v0.3.2"`), **not** on `release` commits, because a Git tag can only point to one commit SHA and tagging `main` preserves per-commit changelog/comparison history.
 - Every commit on `release` records `Source: main@<full-sha>` and the included `main` commit list in its commit body so both branches remain fully traceable.
 
 ## How to Cut a Release
