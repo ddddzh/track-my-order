@@ -156,6 +156,9 @@ export const zh: TranslationDict = {
 
   connect: {
     continueGoogle: '使用 Google 账号继续',
+    continueAsEmail: '以 {email} 继续',
+    useAnotherAccount: '使用其他 Google 账号',
+    staySignedInHint: '已开启自动保持登录',
     configureGoogleFirst: '配置 Google Cloud 凭证',
     iosPwaDetected: '当前运行于 iOS 主屏幕模式',
     supportsMobile: '支持电脑浏览器与 iPhone 添加到主屏幕',
@@ -765,6 +768,9 @@ export const zh: TranslationDict = {
     pwaActive: '当前正运行于 iOS 主屏幕 PWA 独立模式',
     pwaHintTitle: '支持添加到 iPhone 主屏幕',
     pwaHintBody: '在 iPhone Safari 点击底部分享按钮 → 添加到主屏幕，即可获得原生毛玻璃底栏与全屏沉浸体验。PWA 模式下 Google 登录自动切换为全页重定向流以规避 Safari 弹窗拦截。',
+    secAccount: 'Google 账号与登录状态',
+    staySignedInTitle: '保持登录状态（自动续期）',
+    staySignedInDesc: '关闭浏览器后保留登录，并在 Google 1 小时令牌到期后自动静默续期。',
     signOut: '退出登录',
   },
 
@@ -809,7 +815,7 @@ export const zh: TranslationDict = {
     sourceNone: '未配置',
     whitelistTitle: 'GCP Console 需启用的 API 与来源白名单',
     whitelistDesc: '启用 Drive API、Sheets API、Picker API，并将以下地址填入 OAuth Client：',
-    redirectHint: 'Redirect URI（iPhone Safari PWA 必需）',
+    redirectHint: 'Redirect URI（自动续期与 iPhone PWA 必需）',
     clientIdLabel: 'OAuth 2.0 Client ID (Web application)',
     apiKeyLabel: 'Google Picker API Key',
     showStepsBtn: '查看 5 步创建凭证指南',
@@ -840,7 +846,7 @@ export const zh: TranslationDict = {
       },
       {
         title: '4. 创建 Web OAuth 2.0 Client ID',
-        body: '填入下方 JS Origin（不要带子路径），并同时添加 Redirect URI 以兼容 iPhone Safari PWA 登录。',
+        body: '填入下方 JS Origin（不要带子路径），并同时添加 Redirect URI 以支持自动静默续期与 iPhone Safari PWA 登录。',
       },
       {
         title: '5. 创建受限 API Key（供 Google Picker 使用）',
@@ -851,10 +857,13 @@ export const zh: TranslationDict = {
 
   messages: {
     connectingGoogle: '正在连接 Google 账号...',
+    autoReconnecting: '正在自动恢复 Google 登录...',
     signedInAs: '已登录 {email}',
     signedInOk: 'Google 授权成功',
     reconnecting: '正在重新授权 Google 会话...',
     sessionRefreshed: 'Google 会话已续期',
+    staySignedInOn: '已开启本机自动保持登录',
+    staySignedInOff: '已关闭自动保持登录（关闭标签页后退出）',
     signedOut: '已退出 Google 账号',
     pickingFolder: '请在弹窗中选择目标 Google Drive 文件夹...',
     initializingFolder: '正在文件夹「{name}」中初始化数据库与附件目录...',

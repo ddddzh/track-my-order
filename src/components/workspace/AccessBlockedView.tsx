@@ -533,7 +533,7 @@ export function AccessBlockedView() {
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => void signInWithGoogle(false)}
+          onClick={() => void signInWithGoogle({ switchAccount: true })}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-[13px] font-semibold text-[#1C1C1E] shadow-sm ring-1 ring-black/[0.07] transition hover:bg-black/[0.02] active:scale-[0.98] disabled:opacity-50"
         >
           <UserCheck className="h-3.5 w-3.5 shrink-0 text-[#6E6E73]" />

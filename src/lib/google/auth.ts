@@ -1,14 +1,48 @@
 import type { GoogleUserProfile } from '../../types/domain';
 import { getGoogleCredentials, GOOGLE_SCOPES } from './config';
 
-interface StoredToken {
+export interface StoredToken {
   accessToken: string;
   expiresAt: number; // epoch ms
   profile: GoogleUserProfile | null;
 }
 
+export type OAuthPrompt = '' | 'none' | 'consent' | 'select_account';
+
+export type OAuthRedirectResult =
+  | {
+      kind: 'success';
+      accessToken: string;
+      profile: GoogleUserProfile | null;
+      silent: boolean;
+    }
+  | {
+      kind: 'silent_failed';
+      error: string;
+    };
+
+interface StoredOAuthState {
+  state: string;
+  silent: boolean;
+  switchAccount: boolean;
+  createdAt: number;
+}
+
 const SESSION_TOKEN_KEY = 'ordervault.google.token.v1';
+const ACCOUNT_HINT_KEY = 'ordervault.google.account_hint.v1';
+const STAY_SIGNED_IN_KEY = 'ordervault.google.stay_signed_in.v1';
 const OAUTH_STATE_KEY = 'ordervault.google.oauth_state.v1';
+const SILENT_RECONNECT_GUARD_KEY = 'ordervault.google.silent_guard.v1';
+const SILENT_RECONNECT_COOLDOWN_KEY = 'ordervault.google.silent_cooldown.v1';
+
+const SILENT_RECONNECT_COOLDOWN_MS = 2 * 60 * 1000; // 2 minutes
+const SILENT_EXPECTED_ERRORS = new Set([
+  'interaction_required',
+  'login_required',
+  'consent_required',
+  'account_selection_required',
+  'access_denied',
+]);
 
 interface GisTokenResponse {
   access_token?: string;
@@ -20,7 +54,10 @@ interface GisTokenResponse {
 interface GisTokenClient {
   callback: (response: GisTokenResponse) => void;
   error_callback?: (error: { type?: string; message?: string }) => void;
-  requestAccessToken: (overrideConfig?: { prompt?: '' | 'consent' | 'select_account' }) => void;
+  requestAccessToken: (overrideConfig?: {
+    prompt?: OAuthPrompt;
+    hint?: string;
+  }) => void;
 }
 
 declare global {
@@ -52,6 +89,17 @@ let tokenClient: GisTokenClient | null = null;
 let pendingTokenPromise: Promise<string> | null = null;
 
 /**
+ * Resets in-memory auth state. Intended for unit tests.
+ */
+export function resetAuthStateForTests(): void {
+  gisLoadPromise = null;
+  cachedToken = null;
+  initializedClientId = '';
+  tokenClient = null;
+  pendingTokenPromise = null;
+}
+
+/**
  * Detects iOS Safari Standalone PWA ("Add to Home Screen") where WebKit aggressively
  * blocks OAuth popups and isolates cookies from Safari.
  */
@@ -67,15 +115,43 @@ export function isIosStandalonePwa(): boolean {
   return isIos && standalone;
 }
 
-function readSessionToken(): StoredToken | null {
+/**
+ * Whether session persistence across browser restarts & cold-start silent reconnect
+ * are enabled. Defaults to `true` so closing the browser doesn't drop the session.
+ */
+export function isStaySignedInEnabled(): boolean {
+  if (typeof localStorage === 'undefined') return true;
   try {
-    const raw =
-      sessionStorage.getItem(SESSION_TOKEN_KEY) ||
-      (isIosStandalonePwa() ? localStorage.getItem(SESSION_TOKEN_KEY) : null);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredToken;
-    if (parsed.accessToken && typeof parsed.expiresAt === 'number') {
-      return parsed;
+    const raw = localStorage.getItem(STAY_SIGNED_IN_KEY);
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage access errors
+  }
+  return true;
+}
+
+function shouldPersistInLocalStorage(): boolean {
+  return isStaySignedInEnabled() || isIosStandalonePwa();
+}
+
+function parseStoredToken(raw: string | null): StoredToken | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredToken>;
+    if (typeof parsed.accessToken === 'string' && parsed.accessToken && typeof parsed.expiresAt === 'number') {
+      const profile =
+        parsed.profile && typeof parsed.profile.email === 'string' && parsed.profile.email
+          ? {
+              email: parsed.profile.email,
+              name: parsed.profile.name || parsed.profile.email,
+              picture: parsed.profile.picture,
+            }
+          : null;
+      return {
+        accessToken: parsed.accessToken,
+        expiresAt: parsed.expiresAt,
+        profile,
+      };
     }
   } catch {
     // Ignore invalid storage
@@ -83,23 +159,220 @@ function readSessionToken(): StoredToken | null {
   return null;
 }
 
+function readSessionToken(): StoredToken | null {
+  let fromSession: StoredToken | null = null;
+  let fromLocal: StoredToken | null = null;
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      fromSession = parseStoredToken(sessionStorage.getItem(SESSION_TOKEN_KEY));
+    }
+  } catch {
+    // ignore
+  }
+
+  if (shouldPersistInLocalStorage()) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        fromLocal = parseStoredToken(localStorage.getItem(SESSION_TOKEN_KEY));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (fromLocal && fromSession) {
+    return fromLocal.expiresAt >= fromSession.expiresAt ? fromLocal : fromSession;
+  }
+  return fromLocal ?? fromSession;
+}
+
+export function getRememberedAccount(): GoogleUserProfile | null {
+  if (!isStaySignedInEnabled() || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ACCOUNT_HINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleUserProfile>;
+    if (typeof parsed.email === 'string' && parsed.email.trim()) {
+      const email = parsed.email.trim();
+      return {
+        email,
+        name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : email,
+        picture: typeof parsed.picture === 'string' ? parsed.picture : undefined,
+      };
+    }
+  } catch {
+    // Ignore invalid storage
+  }
+  return null;
+}
+
+function writeRememberedAccount(profile: GoogleUserProfile | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!profile?.email || !isStaySignedInEnabled()) {
+      localStorage.removeItem(ACCOUNT_HINT_KEY);
+    } else {
+      localStorage.setItem(
+        ACCOUNT_HINT_KEY,
+        JSON.stringify({
+          email: profile.email,
+          name: profile.name || profile.email,
+          picture: profile.picture,
+        }),
+      );
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function writeSessionToken(token: StoredToken | null): void {
   cachedToken = token;
   try {
     if (!token) {
-      sessionStorage.removeItem(SESSION_TOKEN_KEY);
-      localStorage.removeItem(SESSION_TOKEN_KEY);
-    } else {
-      const serialized = JSON.stringify(token);
-      sessionStorage.setItem(SESSION_TOKEN_KEY, serialized);
-      // In iOS standalone PWA, sessionStorage is sometimes wiped on OAuth redirect;
-      // mirroring into localStorage (still bounded by 1h expiresAt) ensures seamless return.
-      if (isIosStandalonePwa()) {
-        localStorage.setItem(SESSION_TOKEN_KEY, serialized);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SESSION_TOKEN_KEY);
       }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+      }
+      return;
+    }
+
+    const serialized = JSON.stringify(token);
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, serialized);
+    }
+    if (typeof localStorage !== 'undefined') {
+      if (shouldPersistInLocalStorage()) {
+        localStorage.setItem(SESSION_TOKEN_KEY, serialized);
+      } else {
+        localStorage.removeItem(SESSION_TOKEN_KEY);
+      }
+    }
+    if (token.profile?.email && isStaySignedInEnabled()) {
+      writeRememberedAccount(token.profile);
     }
   } catch {
     // Ignore storage quota errors
+  }
+}
+
+function clearSilentReconnectGuards(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(SILENT_RECONNECT_GUARD_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SILENT_RECONNECT_COOLDOWN_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function markSilentReconnectAttempt(now = Date.now()): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(SILENT_RECONNECT_GUARD_KEY, 'attempted');
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SILENT_RECONNECT_COOLDOWN_KEY, String(now));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Toggles persistent login & cold-start silent reconnect.
+ * Turning OFF scrubs persistent token & account hint from localStorage while keeping
+ * the current browser tab's sessionStorage token active until the tab closes.
+ */
+export function setStaySignedInEnabled(enabled: boolean): void {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      // Write preference flag FIRST so other tabs' storage listeners know this is a
+      // preference change rather than an explicit sign-out.
+      localStorage.setItem(STAY_SIGNED_IN_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }
+
+  const current = cachedToken ?? readSessionToken();
+  if (!enabled) {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (!isIosStandalonePwa()) {
+          localStorage.removeItem(SESSION_TOKEN_KEY);
+        }
+        localStorage.removeItem(ACCOUNT_HINT_KEY);
+        localStorage.removeItem(SILENT_RECONNECT_COOLDOWN_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    if (current && typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify(current));
+      } catch {
+        // ignore
+      }
+    }
+  } else if (current) {
+    writeSessionToken(current);
+  }
+}
+
+function readStoredOAuthState(): StoredOAuthState | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(OAUTH_STATE_KEY);
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as Partial<StoredOAuthState>;
+      if (typeof parsed.state === 'string' && parsed.state) {
+        return {
+          state: parsed.state,
+          silent: Boolean(parsed.silent),
+          switchAccount: Boolean(parsed.switchAccount),
+          createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : 0,
+        };
+      }
+      return null;
+    }
+    // Backwards-compatible legacy plain state string
+    return {
+      state: raw,
+      silent: false,
+      switchAccount: false,
+      createdAt: 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredOAuthState(payload: StoredOAuthState | null): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!payload) {
+      localStorage.removeItem(OAUTH_STATE_KEY);
+    } else {
+      localStorage.setItem(OAUTH_STATE_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -150,15 +423,17 @@ export function loadGisScript(): Promise<void> {
 export function preloadGisScript(): void {
   const { clientId } = getGoogleCredentials();
   if (!clientId) return;
-  void loadGisScript().then(() => {
-    try {
-      getOrInitTokenClient(clientId);
-    } catch {
-      // ignore
-    }
-  }).catch(() => {
-    // ignore offline preload
-  });
+  void loadGisScript()
+    .then(() => {
+      try {
+        getOrInitTokenClient(clientId);
+      } catch {
+        // ignore
+      }
+    })
+    .catch(() => {
+      // ignore offline preload
+    });
 }
 
 function getOrInitTokenClient(clientId: string): GisTokenClient {
@@ -176,20 +451,99 @@ function getOrInitTokenClient(clientId: string): GisTokenClient {
   return tokenClient;
 }
 
-export function getCachedSession(): StoredToken | null {
-  if (!cachedToken) {
-    cachedToken = readSessionToken();
+/**
+ * Re-reads session token from localStorage / sessionStorage (picking the freshest one)
+ * so tokens renewed in another tab are immediately visible.
+ */
+export function syncCachedSessionFromStorage(now = Date.now()): StoredToken | null {
+  const stored = readSessionToken();
+  if (stored && (!cachedToken || stored.expiresAt > cachedToken.expiresAt)) {
+    cachedToken = stored;
+    if (typeof sessionStorage !== 'undefined') {
+      try {
+        sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify(stored));
+      } catch {
+        // ignore
+      }
+    }
+  } else if (!stored && shouldPersistInLocalStorage()) {
+    cachedToken = null;
   }
-  if (cachedToken && Date.now() < cachedToken.expiresAt - 15_000) {
+
+  if (cachedToken && now < cachedToken.expiresAt - 15_000) {
     return cachedToken;
   }
   return null;
 }
 
-export function getTokenExpiresInSeconds(): number {
-  const session = getCachedSession();
+export function getCachedSession(now = Date.now()): StoredToken | null {
+  if (!cachedToken || now >= cachedToken.expiresAt - 15_000) {
+    return syncCachedSessionFromStorage(now);
+  }
+  return cachedToken;
+}
+
+export function getTokenExpiresInSeconds(now = Date.now()): number {
+  const session = getCachedSession(now);
   if (!session) return 0;
-  return Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
+  return Math.max(0, Math.floor((session.expiresAt - now) / 1000));
+}
+
+/**
+ * Subscribes to cross-tab localStorage changes so token refreshes and sign-outs
+ * synchronize across all open tabs immediately.
+ */
+export function subscribeAuthStorageChanges(handlers: {
+  onSessionRefreshed: (token: StoredToken) => void;
+  onSignedOut: () => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea && typeof localStorage !== 'undefined' && event.storageArea !== localStorage) {
+      return;
+    }
+
+    if (event.key === SESSION_TOKEN_KEY) {
+      if (event.newValue) {
+        const parsed = parseStoredToken(event.newValue);
+        if (parsed && Date.now() < parsed.expiresAt - 15_000) {
+          cachedToken = parsed;
+          try {
+            sessionStorage.setItem(SESSION_TOKEN_KEY, event.newValue);
+          } catch {
+            // ignore
+          }
+          handlers.onSessionRefreshed(parsed);
+        }
+      } else if (isStaySignedInEnabled() && !getRememberedAccount()) {
+        // Explicit sign-out in another tab (not just toggling stay-signed-in off)
+        cachedToken = null;
+        try {
+          sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        } catch {
+          // ignore
+        }
+        handlers.onSignedOut();
+      }
+      return;
+    }
+
+    if (event.key === ACCOUNT_HINT_KEY && !event.newValue) {
+      if (isStaySignedInEnabled() && !localStorage.getItem(SESSION_TOKEN_KEY)) {
+        cachedToken = null;
+        try {
+          sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        } catch {
+          // ignore
+        }
+        handlers.onSignedOut();
+      }
+    }
+  };
+
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
 }
 
 export async function fetchGoogleProfile(accessToken: string): Promise<GoogleUserProfile | null> {
@@ -211,20 +565,89 @@ export async function fetchGoogleProfile(accessToken: string): Promise<GoogleUse
 }
 
 /**
- * Full-page OAuth 2.0 Implicit Redirect Flow — immune to iOS Safari Standalone PWA popup blockers!
+ * Checks whether cold-start silent OAuth redirect (`prompt=none` + `login_hint`)
+ * is safe to attempt without risking a redirect loop or offline failure.
+ */
+export function canAttemptSilentReconnect(now = Date.now()): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  if (!isStaySignedInEnabled()) return false;
+
+  const { clientId } = getGoogleCredentials();
+  if (!clientId) return false;
+
+  const remembered = getRememberedAccount();
+  if (!remembered?.email) return false;
+
+  // Per-tab guard: never attempt silent redirect twice in the same tab lifecycle
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SILENT_RECONNECT_GUARD_KEY)) {
+      return false;
+    }
+  } catch {
+    // ignore
+  }
+
+  // Cross-tab / Back-button cooldown: prevents loops if redirect_uri_mismatch occurred
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawCooldown = localStorage.getItem(SILENT_RECONNECT_COOLDOWN_KEY);
+      if (rawCooldown) {
+        const lastAttempt = Number(rawCooldown);
+        if (Number.isFinite(lastAttempt) && now - lastAttempt < SILENT_RECONNECT_COOLDOWN_MS) {
+          return false;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // If a recent silent state was never consumed (e.g. user pressed Back from Google error page)
+  const unconsumedState = readStoredOAuthState();
+  if (
+    unconsumedState?.silent &&
+    unconsumedState.createdAt > 0 &&
+    now - unconsumedState.createdAt < SILENT_RECONNECT_COOLDOWN_MS
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Full-page OAuth 2.0 Implicit Redirect Flow — immune to popup blockers & 3rd-party cookie
+ * restrictions (used for cold-start silent reconnect and iOS Safari Standalone PWA).
  * Remember to add the app URL to Authorized redirect URIs in Google Cloud Console.
  */
-export function startOAuthRedirectFlow(): void {
+export function startOAuthRedirectFlow(options?: {
+  prompt?: OAuthPrompt;
+  loginHint?: string;
+  silent?: boolean;
+  switchAccount?: boolean;
+}): void {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
     throw new Error('Google OAuth Client ID is not configured. Open Google Config to set it up.');
   }
-  const state = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-  try {
-    localStorage.setItem(OAUTH_STATE_KEY, state);
-  } catch {
-    // ignore
+
+  const now = Date.now();
+  const silent = Boolean(options?.silent);
+  const switchAccount = Boolean(options?.switchAccount);
+  const prompt: OAuthPrompt =
+    options?.prompt !== undefined ? options.prompt : silent ? 'none' : 'select_account';
+  const loginHint =
+    switchAccount || prompt === 'select_account'
+      ? undefined
+      : options?.loginHint || getRememberedAccount()?.email;
+
+  const state = `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  writeStoredOAuthState({ state, silent, switchAccount, createdAt: now });
+  if (silent) {
+    markSilentReconnectAttempt(now);
   }
+
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
   const params = new URLSearchParams({
     client_id: clientId,
@@ -233,58 +656,129 @@ export function startOAuthRedirectFlow(): void {
     scope: GOOGLE_SCOPES,
     include_granted_scopes: 'true',
     state,
-    prompt: 'select_account',
   });
+
+  // In Google's OAuth 2.0 endpoint, omitting `prompt` skips re-prompting when already consented;
+  // setting `prompt=none` strictly forbids any interactive screen.
+  if (prompt) {
+    params.set('prompt', prompt);
+  }
+  if (loginHint) {
+    params.set('login_hint', loginHint);
+  }
+
   window.location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
 }
 
 /**
- * Parses `#access_token=...` returned from OAuth Redirect Flow and immediately strips it from the URL.
+ * Attempts a zero-click top-level silent OAuth redirect (`prompt=none` + `login_hint`)
+ * on cold start when the 1-hour access token has expired.
+ * Returns `true` if navigation started, or `false` if skipped by loop/pref guards.
  */
-export async function consumeOAuthRedirectHash(): Promise<{
-  accessToken: string;
-  profile: GoogleUserProfile | null;
-} | null> {
+export function startSilentOAuthReconnect(now = Date.now()): boolean {
+  if (!canAttemptSilentReconnect(now)) return false;
+  const remembered = getRememberedAccount();
+  if (!remembered?.email) return false;
+  startOAuthRedirectFlow({
+    prompt: 'none',
+    loginHint: remembered.email,
+    silent: true,
+    switchAccount: false,
+  });
+  return true;
+}
+
+/**
+ * Parses `#access_token=...` or `#error=...` returned from OAuth Redirect Flow
+ * and immediately strips the fragment from the URL bar.
+ */
+export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | null> {
   if (typeof window === 'undefined') return null;
   const hash = window.location.hash;
-  if (!hash || !hash.includes('access_token=')) return null;
+  if (!hash) return null;
 
-  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  const rawHash = hash.replace(/^#/, '');
+  // Ignore application route hashes like `#/open/...`
+  if (!rawHash || rawHash.startsWith('/')) return null;
+
+  const params = new URLSearchParams(rawHash);
   const accessToken = params.get('access_token');
-  if (!accessToken) return null;
+  const oauthError = params.get('error');
+  if (!accessToken && !oauthError) return null;
 
-  const expectedState = localStorage.getItem(OAUTH_STATE_KEY);
+  const storedState = readStoredOAuthState();
   const returnedState = params.get('state');
-  localStorage.removeItem(OAUTH_STATE_KEY);
+  writeStoredOAuthState(null);
 
-  // Strip token from browser address bar immediately
+  // Strip OAuth token/error from browser address bar immediately
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
 
-  if (expectedState && returnedState && expectedState !== returnedState) {
+  if (storedState?.state && returnedState && storedState.state !== returnedState) {
     throw new Error('OAuth state mismatch. Please try signing in again.');
   }
 
+  if (oauthError) {
+    if (storedState?.silent && SILENT_EXPECTED_ERRORS.has(oauthError)) {
+      return { kind: 'silent_failed', error: oauthError };
+    }
+    const description = params.get('error_description');
+    throw new Error(description || oauthError || 'Google sign-in failed or was cancelled.');
+  }
+
+  // Successful redirect token! Clear any silent reconnect guards/cooldowns.
+  clearSilentReconnectGuards();
+
   const expiresInSec = Number(params.get('expires_in')) || 3600;
   const expiresAt = Date.now() + expiresInSec * 1000;
-  writeSessionToken({ accessToken, expiresAt, profile: null });
+  const fallbackProfile = storedState?.switchAccount ? null : getRememberedAccount();
 
-  const profile = await fetchGoogleProfile(accessToken);
-  writeSessionToken({ accessToken, expiresAt, profile });
-  return { accessToken, profile };
+  writeSessionToken({ accessToken: accessToken!, expiresAt, profile: fallbackProfile });
+
+  const fetchedProfile = await fetchGoogleProfile(accessToken!);
+  const profile = fetchedProfile ?? fallbackProfile;
+  writeSessionToken({ accessToken: accessToken!, expiresAt, profile });
+
+  return {
+    kind: 'success',
+    accessToken: accessToken!,
+    profile,
+    silent: Boolean(storedState?.silent),
+  };
 }
 
 export async function requestGoogleAccessToken(options?: {
   interactive?: boolean;
-  prompt?: '' | 'consent' | 'select_account';
+  prompt?: OAuthPrompt;
+  hint?: string;
   preferRedirect?: boolean;
+  switchAccount?: boolean;
 }): Promise<{ accessToken: string; profile: GoogleUserProfile | null }> {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
     throw new Error('Google OAuth Client ID is not configured. Click "API Config" to set it up.');
   }
 
+  const switchAccount = Boolean(options?.switchAccount);
+  const prompt: OAuthPrompt =
+    options?.prompt !== undefined
+      ? options.prompt
+      : switchAccount
+        ? 'select_account'
+        : options?.interactive === false
+          ? 'none'
+          : 'select_account';
+  const isAccountSwitch = switchAccount || prompt === 'select_account' || prompt === 'consent';
+  const hint = isAccountSwitch
+    ? undefined
+    : options?.hint || cachedToken?.profile?.email || getRememberedAccount()?.email;
+
   if (options?.preferRedirect || (options?.interactive && isIosStandalonePwa())) {
-    startOAuthRedirectFlow();
+    startOAuthRedirectFlow({
+      prompt,
+      loginHint: hint,
+      silent: false,
+      switchAccount: isAccountSwitch,
+    });
     // Navigation starts immediately; return never-resolving promise so UI stays in loading state
     return new Promise(() => {});
   }
@@ -295,25 +789,18 @@ export async function requestGoogleAccessToken(options?: {
   }
   const client = getOrInitTokenClient(clientId);
 
-  const prompt =
-    options?.prompt !== undefined
-      ? options.prompt
-      : options?.interactive === false
-        ? ''
-        : 'select_account';
-  const isAccountSwitch = prompt === 'select_account' || prompt === 'consent';
-
   const token = await new Promise<string>((resolve, reject) => {
     client.callback = (resp: GisTokenResponse) => {
       if (resp.error || !resp.access_token) {
         reject(new Error(resp.error_description || resp.error || 'Google sign-in failed or was cancelled.'));
         return;
       }
+      clearSilentReconnectGuards();
       const expiresInSec = Number(resp.expires_in) || 3600;
       const expiresAt = Date.now() + expiresInSec * 1000;
       const prevProfile = isAccountSwitch
         ? null
-        : cachedToken?.profile ?? readSessionToken()?.profile ?? null;
+        : cachedToken?.profile ?? readSessionToken()?.profile ?? getRememberedAccount();
       writeSessionToken({
         accessToken: resp.access_token,
         expiresAt,
@@ -326,10 +813,16 @@ export async function requestGoogleAccessToken(options?: {
       reject(new Error(err?.message || err?.type || 'Google sign-in popup was blocked or closed.'));
     };
 
-    client.requestAccessToken({ prompt });
+    const requestConfig: { prompt: OAuthPrompt; hint?: string } = { prompt };
+    if (hint) {
+      requestConfig.hint = hint;
+    }
+    client.requestAccessToken(requestConfig);
   });
 
-  const existingProfile = isAccountSwitch ? null : cachedToken?.profile ?? null;
+  const existingProfile = isAccountSwitch
+    ? null
+    : cachedToken?.profile ?? getRememberedAccount();
   const profile = existingProfile || (await fetchGoogleProfile(token));
   if (cachedToken) {
     writeSessionToken({ ...cachedToken, profile });
@@ -338,9 +831,18 @@ export async function requestGoogleAccessToken(options?: {
 }
 
 export async function getValidAccessToken(): Promise<string> {
-  const existing = getCachedSession();
+  const existing = syncCachedSessionFromStorage();
   if (existing && Date.now() < existing.expiresAt - 60_000) {
     return existing.accessToken;
+  }
+
+  // In iOS Standalone PWA, background popups are blocked and mid-session full-page
+  // redirects would discard unsaved form edits — fail cleanly to the Reconnect banner.
+  if (isIosStandalonePwa()) {
+    if (existing && Date.now() < existing.expiresAt - 10_000) {
+      return existing.accessToken;
+    }
+    throw new Error('SESSION_EXPIRED: Google session expired. Tap "Reconnect" at the top to continue.');
   }
 
   if (pendingTokenPromise) {
@@ -349,9 +851,19 @@ export async function getValidAccessToken(): Promise<string> {
 
   pendingTokenPromise = (async () => {
     try {
-      const { accessToken } = await requestGoogleAccessToken({ interactive: false, prompt: '' });
+      const hintEmail = existing?.profile?.email || getRememberedAccount()?.email;
+      const { accessToken } = await requestGoogleAccessToken({
+        interactive: false,
+        prompt: 'none',
+        hint: hintEmail,
+      });
       return accessToken;
     } catch {
+      // If token still has >10s remaining, allow this request instead of failing early
+      const fallback = syncCachedSessionFromStorage();
+      if (fallback && Date.now() < fallback.expiresAt - 10_000) {
+        return fallback.accessToken;
+      }
       throw new Error('SESSION_EXPIRED: Google session expired. Tap "Reconnect" at the top to continue.');
     } finally {
       pendingTokenPromise = null;
@@ -378,4 +890,7 @@ export function signOutGoogle(): void {
     }
   }
   writeSessionToken(null);
+  writeRememberedAccount(null);
+  writeStoredOAuthState(null);
+  clearSilentReconnectGuards();
 }

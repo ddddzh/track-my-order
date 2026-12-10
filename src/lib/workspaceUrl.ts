@@ -20,6 +20,7 @@ export interface ShareTargetPlan {
 
 export const PENDING_LINK_KEY = 'trackmyorder.pending_link.v1';
 export const PENDING_LINK_TTL_MS = 30 * 60 * 1000; // 30 minutes
+export const LAST_WORKSPACE_KEY = 'trackmyorder.last_workspace.v1';
 
 interface StoredPendingLink extends WorkspaceLinkParams {
   savedAt: number;
@@ -475,6 +476,69 @@ export function consumePendingWorkspaceLink(now = Date.now()): WorkspaceLinkPara
   const link = loadPendingWorkspaceLink(now);
   savePendingWorkspaceLink(null);
   return link;
+}
+
+function normalizeWorkspaceAccountKey(accountEmail?: string | null): string {
+  const clean = (accountEmail ?? '').trim().toLowerCase();
+  return clean || '__default__';
+}
+
+function readLastWorkspaceMap(): Record<string, WorkspaceLinkParams> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LAST_WORKSPACE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<WorkspaceLinkParams>>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const map: Record<string, WorkspaceLinkParams> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const clean = sanitizeParams(v);
+      if (clean) {
+        map[k] = clean;
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Remembers (or clears) the last opened workspace link per Google account so reopening
+ * the app after closing the browser restores the user directly into their database.
+ */
+export function saveLastWorkspaceLink(
+  params: WorkspaceLinkParams | null,
+  accountEmail?: string | null,
+): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const key = normalizeWorkspaceAccountKey(accountEmail);
+    const map = readLastWorkspaceMap();
+    const normalized = params ? sanitizeParams(params) : null;
+    if (!normalized) {
+      delete map[key];
+      if (Object.keys(map).length === 0) {
+        localStorage.removeItem(LAST_WORKSPACE_KEY);
+      } else {
+        localStorage.setItem(LAST_WORKSPACE_KEY, JSON.stringify(map));
+      }
+      return;
+    }
+    map[key] = normalized;
+    localStorage.setItem(LAST_WORKSPACE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+/**
+ * Reads the last opened workspace link for a given Google account (if any).
+ */
+export function getLastWorkspaceLink(accountEmail?: string | null): WorkspaceLinkParams | null {
+  const key = normalizeWorkspaceAccountKey(accountEmail);
+  const map = readLastWorkspaceMap();
+  return map[key] ?? null;
 }
 
 /**

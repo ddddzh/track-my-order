@@ -60,6 +60,8 @@ export function ConnectScreen() {
   const {
     isAuthenticated,
     userProfile,
+    rememberedAccount,
+    sessionExpired,
     discoveredWorkspaces,
     recentWorkspaces,
     applicationsFolder,
@@ -67,6 +69,7 @@ export function ConnectScreen() {
     accessBlocked,
     busyMessage,
     signInWithGoogle,
+    reconnectGoogle,
     signOut,
     createWorkspace,
     bindExistingApplicationsFolder,
@@ -283,18 +286,37 @@ export function ConnectScreen() {
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
-                onClick={() => (hasGoogleConfig ? signInWithGoogle(false) : setConfigModalOpen(true))}
+                onClick={() =>
+                  hasGoogleConfig
+                    ? void signInWithGoogle({ switchAccount: false })
+                    : setConfigModalOpen(true)
+                }
                 className="mt-5 flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.98] disabled:opacity-50"
               >
                 {hasGoogleConfig ? (
-                  <LogIn className="h-4.5 w-4.5" />
+                  <LogIn className="h-4.5 w-4.5 shrink-0" />
                 ) : (
-                  <KeyRound className="h-4.5 w-4.5" />
+                  <KeyRound className="h-4.5 w-4.5 shrink-0" />
                 )}
-                <span>
-                  {hasGoogleConfig ? dict.connect.continueGoogle : dict.connect.configureGoogleFirst}
+                <span className="truncate">
+                  {hasGoogleConfig
+                    ? rememberedAccount
+                      ? fmt(dict.connect.continueAsEmail, { email: rememberedAccount.email })
+                      : dict.connect.continueGoogle
+                    : dict.connect.configureGoogleFirst}
                 </span>
               </button>
+
+              {hasGoogleConfig && rememberedAccount && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => void signInWithGoogle({ switchAccount: true })}
+                  className="mt-2.5 text-[12.5px] font-medium text-[#6E6E73] transition hover:text-[#1C1C1E] disabled:opacity-50"
+                >
+                  {dict.connect.useAnotherAccount}
+                </button>
+              )}
             </div>
 
             <div className="flex items-center justify-between border-t border-black/[0.06] bg-[#FAFAFC] px-5 py-2.5 text-[12px] text-[#8E8E93]">
@@ -333,7 +355,7 @@ export function ConnectScreen() {
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
-                onClick={() => signInWithGoogle(false)}
+                onClick={() => void signInWithGoogle({ switchAccount: true })}
                 className="rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-medium text-[#3A3A3C] hover:bg-[#E5E5EA] disabled:opacity-50"
               >
                 {dict.connect.switchAccount}
@@ -348,6 +370,20 @@ export function ConnectScreen() {
               </button>
             </div>
           </div>
+
+          {sessionExpired && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#FF9500]/14 px-4 py-2.5 text-[12.5px] font-medium text-[#9A5200] ring-1 ring-[#FF9500]/25">
+              <span>{dict.app.sessionExpired}</span>
+              <button
+                type="button"
+                disabled={Boolean(busyMessage)}
+                onClick={() => void reconnectGoogle()}
+                className="shrink-0 rounded-full bg-[#FF9500] px-3 py-1 text-[12px] font-semibold text-white shadow-sm transition hover:bg-[#E08600] disabled:opacity-50"
+              >
+                {dict.app.reconnect}
+              </button>
+            </div>
+          )}
 
           {/* Dedicated No-Permission / Unlock Guided Screen */}
           {accessBlocked ? (
