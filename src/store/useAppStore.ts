@@ -44,11 +44,8 @@ import {
   type WorkspaceLinkParams,
 } from '../lib/workspaceUrl';
 import {
-  createDemoWorkspaceDescriptor,
   createGoogleWorkspace,
-  DEMO_WORKSPACE_ID,
   listGoogleAppWorkspaces,
-  loadDemoSnapshot,
   loadRecentWorkspaces,
   moveGoogleWorkspace,
   openGoogleWorkspace,
@@ -72,8 +69,6 @@ import {
   persistUploadOrderAttachment,
   removeRecentWorkspace,
   renameGoogleWorkspace,
-  resetDemoSnapshot,
-  saveDemoSnapshot,
   trashGoogleWorkspace,
   WorkspaceAccessError,
   type NewItemInput,
@@ -159,8 +154,6 @@ interface AppState {
   refreshDiscoveredWorkspaces: (knownAppsFolder?: SavedApplicationsFolder | null) => Promise<void>;
   refreshApplicationsFolder: () => Promise<SavedApplicationsFolder | null>;
   bindExistingApplicationsFolder: () => Promise<void>;
-  openDemoWorkspace: () => void;
-  resetDemoWorkspace: () => void;
   createWorkspace: (options: {
     locationMode: 'applications' | 'custom';
     customParentFolder?: { id: string; name: string };
@@ -255,12 +248,6 @@ function handleErrorMessage(err: unknown): { message: string; isSessionExpired: 
     message: isSessionExpired ? msg.replace('SESSION_EXPIRED:', '').trim() : msg,
     isSessionExpired,
   };
-}
-
-function syncDemoIfNeeded(workspace: WorkspaceDescriptor | null, snapshot: DatabaseSnapshot | null) {
-  if (workspace?.mode === 'demo' && snapshot) {
-    saveDemoSnapshot(snapshot);
-  }
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -371,11 +358,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const appsFolder = await get().refreshApplicationsFolder();
         await get().refreshDiscoveredWorkspaces(appsFolder);
         if (savedPending) {
-          if (savedPending.sheetId === DEMO_WORKSPACE_ID) {
-            get().openDemoWorkspace();
-          } else {
-            await get().openGoogleWorkspaceByLink(savedPending);
-          }
+          await get().openGoogleWorkspaceByLink(savedPending);
         }
         return;
       }
@@ -384,17 +367,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ errorMessage: message });
     }
 
-    // 2. Check URL link for Demo mode even if not Google-signed-in
-    if (urlLink?.sheetId === DEMO_WORKSPACE_ID) {
-      get().openDemoWorkspace();
-      return;
-    }
-
     if (urlLink) {
       set({ pendingLink: urlLink });
     }
 
-    // 3. Restore cached Google session
+    // 2. Restore cached Google session
     const cached = getCachedSession();
     if (!cached) return;
     set({
@@ -440,11 +417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextLink = get().pendingLink || consumePendingWorkspaceLink();
       if (nextLink) {
         savePendingWorkspaceLink(null);
-        if (nextLink.sheetId === DEMO_WORKSPACE_ID) {
-          get().openDemoWorkspace();
-        } else {
-          await get().openGoogleWorkspaceByLink(nextLink);
-        }
+        await get().openGoogleWorkspaceByLink(nextLink);
       }
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -561,37 +534,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     } finally {
       set({ busyMessage: null });
     }
-  },
-
-  openDemoWorkspace: () => {
-    const snapshot = loadDemoSnapshot();
-    const workspace = createDemoWorkspaceDescriptor();
-    setBrowserHash(`#/db/${DEMO_WORKSPACE_ID}`);
-    set({
-      activeWorkspace: workspace,
-      snapshot,
-      activeTab: 'inbox',
-      pendingLink: null,
-      accessBlocked: null,
-      selectedOrderId: null,
-      orderFocusTarget: null,
-      activeShipmentId: null,
-      activeReturnId: null,
-      errorMessage: null,
-    });
-  },
-
-  resetDemoWorkspace: () => {
-    if (get().activeWorkspace?.mode !== 'demo') return;
-    const snapshot = resetDemoSnapshot();
-    set({
-      snapshot,
-      selectedOrderId: null,
-      orderFocusTarget: null,
-      activeShipmentId: null,
-      activeReturnId: null,
-      toastMessage: getDict().messages.demoReset,
-    });
   },
 
   createWorkspace: async (options) => {
@@ -884,10 +826,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   syncActiveWorkspace: async () => {
     const ws = get().activeWorkspace;
     if (!ws) return;
-    if (ws.mode === 'demo') {
-      set({ snapshot: loadDemoSnapshot(), toastMessage: getDict().messages.refreshed });
-      return;
-    }
     await get().openGoogleWorkspaceByLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta));
   },
 
@@ -917,7 +855,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         orders: [order, ...snapshot.orders],
         items: [...snapshot.items, ...items],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         selectedOrderId: order.order_id,
@@ -957,7 +894,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         shipments: [...snapshot.shipments, ...shipments],
         returns: [...snapshot.returns, ...returns],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         importSheetOpen: false,
@@ -992,7 +928,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         meta: nextMeta,
         orders: snapshot.orders.map((o) => (o.order_id === orderId ? order : o)),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedOrder });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -1016,7 +951,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         returns: snapshot.returns.filter((r) => r.order_id !== orderId),
         attachments: snapshot.attachments.filter((a) => a.order_id !== orderId),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         selectedOrderId: get().selectedOrderId === orderId ? null : get().selectedOrderId,
@@ -1043,7 +977,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         items: [...snapshot.items, ...created],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage: fmt(getDict().messages.addedItems, { count: created.length }),
@@ -1073,7 +1006,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage:
@@ -1115,8 +1047,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? snapshot.orders.map((o) => (o.order_id === updatedOrder.order_id ? updatedOrder : o))
             : snapshot.orders,
         };
-        syncDemoIfNeeded(activeWorkspace, nextSnapshot);
-
+  
         let nextWorkspace = activeWorkspace;
         if (
           updatedMeta &&
@@ -1160,7 +1091,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         items: snapshot.items.filter((i) => !idSet.has(i.item_id)),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage: fmt(getDict().messages.deletedItems, { count: itemIds.length }),
@@ -1188,7 +1118,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedDecisions });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -1215,7 +1144,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         shipments: [...snapshot.shipments, shipment],
         items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage:
@@ -1254,7 +1182,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...splitNewItems,
         ],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedShipment });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -1282,7 +1209,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage:
@@ -1312,7 +1238,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         shipments: snapshot.shipments.filter((s) => s.shipment_id !== shipmentId),
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         activeShipmentId: get().activeShipmentId === shipmentId ? null : get().activeShipmentId,
@@ -1343,7 +1268,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         returns: [...snapshot.returns, ret],
         items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage:
@@ -1372,7 +1296,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedReturn });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
@@ -1395,7 +1318,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage:
@@ -1425,7 +1347,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         returns: snapshot.returns.filter((r) => r.return_id !== returnId),
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         activeReturnId: get().activeReturnId === returnId ? null : get().activeReturnId,
@@ -1467,7 +1388,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           : snapshot.orders,
         attachments: [...snapshot.attachments, attachment],
       };
-      syncDemoIfNeeded(activeWorkspace, nextSnapshot);
       set({
         snapshot: nextSnapshot,
         toastMessage: fmt(getDict().messages.uploadedAttachment, { name: attachment.file_name }),

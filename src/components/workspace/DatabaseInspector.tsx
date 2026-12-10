@@ -6,7 +6,6 @@ import {
   FolderOpen,
   Lock,
   Plus,
-  RotateCcw,
   ShieldCheck,
   Table2,
 } from 'lucide-react';
@@ -18,12 +17,13 @@ import {
   SHEET_TABS,
 } from '../../lib/google/schema';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
+import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
 export function DatabaseInspector() {
   const { dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, addOrder, resetDemoWorkspace } = useAppStore();
+  const { activeWorkspace, snapshot, busyMessage, addOrder } = useAppStore();
   const [selectedTab, setSelectedTab] = useState<SheetTabName>('Orders');
 
   if (!activeWorkspace || !snapshot) return null;
@@ -159,10 +159,14 @@ export function DatabaseInspector() {
                 {dict.inspector.rawBadge}
               </span>
             </div>
-            <h2 className="mt-2 text-lg font-semibold text-slate-900">{activeWorkspace.name}</h2>
+            <h2 className="mt-2 text-lg font-semibold text-slate-900">
+              {getWorkspaceDisplayName(activeWorkspace)}
+            </h2>
             <p className="mt-0.5 font-mono text-xs text-slate-400">
               Sheet ID: {activeWorkspace.id}
-              {snapshot.meta.root_folder_id ? ` · Folder: ${snapshot.meta.root_folder_id}` : ''}
+              {activeWorkspace.isDedicatedRootFolder && snapshot.meta.root_folder_id
+                ? ` · Folder: ${snapshot.meta.root_folder_id}`
+                : ''}
               {snapshot.meta.images_folder_id
                 ? ` · images/: ${snapshot.meta.images_folder_id}`
                 : ''}
@@ -184,7 +188,7 @@ export function DatabaseInspector() {
                   {dict.inspector.openSheet}
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
-                {snapshot.meta.root_folder_id && (
+                {activeWorkspace.isDedicatedRootFolder && snapshot.meta.root_folder_id && (
                   <a
                     href={getDriveFolderUrl(snapshot.meta.root_folder_id)}
                     target="_blank"
@@ -229,17 +233,6 @@ export function DatabaseInspector() {
               >
                 <Plus className="h-3.5 w-3.5" />
                 {dict.inspector.writeSmokeTest}
-              </button>
-            )}
-
-            {activeWorkspace.mode === 'demo' && (
-              <button
-                type="button"
-                onClick={resetDemoWorkspace}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                {dict.inspector.resetDemo}
               </button>
             )}
           </div>

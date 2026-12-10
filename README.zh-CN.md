@@ -5,7 +5,7 @@
 基于 **GitHub Pages（纯静态前端） + Google Drive 文件夹工作区（6 表 Google Sheets + `images/` 压缩缩略图 + `attachments/` 原件附件 + `README.txt`）** 的个人购物订单全生命周期追踪工具。零后端运维，权限完全复用 Google 账号与 Google Drive 原生文件分享机制，全面适配桌面端与 **iPhone Safari PWA**，内置 **English（默认） / 简体中文** 双语切换。
 
 ## 核心特性
-- **一文件夹一数据库（`~/Applications/Track-My-Order/` · `drive.file` 非敏感最小权限）**：默认在 `我的云端硬盘 / Applications / Track-My-Order/`（也可自选父目录）初始化 6 张规范化工作表（`_Meta`、`Orders`、`Items`、`Shipments`、`Returns`、`Attachments`）、自动极致压缩的商品图目录 `images/`、`attachments/` 原件附件子目录以及带 App 直达链接的 `README.txt`；支持复杂 URL 直连、无权限引导与一键解锁、App 内发送 Google Drive 邀请邮件及数据库重命名/移动/回收站管理；强制 `RAW` 写入与纯文本列格式，保护前导零订单号与 22 位快递单号永不截断。
+- **一文件夹一数据库（`My Drive / Applications / Track-My-Order/` · `drive.file` 非敏感最小权限）**：默认在 `我的云端硬盘 / Applications / Track-My-Order/`（也可自选父目录，内置分步引导模式、SVG 动画示意与高级参数模式）初始化 6 张规范化工作表（`_Meta`、`Orders`、`Items`、`Shipments`、`Returns`、`Attachments`）、自动极致压缩的商品图目录 `images/`、`attachments/` 原件附件子目录以及带 App 直达链接的 `README.txt`；支持单段紧凑短码 URL 直连（`#/open/<token>`，向下兼容旧链接）、无权限引导与一键解锁、App 内发送 Google Drive 邀请邮件及数据库信息查看/重命名/移动/回收站管理；强制 `RAW` 写入与纯文本列格式，保护前导零订单号与 22 位快递单号永不截断。
 - **全链路状态与单号分组演进**：商品清单按「待寄出 → 运输中（按正向快递单号）→ 已送达·待决定 → 已自留 / 退货流程（按退货单号/门店）」演进，支持多数量商品按需自动拆行（Split-on-Demand）。
 - **商品图片三层自动复用**：可选配置商品图片（粘贴官网链接或相册上传至 Drive），无图不占位，同款不同尺码（相同 SKU 或款式+颜色）自动共享同一张图片。
 - **退货窗口 `N` 天 / `N-10` 提醒**：支持按 `下单日 / 发货日 / 送达日` 自动计算提前 10 天提醒日与最终截止日，置顶待办清单。
@@ -19,7 +19,7 @@
 npm install
 npm run dev
 ```
-打开页面后可直接点击 **Try Local Demo（体验本地演示库）** 体验预置的 4 个真实范例订单，或按 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) 配置自己的 Google Cloud Client ID 与 API Key。
+按 [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) 配置 Google Cloud Client ID 与 API Key（可通过 `.env.local` 或首页「自部署凭证配置」弹窗填写）。
 
 ## 部署到 GitHub Pages（`release` 分支发布）
 - `main` 分支：日常开发分支，推送时自动触发 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 执行类型检查、单元测试和构建验证；

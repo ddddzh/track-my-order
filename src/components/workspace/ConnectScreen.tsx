@@ -1,22 +1,32 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
   CheckCircle2,
-  ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Database,
   FileSpreadsheet,
+  Folder,
   FolderCheck,
-  FolderCog,
+  FolderInput,
   FolderOpen,
   FolderPlus,
+  Info,
   KeyRound,
   Link2,
+  Lock,
   LogIn,
   LogOut,
-  PlayCircle,
+  MoreHorizontal,
+  Pencil,
+  Plus,
   RefreshCw,
   Share2,
   ShieldCheck,
   Sparkles,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -28,12 +38,22 @@ import {
 } from '../../lib/google/config';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { pickDriveFolder } from '../../lib/google/picker';
-import { buildWorkspaceLinkParams } from '../../lib/workspaceUrl';
+import {
+  buildWorkspaceLinkParams,
+  getWorkspaceDisplayName,
+  getWorkspaceLocationText,
+} from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { AccessBlockedView } from './AccessBlockedView';
 import { FolderStructurePreview } from './FolderStructurePreview';
-import { WorkspaceManageModal } from './WorkspaceManageModal';
+import { FolderBundlePreviewSvg, PickerFolderGuideSvg } from './OnboardingSvgGuides';
+import {
+  WorkspaceDeleteModal,
+  WorkspaceMoveModal,
+  WorkspaceRenameModal,
+} from './WorkspaceActionModals';
+import { WorkspaceInfoModal } from './WorkspaceInfoModal';
 
 export function ConnectScreen() {
   const { locale, dict, setLocale, fmt } = useI18n();
@@ -48,7 +68,6 @@ export function ConnectScreen() {
     busyMessage,
     signInWithGoogle,
     signOut,
-    openDemoWorkspace,
     createWorkspace,
     bindExistingApplicationsFolder,
     openWorkspaceViaPicker,
@@ -59,18 +78,55 @@ export function ConnectScreen() {
     openShareModal,
   } = useAppStore();
 
+  // View & Create Flow State
+  const [showCreateView, setShowCreateView] = useState(false);
+  const [createMode, setCreateMode] = useState<'guided' | 'advanced'>('guided');
+  const [guidedStep, setGuidedStep] = useState<1 | 2 | 3>(1);
+  const [showManualAppsGuide, setShowManualAppsGuide] = useState(false);
+  const [showAdvPreview, setShowAdvPreview] = useState(false);
+
   const [folderDbName, setFolderDbName] = useState(DEFAULT_DB_FOLDER_NAME);
   const [locationMode, setLocationMode] = useState<'applications' | 'custom'>('applications');
   const [customParent, setCustomParent] = useState<{ id: string; name: string } | null>(null);
   const [includeReadme, setIncludeReadme] = useState(true);
   const [pickingCustomParent, setPickingCustomParent] = useState(false);
   const [customParentError, setCustomParentError] = useState<string | null>(null);
-  const [managingWorkspace, setManagingWorkspace] = useState<WorkspaceDescriptor | null>(null);
+
+  // Per-row `...` menu & dedicated single-purpose modals
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [infoWorkspace, setInfoWorkspace] = useState<WorkspaceDescriptor | null>(null);
+  const [renamingWorkspace, setRenamingWorkspace] = useState<WorkspaceDescriptor | null>(null);
+  const [movingWorkspace, setMovingWorkspace] = useState<WorkspaceDescriptor | null>(null);
+  const [deletingState, setDeletingState] = useState<{
+    workspace: WorkspaceDescriptor;
+    mode: 'trash' | 'remove-recent';
+  } | null>(null);
+
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openMenuId]);
 
   const creds = getGoogleCredentials();
   const hasGoogleConfig = Boolean(creds.clientId && creds.apiKey);
   const iosPwa = isIosStandalonePwa();
 
+  const discoveredIds = new Set(discoveredWorkspaces.map((ws) => ws.id));
   const mergedWorkspaces = (() => {
     const map = new Map<string, WorkspaceDescriptor>();
     for (const ws of discoveredWorkspaces) map.set(ws.id, ws);
@@ -80,16 +136,17 @@ export function ConnectScreen() {
     return Array.from(map.values());
   })();
 
+  const hasExistingDbs = mergedWorkspaces.length > 0;
+  const isShowingCreate = !hasExistingDbs || showCreateView;
+
   const effectiveFolderName = folderDbName.trim() || DEFAULT_DB_FOLDER_NAME;
   const appsFolderDisplayName = applicationsFolder?.name || DEFAULT_APPLICATIONS_FOLDER_NAME;
   const previewParentPath =
     locationMode === 'applications'
-      ? `My Drive / ${appsFolderDisplayName}`
+      ? `${dict.connect.myDriveLabel} / ${appsFolderDisplayName}`
       : customParent
-        ? `My Drive / ${customParent.name}`
-        : locale === 'zh-CN'
-          ? '我的云端硬盘 / (请先选择父目录)'
-          : 'My Drive / (select parent folder)';
+        ? `${dict.connect.myDriveLabel} / ${customParent.name}`
+        : `${dict.connect.myDriveLabel} / …`;
 
   const handlePickCustomParent = async () => {
     setCustomParentError(null);
@@ -121,11 +178,23 @@ export function ConnectScreen() {
   };
 
   const handleOpenWorkspaceRow = (ws: WorkspaceDescriptor) => {
+    setOpenMenuId(null);
     void openGoogleWorkspaceByLink(buildWorkspaceLinkParams(ws));
   };
 
+  const startNewDbFlow = () => {
+    setGuidedStep(1);
+    setShowCreateView(true);
+  };
+
+  const presets = [
+    dict.connect.guidedPreset1,
+    dict.connect.guidedPreset2,
+    dict.connect.guidedPreset3,
+  ];
+
   return (
-    <div className="pt-safe pb-safe relative mx-auto flex min-h-screen max-w-2xl flex-col justify-center px-4 py-10 sm:px-6">
+    <div className="pt-safe pb-safe relative mx-auto flex min-h-screen max-w-xl flex-col justify-center px-4 py-10 sm:px-6">
       {/* Compact Language Switcher */}
       <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
         <div
@@ -154,22 +223,22 @@ export function ConnectScreen() {
         </div>
       </div>
 
-      {/* Minimal Apple-like Brand Header */}
+      {/* Brand Header */}
       <div className="text-center">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[20px] bg-[#007AFF] text-white shadow-lg shadow-[#007AFF]/20">
-          <CheckCircle2 className="h-9 w-9" />
+        <div className="mx-auto flex h-15 w-15 items-center justify-center rounded-[18px] bg-[#007AFF] p-3.5 text-white shadow-lg shadow-[#007AFF]/20">
+          <CheckCircle2 className="h-8 w-8" />
         </div>
-        <h1 className="mt-5 text-[28px] font-bold tracking-tight text-[#1C1C1E]">
+        <h1 className="mt-4 text-[26px] font-bold tracking-tight text-[#1C1C1E]">
           {dict.app.name}
         </h1>
-        <p className="mt-1.5 text-[15px] text-[#6E6E73]">{dict.app.tagline}</p>
-        <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[12px] font-medium text-[#34C759] shadow-sm ring-1 ring-black/[0.06]">
-          <ShieldCheck className="h-3.5 w-3.5" />
-          {dict.app.privacyPill}
+        <p className="mt-1 text-[14px] text-[#6E6E73]">{dict.app.tagline}</p>
+        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[12px] font-medium text-[#1E8739] shadow-sm ring-1 ring-black/[0.06]">
+          <ShieldCheck className="h-3.5 w-3.5 text-[#34C759]" />
+          <span>{dict.app.privacyPill}</span>
         </div>
       </div>
 
-      {/* Step 1: Sign in with Google first */}
+      {/* Stage 1: Unauthenticated Sign-In */}
       {!isAuthenticated ? (
         <div className="mt-7 space-y-4">
           {pendingLink && (
@@ -203,83 +272,79 @@ export function ConnectScreen() {
           )}
 
           <div className="ios-card overflow-hidden">
-            <div className="border-b border-black/[0.06] px-5 py-4 text-center">
-              <h2 className="text-[16px] font-semibold text-[#1C1C1E]">
+            <div className="px-6 pb-5 pt-6 text-center">
+              <h2 className="text-[17px] font-semibold text-[#1C1C1E]">
                 {dict.connect.signInTitle}
               </h2>
-              <p className="mt-0.5 text-[13px] text-[#6E6E73]">{dict.connect.signInSubtitle}</p>
-            </div>
+              <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-[#6E6E73]">
+                {dict.connect.signInSubtitle}
+              </p>
 
-            <div className="space-y-3 p-5">
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => (hasGoogleConfig ? signInWithGoogle(false) : setConfigModalOpen(true))}
-                className="flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.98] disabled:opacity-50"
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.98] disabled:opacity-50"
               >
-                <LogIn className="h-4.5 w-4.5" />
-                {hasGoogleConfig ? dict.connect.continueGoogle : dict.connect.configureGoogleFirst}
-              </button>
-
-              <button
-                type="button"
-                onClick={openDemoWorkspace}
-                className="flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#F2F2F7] px-4 py-3.5 text-[15px] font-semibold text-[#1C1C1E] transition hover:bg-[#E5E5EA] active:scale-[0.98]"
-              >
-                <PlayCircle className="h-4.5 w-4.5 text-[#007AFF]" />
-                {dict.connect.tryDemo}
+                {hasGoogleConfig ? (
+                  <LogIn className="h-4.5 w-4.5" />
+                ) : (
+                  <KeyRound className="h-4.5 w-4.5" />
+                )}
+                <span>
+                  {hasGoogleConfig ? dict.connect.continueGoogle : dict.connect.configureGoogleFirst}
+                </span>
               </button>
             </div>
 
-            <div className="flex items-center justify-between border-t border-black/[0.06] bg-[#FAFAFC] px-5 py-3 text-[12px] text-[#8E8E93]">
+            <div className="flex items-center justify-between border-t border-black/[0.06] bg-[#FAFAFC] px-5 py-2.5 text-[12px] text-[#8E8E93]">
               <span>{iosPwa ? dict.connect.iosPwaDetected : dict.connect.supportsMobile}</span>
               <button
                 type="button"
                 onClick={() => setConfigModalOpen(true)}
-                className="inline-flex items-center gap-1 font-semibold text-[#007AFF]"
+                className="font-medium text-[#8E8E93] underline decoration-dotted hover:text-[#1C1C1E]"
               >
-                <KeyRound className="h-3.5 w-3.5" />
                 {dict.connect.apiConfig}
               </button>
             </div>
           </div>
         </div>
       ) : (
-        <div className="mt-7 space-y-6">
-          {/* Signed-in Account Strip */}
-          <div className="ios-card flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="mt-6 space-y-5">
+          {/* Quiet Signed-In Account Bar */}
+          <div className="ios-card flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
               {userProfile?.picture ? (
                 <img
                   src={userProfile.picture}
                   alt={userProfile.name}
-                  className="h-7 w-7 shrink-0 rounded-full ring-1 ring-black/[0.08]"
+                  className="h-6.5 w-6.5 shrink-0 rounded-full ring-1 ring-black/[0.08]"
                 />
               ) : (
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#34C759]/12 text-[#1E8739]">
-                  <UserCheck className="h-4 w-4" />
+                <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-[#34C759]/12 p-1 text-[#1E8739]">
+                  <UserCheck className="h-3.5 w-3.5" />
                 </div>
               )}
               <span className="truncate text-[13px] font-medium text-[#1C1C1E]">
                 {fmt(dict.connect.signedInBanner, { email: userProfile?.email || 'Google' })}
               </span>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
                 onClick={() => signInWithGoogle(false)}
-                className="rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-semibold text-[#3A3A3C] hover:bg-[#E5E5EA] disabled:opacity-50"
+                className="rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-medium text-[#3A3A3C] hover:bg-[#E5E5EA] disabled:opacity-50"
               >
                 {dict.connect.switchAccount}
               </button>
               <button
                 type="button"
                 onClick={signOut}
-                className="inline-flex items-center gap-1 rounded-full bg-[#FF3B30]/10 px-2.5 py-1 text-[12px] font-semibold text-[#FF3B30] hover:bg-[#FF3B30]/15"
+                className="inline-flex items-center gap-1 rounded-full bg-[#FF3B30]/10 px-2.5 py-1 text-[12px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/15"
               >
                 <LogOut className="h-3 w-3" />
-                {dict.connect.signOutBtn}
+                <span>{dict.connect.signOutBtn}</span>
               </button>
             </div>
           </div>
@@ -287,13 +352,15 @@ export function ConnectScreen() {
           {/* Dedicated No-Permission / Unlock Guided Screen */}
           {accessBlocked ? (
             <AccessBlockedView />
-          ) : (
-            <>
-              {/* Existing Databases: Select, Share, Rename / Move / Delete */}
+          ) : !isShowingCreate ? (
+            /* ================================================================
+             * VIEW A: Existing Databases Selector (Single Clear Focus)
+             * ================================================================ */
+            <div className="space-y-4">
               <section>
-                <div className="mb-1.5 flex items-center justify-between px-1">
-                  <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                    {fmt(dict.connect.myDatabases, { email: userProfile?.email || '' })}
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <h2 className="text-[13px] font-semibold text-[#6E6E73]">
+                    {dict.connect.myDatabasesTitle}
                   </h2>
                   <button
                     type="button"
@@ -302,109 +369,682 @@ export function ConnectScreen() {
                     className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#007AFF] disabled:opacity-50"
                   >
                     <RefreshCw className="h-3 w-3" />
-                    {dict.connect.refresh}
+                    <span>{dict.connect.refresh}</span>
                   </button>
                 </div>
 
-                <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-                  {mergedWorkspaces.length === 0 ? (
-                    <div className="px-4 py-6 text-center text-[13px] text-[#8E8E93]">
-                      {dict.connect.noDatabases}
-                    </div>
-                  ) : (
-                    mergedWorkspaces.map((ws) => {
-                      const isInApps = Boolean(
-                        applicationsFolder?.id && ws.parentFolderId === applicationsFolder.id,
-                      );
+                {/* Note: avoid overflow-hidden here so the `...` popover menu never clips */}
+                <div
+                  ref={menuContainerRef}
+                  className="ios-card divide-y divide-black/[0.06]"
+                >
+                  {mergedWorkspaces.map((ws, idx) => {
+                    const displayName = getWorkspaceDisplayName(ws);
+                    const locationText = getWorkspaceLocationText(ws, {
+                      applicationsFolder,
+                      myDriveLabel: dict.connect.myDriveLabel,
+                      sharedWithMeLabel: dict.connect.sharedWithMeLabel,
+                    });
+                    const isFolderDb = Boolean(ws.isDedicatedRootFolder);
+                    const isAutoDiscovered = discoveredIds.has(ws.id);
+                    const canRename = ws.canRename ?? ws.canEdit;
+                    const canMove = Boolean(isFolderDb && (ws.canMove ?? ws.isOwner === true));
+                    const canTrash = ws.canTrash ?? ws.isOwner === true;
+                    const menuOpen = openMenuId === ws.id;
+                    const isFirst = idx === 0;
+                    const isLast = idx === mergedWorkspaces.length - 1;
 
-                      return (
-                        <div
-                          key={ws.id}
-                          className="flex items-center justify-between gap-2 px-3.5 py-3 transition hover:bg-black/[0.02]"
+                    return (
+                      <div
+                        key={ws.id}
+                        className={`relative flex items-center justify-between gap-2 px-3.5 py-3 transition hover:bg-black/[0.02] ${
+                          isFirst ? 'rounded-t-[16px]' : ''
+                        } ${isLast ? 'rounded-b-[16px]' : ''}`}
+                      >
+                        {/* Primary Single Focus: Tap Row to Open & Use Database */}
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onClick={() => handleOpenWorkspaceRow(ws)}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-50"
                         >
+                          <div
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                              isFolderDb
+                                ? 'bg-[#007AFF]/10 text-[#007AFF]'
+                                : 'bg-[#34C759]/12 text-[#1E8739]'
+                            }`}
+                          >
+                            {isFolderDb ? (
+                              <Database className="h-5 w-5" />
+                            ) : (
+                              <FileSpreadsheet className="h-5 w-5" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-[15px] font-semibold text-[#1C1C1E]">
+                                {displayName}
+                              </span>
+
+                              {/* Exception-only badges: zero clutter on standard owned RW folder DBs */}
+                              {!ws.canEdit && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#FF9500]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#B25E00]">
+                                  <Lock className="h-2.5 w-2.5" />
+                                  <span>{dict.app.readOnly}</span>
+                                </span>
+                              )}
+                              {ws.isShared && (
+                                <span className="rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#007AFF]">
+                                  {dict.connect.sharedBadge}
+                                </span>
+                              )}
+                              {ws.isDedicatedRootFolder === false && (
+                                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-[#6E6E73]">
+                                  {dict.connect.sheetOnlyBadge}
+                                </span>
+                              )}
+                              {!isAutoDiscovered && (
+                                <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-[#8E8E93]">
+                                  {dict.connect.recentLocalBadge}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-0.5 flex items-center gap-1 text-[12px] text-[#8E8E93]">
+                              <Folder className="h-3 w-3 shrink-0 text-[#AEAEB2]" />
+                              <span className="truncate">{locationText}</span>
+                            </div>
+                          </div>
+                        </button>
+
+                        {/* Clean `...` More Actions Trigger */}
+                        <div className="relative shrink-0">
                           <button
                             type="button"
-                            disabled={Boolean(busyMessage)}
-                            onClick={() => handleOpenWorkspaceRow(ws)}
-                            className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:opacity-50"
+                            aria-label={dict.app.moreActions}
+                            aria-expanded={menuOpen}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenMenuId(menuOpen ? null : ws.id);
+                            }}
+                            className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+                              menuOpen
+                                ? 'bg-[#007AFF]/12 text-[#007AFF]'
+                                : 'text-[#6E6E73] hover:bg-black/[0.06] hover:text-[#1C1C1E]'
+                            }`}
                           >
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#007AFF]/10 text-[#007AFF]">
-                              <Database className="h-5 w-5" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-[15px] font-semibold text-[#1C1C1E]">
-                                {ws.rootFolderName || ws.name}
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8E8E93]">
-                                <span>
-                                  {ws.canEdit ? dict.app.readWrite : dict.app.readOnly}
-                                </span>
-                                {isInApps && (
-                                  <span className="rounded-full bg-[#34C759]/12 px-1.5 py-0.5 font-medium text-[#1E8739]">
-                                    {dict.connect.inApplicationsBadge}
-                                  </span>
-                                )}
-                                {!isInApps && ws.parentFolderName && (
-                                  <span className="truncate rounded-full bg-black/[0.05] px-1.5 py-0.5 font-medium text-[#6E6E73]">
-                                    {ws.parentFolderName}
-                                  </span>
-                                )}
-                                {ws.isShared && ws.isOwner === false && (
-                                  <span className="rounded-full bg-[#FF9500]/12 px-1.5 py-0.5 font-medium text-[#B25E00]">
-                                    {dict.connect.sharedBadge}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
+                            <MoreHorizontal className="h-4.5 w-4.5" />
                           </button>
 
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openShareModal(ws)}
-                              title={dict.connect.shareDbTooltip}
-                              aria-label={dict.connect.shareDbTooltip}
-                              className="flex h-8 w-8 items-center justify-center rounded-full text-[#007AFF] transition hover:bg-[#007AFF]/10"
+                          {menuOpen && (
+                            <div
+                              role="menu"
+                              className="absolute right-0 top-9 z-30 w-48 overflow-hidden rounded-2xl bg-white py-1 shadow-xl ring-1 ring-black/[0.08]"
                             >
-                              <Share2 className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setManagingWorkspace(ws)}
-                              title={dict.connect.manageDbTooltip}
-                              aria-label={dict.connect.manageDbTooltip}
-                              className="flex h-8 w-8 items-center justify-center rounded-full text-[#6E6E73] transition hover:bg-black/[0.06]"
-                            >
-                              <FolderCog className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={Boolean(busyMessage)}
-                              onClick={() => handleOpenWorkspaceRow(ws)}
-                              aria-label={ws.name}
-                              className="flex h-8 w-6 items-center justify-center text-[#C7C7CC] hover:text-[#8E8E93]"
-                            >
-                              <ChevronRight className="h-4 w-4" />
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setInfoWorkspace(ws);
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] text-[#1C1C1E] hover:bg-black/[0.04]"
+                              >
+                                <Info className="h-4 w-4 text-[#007AFF]" />
+                                <span>{dict.connect.menuInfo}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  openShareModal(ws);
+                                }}
+                                className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] text-[#1C1C1E] hover:bg-black/[0.04]"
+                              >
+                                <Share2 className="h-4 w-4 text-[#007AFF]" />
+                                <span>{dict.connect.menuShare}</span>
+                              </button>
+
+                              {canRename && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setRenamingWorkspace(ws);
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] text-[#1C1C1E] hover:bg-black/[0.04]"
+                                >
+                                  <Pencil className="h-4 w-4 text-[#6E6E73]" />
+                                  <span>{dict.connect.menuRename}</span>
+                                </button>
+                              )}
+
+                              {canMove && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setMovingWorkspace(ws);
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] text-[#1C1C1E] hover:bg-black/[0.04]"
+                                >
+                                  <FolderInput className="h-4 w-4 text-[#6E6E73]" />
+                                  <span>{dict.connect.menuMove}</span>
+                                </button>
+                              )}
+
+                              {(!isAutoDiscovered || canTrash) && (
+                                <div className="my-1 border-t border-black/[0.07]" />
+                              )}
+
+                              {!isAutoDiscovered && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setDeletingState({ workspace: ws, mode: 'remove-recent' });
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] text-[#48484A] hover:bg-black/[0.04]"
+                                >
+                                  <X className="h-4 w-4 text-[#8E8E93]" />
+                                  <span>{dict.connect.menuRemoveRecent}</span>
+                                </button>
+                              )}
+
+                              {canTrash && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setDeletingState({ workspace: ws, mode: 'trash' });
+                                  }}
+                                  className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/[0.06]"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                  <span>{dict.connect.menuTrash}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      );
-                    })
-                  )}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
 
-              {/* Create a New Database Wizard (always available) */}
-              <section>
-                <div className="mb-1.5 px-1">
-                  <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                    {dict.connect.newDbTitle}
-                  </h2>
-                  <p className="mt-0.5 text-[12px] text-[#8E8E93]">{dict.connect.newDbSubtitle}</p>
-                </div>
+              {/* Clean Footer Actions: Create New DB + Open Existing/Shared Sheet */}
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={startNewDbFlow}
+                  className="flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.99] disabled:opacity-50"
+                >
+                  <Plus className="h-4.5 w-4.5 stroke-[2.4]" />
+                  <span>{dict.connect.newDbBtn}</span>
+                </button>
 
-                <div className="ios-card space-y-4 p-4 sm:p-5">
-                  {/* Step A: Database / Folder Name */}
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => void openWorkspaceViaPicker()}
+                  className="ios-card flex w-full items-center justify-center gap-2 px-4 py-3 text-[13.5px] font-medium text-[#3A3A3C] transition hover:bg-black/[0.02] disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-[#34C759]" />
+                  <span>{dict.connect.openSharedSheet}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* ================================================================
+             * VIEW B: Create a New Database (Guided Mode vs Advanced Mode)
+             * ================================================================ */
+            <div className="space-y-3.5">
+              {/* Header Bar: Back (if user has existing DBs) + Guided/Advanced Segmented Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+                {hasExistingDbs ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateView(false)}
+                    className="inline-flex items-center gap-1 text-[13.5px] font-semibold text-[#007AFF]"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>{dict.connect.backToDatabases}</span>
+                  </button>
+                ) : (
+                  <div>
+                    <h2 className="text-[15px] font-bold text-[#1C1C1E]">
+                      {dict.connect.firstTimeTitle}
+                    </h2>
+                    <p className="text-[12px] text-[#6E6E73]">{dict.connect.firstTimeSubtitle}</p>
+                  </div>
+                )}
+
+                <div
+                  role="tablist"
+                  className="inline-flex rounded-[10px] bg-[#E5E5EA]/85 p-0.5 text-[12px] font-medium"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={createMode === 'guided'}
+                    onClick={() => setCreateMode('guided')}
+                    className={`rounded-[8px] px-3 py-1 transition ${
+                      createMode === 'guided'
+                        ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                        : 'text-[#6E6E73] hover:text-[#1C1C1E]'
+                    }`}
+                  >
+                    {dict.connect.modeGuided}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={createMode === 'advanced'}
+                    onClick={() => setCreateMode('advanced')}
+                    className={`rounded-[8px] px-3 py-1 transition ${
+                      createMode === 'advanced'
+                        ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                        : 'text-[#6E6E73] hover:text-[#1C1C1E]'
+                    }`}
+                  >
+                    {dict.connect.modeAdvanced}
+                  </button>
+                </div>
+              </div>
+
+              {createMode === 'guided' ? (
+                /* ------------------------------------------------------------
+                 * GUIDED MODE: 3 Calm, Single-Decision Steps + SVG Guides
+                 * ------------------------------------------------------------ */
+                <div className="ios-card overflow-hidden">
+                  {/* Compact 3-Step Progress Header */}
+                  <div className="flex items-center gap-2 border-b border-black/[0.06] bg-[#FAFAFC] px-5 py-3">
+                    {(
+                      [
+                        { step: 1 as const, label: dict.connect.step1Label },
+                        { step: 2 as const, label: dict.connect.step2Label },
+                        { step: 3 as const, label: dict.connect.step3Label },
+                      ]
+                    ).map((item, idx) => {
+                      const active = guidedStep === item.step;
+                      const completed = guidedStep > item.step;
+                      const canJump =
+                        item.step < guidedStep ||
+                        item.step === 2 ||
+                        (item.step === 3 && (locationMode !== 'custom' || Boolean(customParent)));
+
+                      return (
+                        <div key={item.step} className="contents">
+                          <button
+                            type="button"
+                            disabled={!canJump}
+                            onClick={() => canJump && setGuidedStep(item.step)}
+                            className={`flex items-center gap-1.5 text-[12.5px] transition disabled:cursor-default ${
+                              active
+                                ? 'font-semibold text-[#007AFF]'
+                                : completed
+                                  ? 'font-medium text-[#1E8739]'
+                                  : 'text-[#8E8E93]'
+                            }`}
+                          >
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                                active
+                                  ? 'bg-[#007AFF] text-white'
+                                  : completed
+                                    ? 'bg-[#34C759]/15 text-[#1E8739]'
+                                    : 'bg-black/[0.06] text-[#8E8E93]'
+                              }`}
+                            >
+                              {completed ? <Check className="h-3 w-3 stroke-[2.5]" /> : item.step}
+                            </span>
+                            <span>{item.label}</span>
+                          </button>
+                          {idx < 2 && <div className="h-px flex-1 bg-black/[0.08]" />}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Step 1: Name Your Database */}
+                  {guidedStep === 1 && (
+                    <div className="space-y-5 p-5 sm:p-6">
+                      <div>
+                        <h3 className="text-[17px] font-bold text-[#1C1C1E]">
+                          {dict.connect.guidedStep1Title}
+                        </h3>
+                        <p className="mt-1 text-[13px] leading-relaxed text-[#6E6E73]">
+                          {dict.connect.guidedStep1Desc}
+                        </p>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <input
+                          id="guided-db-name"
+                          type="text"
+                          value={folderDbName}
+                          onChange={(e) => setFolderDbName(e.target.value)}
+                          placeholder={DEFAULT_DB_FOLDER_NAME}
+                          className="w-full rounded-xl bg-[#F2F2F7] px-3.5 py-3 text-[15px] font-medium text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/35"
+                        />
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[12px] text-[#8E8E93]">
+                            {dict.connect.guidedPresetsLabel}
+                          </span>
+                          {presets.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setFolderDbName(preset)}
+                              className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition ${
+                                folderDbName.trim() === preset
+                                  ? 'bg-[#007AFF]/12 text-[#007AFF]'
+                                  : 'bg-[#F2F2F7] text-[#48484A] hover:bg-[#E5E5EA]'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setGuidedStep(2)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[14px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6]"
+                        >
+                          <span>{dict.connect.nextStepBtn}</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 2: Storage Location + SVG Picker Animation when picking folder */}
+                  {guidedStep === 2 && (
+                    <div className="space-y-4 p-5 sm:p-6">
+                      <div>
+                        <h3 className="text-[17px] font-bold text-[#1C1C1E]">
+                          {dict.connect.guidedStep2Title}
+                        </h3>
+                        <p className="mt-1 text-[13px] leading-relaxed text-[#6E6E73]">
+                          {dict.connect.guidedStep2Desc}
+                        </p>
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLocationMode('applications');
+                            setCustomParentError(null);
+                          }}
+                          className={`flex flex-col rounded-2xl border p-3.5 text-left transition ${
+                            locationMode === 'applications'
+                              ? 'border-[#007AFF] bg-[#007AFF]/[0.06] ring-1 ring-[#007AFF]'
+                              : 'border-black/[0.08] bg-[#F7F7FA] hover:bg-[#F2F2F7]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#1C1C1E]">
+                              <Sparkles
+                                className={`h-4 w-4 shrink-0 ${
+                                  locationMode === 'applications'
+                                    ? 'text-[#007AFF]'
+                                    : 'text-[#8E8E93]'
+                                }`}
+                              />
+                              <span>{dict.connect.guidedLocRecommendedTitle}</span>
+                            </span>
+                            <span className="shrink-0 whitespace-nowrap rounded-full bg-[#34C759]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#1E8739]">
+                              {dict.connect.guidedLocRecommendedBadge}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-[12px] leading-relaxed text-[#6E6E73]">
+                            {dict.connect.guidedLocRecommendedDesc}
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setLocationMode('custom')}
+                          className={`flex flex-col rounded-2xl border p-3.5 text-left transition ${
+                            locationMode === 'custom'
+                              ? 'border-[#007AFF] bg-[#007AFF]/[0.06] ring-1 ring-[#007AFF]'
+                              : 'border-black/[0.08] bg-[#F7F7FA] hover:bg-[#F2F2F7]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#1C1C1E]">
+                            <FolderOpen
+                              className={`h-4 w-4 shrink-0 ${
+                                locationMode === 'custom' ? 'text-[#007AFF]' : 'text-[#8E8E93]'
+                              }`}
+                            />
+                            <span>{dict.connect.guidedLocCustomTitle}</span>
+                          </div>
+                          <p className="mt-1.5 text-[12px] leading-relaxed text-[#6E6E73]">
+                            {dict.connect.guidedLocCustomDesc}
+                          </p>
+                        </button>
+                      </div>
+
+                      {locationMode === 'applications' ? (
+                        applicationsFolder ? (
+                          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[12.5px]">
+                            <span className="flex items-center gap-1.5 font-medium text-[#1C1C1E]">
+                              <FolderCheck className="h-4 w-4 shrink-0 text-[#34C759]" />
+                              <span>
+                                {fmt(dict.connect.applicationsBound, {
+                                  name: applicationsFolder.name,
+                                })}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={Boolean(busyMessage)}
+                              onClick={() => void bindExistingApplicationsFolder()}
+                              className="font-semibold text-[#007AFF] hover:underline disabled:opacity-50"
+                            >
+                              {dict.connect.changeBoundAppsBtn}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setShowManualAppsGuide((v) => !v)}
+                              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#6E6E73] hover:text-[#007AFF]"
+                            >
+                              <span>{dict.connect.guidedManualAppsToggle}</span>
+                              {showManualAppsGuide ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+
+                            {showManualAppsGuide && (
+                              <div className="space-y-2.5 rounded-2xl bg-[#FAFAFC] p-3 ring-1 ring-black/[0.06]">
+                                <p className="text-[12px] leading-relaxed text-[#6E6E73]">
+                                  {dict.connect.guidedManualAppsExplain}
+                                </p>
+                                <PickerFolderGuideSvg folderName="Applications" />
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyMessage)}
+                                  onClick={() => void bindExistingApplicationsFolder()}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-[12.5px] font-semibold text-[#007AFF] shadow-sm ring-1 ring-black/[0.07] hover:bg-[#F2F2F7] disabled:opacity-50"
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5" />
+                                  <span>{dict.connect.bindExistingAppsBtn}</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        <div className="space-y-3">
+                          <PickerFolderGuideSvg
+                            folderName={customParent?.name || 'Shopping'}
+                          />
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F2F2F7] p-3">
+                            {customParent ? (
+                              <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-[#1C1C1E]">
+                                <FolderCheck className="h-4 w-4 shrink-0 text-[#34C759]" />
+                                <span className="text-[#6E6E73]">
+                                  {dict.connect.selectedParentLabel}
+                                </span>
+                                <span className="truncate font-semibold">{customParent.name}</span>
+                              </div>
+                            ) : (
+                              <span className="text-[12.5px] text-[#6E6E73]">
+                                {dict.connect.customParentRequired}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={Boolean(busyMessage) || pickingCustomParent}
+                              onClick={() => void handlePickCustomParent()}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#007AFF] px-3.5 py-2 text-[12.5px] font-semibold text-white shadow-sm hover:bg-[#0066D6] disabled:opacity-50"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                              <span>
+                                {customParent
+                                  ? dict.connect.changeCustomParentBtn
+                                  : dict.connect.pickCustomParentBtn}
+                              </span>
+                            </button>
+                          </div>
+
+                          {customParentError && (
+                            <p className="text-[12px] text-[#D70015]">{customParentError}</p>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setGuidedStep(1)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F2F2F7] px-4 py-2.5 text-[13.5px] font-semibold text-[#3A3A3C] hover:bg-[#E5E5EA]"
+                        >
+                          <ArrowLeft className="h-4 w-4" />
+                          <span>{dict.connect.prevStepBtn}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={locationMode === 'custom' && !customParent}
+                          onClick={() => setGuidedStep(3)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[14px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40"
+                        >
+                          <span>{dict.connect.nextStepBtn}</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Step 3: Review & Create + Animated Folder Bundle SVG */}
+                  {guidedStep === 3 && (
+                    <div className="space-y-4 p-5 sm:p-6">
+                      <div>
+                        <h3 className="text-[17px] font-bold text-[#1C1C1E]">
+                          {dict.connect.guidedStep3Title}
+                        </h3>
+                        <p className="mt-1 text-[13px] leading-relaxed text-[#6E6E73]">
+                          {dict.connect.guidedStep3Desc}
+                        </p>
+                      </div>
+
+                      <FolderBundlePreviewSvg
+                        folderName={effectiveFolderName}
+                        parentPath={previewParentPath}
+                      />
+
+                      <div className="divide-y divide-black/[0.06] rounded-2xl bg-[#F7F7FA] text-[13px] ring-1 ring-black/[0.05]">
+                        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                          <span className="text-[#8E8E93]">{dict.connect.summaryNameLabel}</span>
+                          <span className="font-semibold text-[#1C1C1E]">
+                            {effectiveFolderName}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+                          <span className="shrink-0 text-[#8E8E93]">
+                            {dict.connect.summaryPathLabel}
+                          </span>
+                          <span className="truncate font-medium text-[#007AFF]">
+                            {previewParentPath} / {effectiveFolderName}/
+                          </span>
+                        </div>
+                      </div>
+
+                      <label className="flex cursor-pointer items-center gap-2.5 px-0.5 text-[12.5px] text-[#48484A]">
+                        <input
+                          type="checkbox"
+                          checked={includeReadme}
+                          onChange={(e) => setIncludeReadme(e.target.checked)}
+                          className="h-4 w-4 rounded border-black/20 text-[#007AFF] focus:ring-[#007AFF]"
+                        />
+                        <span>{dict.connect.guidedReadmeLabel}</span>
+                      </label>
+
+                      <div className="flex items-center justify-between pt-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onClick={() => setGuidedStep(2)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#F2F2F7] px-4 py-2.5 text-[13.5px] font-semibold text-[#3A3A3C] hover:bg-[#E5E5EA] disabled:opacity-50"
+                        >
+                          <ArrowLeft className="h-4 w-4" />
+                          <span>{dict.connect.prevStepBtn}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={
+                            Boolean(busyMessage) ||
+                            pickingCustomParent ||
+                            (locationMode === 'custom' && !customParent)
+                          }
+                          onClick={() => void handleCreateDatabase()}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#007AFF] px-5 py-3 text-[14.5px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.99] disabled:opacity-45"
+                        >
+                          <FolderPlus className="h-4.5 w-4.5" />
+                          <span>{dict.connect.createDbSubmit}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* ------------------------------------------------------------
+                 * ADVANCED MODE: Single-Screen Accurate Parameter Form
+                 * ------------------------------------------------------------ */
+                <div className="ios-card space-y-4 p-5">
+                  <div>
+                    <h3 className="text-[16px] font-bold text-[#1C1C1E]">
+                      {dict.connect.newDbTitle}
+                    </h3>
+                    <p className="mt-0.5 text-[12.5px] text-[#6E6E73]">
+                      {dict.connect.advSubtitle}
+                    </p>
+                  </div>
+
+                  {/* Parameter 1: Folder Name */}
                   <div>
                     <label
                       htmlFor="trackmyorder-db-name"
@@ -424,7 +1064,7 @@ export function ConnectScreen() {
                     />
                   </div>
 
-                  {/* Step B: Storage Location (Default ~/Applications/ vs Custom Parent Folder) */}
+                  {/* Parameter 2: Parent Directory */}
                   <div className="space-y-2.5">
                     <div className="px-0.5 text-[12px] font-semibold text-[#48484A]">
                       {dict.connect.locationLabel}
@@ -443,17 +1083,10 @@ export function ConnectScreen() {
                             : 'border-black/[0.08] bg-[#F7F7FA] hover:bg-[#F2F2F7]'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <Sparkles
-                            className={`h-4 w-4 shrink-0 ${
-                              locationMode === 'applications' ? 'text-[#007AFF]' : 'text-[#8E8E93]'
-                            }`}
-                          />
-                          <span className="text-[13px] font-semibold text-[#1C1C1E]">
-                            {dict.connect.locApplicationsTitle}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-[#6E6E73]">
+                        <span className="text-[13px] font-semibold text-[#1C1C1E]">
+                          {dict.connect.locApplicationsTitle}
+                        </span>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-[#6E6E73]">
                           {dict.connect.locApplicationsSub}
                         </p>
                       </button>
@@ -467,51 +1100,37 @@ export function ConnectScreen() {
                             : 'border-black/[0.08] bg-[#F7F7FA] hover:bg-[#F2F2F7]'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <FolderOpen
-                            className={`h-4 w-4 shrink-0 ${
-                              locationMode === 'custom' ? 'text-[#007AFF]' : 'text-[#8E8E93]'
-                            }`}
-                          />
-                          <span className="text-[13px] font-semibold text-[#1C1C1E]">
-                            {dict.connect.locCustomTitle}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-[#6E6E73]">
+                        <span className="text-[13px] font-semibold text-[#1C1C1E]">
+                          {dict.connect.locCustomTitle}
+                        </span>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-[#6E6E73]">
                           {dict.connect.locCustomSub}
                         </p>
                       </button>
                     </div>
 
                     {locationMode === 'applications' ? (
-                      <div className="rounded-xl bg-[#F2F2F7] p-3 text-[12px]">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 font-medium text-[#1C1C1E]">
-                            <FolderCheck className="h-4 w-4 shrink-0 text-[#34C759]" />
-                            <span>
-                              {applicationsFolder
-                                ? fmt(dict.connect.applicationsBound, {
-                                    name: applicationsFolder.name,
-                                  })
-                                : dict.connect.applicationsAutoCreate}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={Boolean(busyMessage)}
-                            onClick={bindExistingApplicationsFolder}
-                            className="font-semibold text-[#007AFF] hover:underline disabled:opacity-50"
-                          >
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F2F2F7] px-3.5 py-2.5 text-[12px]">
+                        <div className="flex items-center gap-1.5 font-medium text-[#1C1C1E]">
+                          <FolderCheck className="h-4 w-4 shrink-0 text-[#34C759]" />
+                          <span>
                             {applicationsFolder
-                              ? dict.connect.changeBoundAppsBtn
-                              : dict.connect.bindExistingAppsBtn}
-                          </button>
+                              ? fmt(dict.connect.applicationsBound, {
+                                  name: applicationsFolder.name,
+                                })
+                              : dict.connect.applicationsAutoCreate}
+                          </span>
                         </div>
-                        {!applicationsFolder && (
-                          <p className="mt-1 text-[11px] leading-relaxed text-[#6E6E73]">
-                            {dict.connect.bindExistingAppsHint}
-                          </p>
-                        )}
+                        <button
+                          type="button"
+                          disabled={Boolean(busyMessage)}
+                          onClick={() => void bindExistingApplicationsFolder()}
+                          className="font-semibold text-[#007AFF] hover:underline disabled:opacity-50"
+                        >
+                          {applicationsFolder
+                            ? dict.connect.changeBoundAppsBtn
+                            : dict.connect.bindExistingAppsBtn}
+                        </button>
                       </div>
                     ) : (
                       <div className="space-y-2 rounded-xl bg-[#F2F2F7] p-3">
@@ -532,13 +1151,15 @@ export function ConnectScreen() {
                           <button
                             type="button"
                             disabled={Boolean(busyMessage) || pickingCustomParent}
-                            onClick={handlePickCustomParent}
+                            onClick={() => void handlePickCustomParent()}
                             className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-[12px] font-semibold text-[#007AFF] shadow-sm ring-1 ring-black/[0.06] hover:bg-[#FAFAFC] disabled:opacity-50"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
-                            {customParent
-                              ? dict.connect.changeCustomParentBtn
-                              : dict.connect.pickCustomParentBtn}
+                            <span>
+                              {customParent
+                                ? dict.connect.changeCustomParentBtn
+                                : dict.connect.pickCustomParentBtn}
+                            </span>
                           </button>
                         </div>
                         {customParentError && (
@@ -548,25 +1169,48 @@ export function ConnectScreen() {
                     )}
                   </div>
 
-                  {/* Step C: Live Folder Structure & Typical Layout Preview */}
-                  <FolderStructurePreview
-                    folderName={effectiveFolderName}
-                    parentPathLabel={previewParentPath}
-                    includeReadme={includeReadme}
-                  />
+                  {/* Parameter 3: Options & Collapsible Folder Tree Preview */}
+                  <div className="space-y-2.5">
+                    <label className="flex cursor-pointer items-center gap-2.5 px-0.5 text-[12.5px] text-[#48484A]">
+                      <input
+                        type="checkbox"
+                        checked={includeReadme}
+                        onChange={(e) => setIncludeReadme(e.target.checked)}
+                        className="h-4 w-4 rounded border-black/20 text-[#007AFF] focus:ring-[#007AFF]"
+                      />
+                      <span>{dict.connect.includeReadmeLabel}</span>
+                    </label>
 
-                  {/* Optional README.txt checkbox */}
-                  <label className="flex cursor-pointer items-center gap-2.5 px-0.5 text-[12px] text-[#48484A]">
-                    <input
-                      type="checkbox"
-                      checked={includeReadme}
-                      onChange={(e) => setIncludeReadme(e.target.checked)}
-                      className="h-4 w-4 rounded border-black/20 text-[#007AFF] focus:ring-[#007AFF]"
-                    />
-                    <span>{dict.connect.includeReadmeLabel}</span>
-                  </label>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvPreview((v) => !v)}
+                        className="inline-flex items-center gap-1 px-0.5 text-[12px] font-semibold text-[#007AFF]"
+                      >
+                        <span>
+                          {showAdvPreview
+                            ? dict.connect.advPreviewToggleHide
+                            : dict.connect.advPreviewToggleShow}
+                        </span>
+                        {showAdvPreview ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
 
-                  {/* Step D: Create Directly */}
+                      {showAdvPreview && (
+                        <div className="mt-2">
+                          <FolderStructurePreview
+                            folderName={effectiveFolderName}
+                            parentPathLabel={previewParentPath}
+                            includeReadme={includeReadme}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     disabled={
@@ -574,49 +1218,50 @@ export function ConnectScreen() {
                       pickingCustomParent ||
                       (locationMode === 'custom' && !customParent)
                     }
-                    onClick={handleCreateDatabase}
+                    onClick={() => void handleCreateDatabase()}
                     className="flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.99] disabled:opacity-45"
                   >
                     <FolderPlus className="h-4.5 w-4.5" />
-                    {dict.connect.createDbSubmit}
+                    <span>{dict.connect.createDbSubmit}</span>
                   </button>
                 </div>
-              </section>
+              )}
 
-              {/* Other Sources (Open Shared Sheet / Local Demo) */}
-              <section>
-                <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                  {dict.connect.otherActionsTitle}
-                </h2>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMessage)}
-                    onClick={openWorkspaceViaPicker}
-                    className="ios-card flex items-center justify-center gap-2 px-4 py-3 text-[13px] font-semibold text-[#1E8739] transition hover:bg-[#34C759]/[0.06] disabled:opacity-50"
-                  >
-                    <FileSpreadsheet className="h-4 w-4 text-[#34C759]" />
-                    {dict.connect.openSharedSheet}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openDemoWorkspace}
-                    className="ios-card flex items-center justify-center gap-2 px-4 py-3 text-[13px] font-semibold text-[#48484A] transition hover:bg-black/[0.03]"
-                  >
-                    <PlayCircle className="h-4 w-4 text-[#007AFF]" />
-                    {dict.connect.localDemo}
-                  </button>
-                </div>
-              </section>
-            </>
+              {/* First-time user escape hatch: open an existing / shared Sheet */}
+              {!hasExistingDbs && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => void openWorkspaceViaPicker()}
+                  className="ios-card flex w-full items-center justify-center gap-2 px-4 py-3 text-[13px] font-medium text-[#3A3A3C] transition hover:bg-black/[0.02] disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-[#34C759]" />
+                  <span>{dict.connect.openSharedSheet}</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
 
-      {/* Database Management Modal (Rename / Move / Delete) */}
-      <WorkspaceManageModal
-        workspace={managingWorkspace}
-        onClose={() => setManagingWorkspace(null)}
+      {/* Focused Single-Purpose Database Modals */}
+      <WorkspaceInfoModal
+        workspace={infoWorkspace}
+        onClose={() => setInfoWorkspace(null)}
+        onOpenWorkspace={handleOpenWorkspaceRow}
+      />
+      <WorkspaceRenameModal
+        workspace={renamingWorkspace}
+        onClose={() => setRenamingWorkspace(null)}
+      />
+      <WorkspaceMoveModal
+        workspace={movingWorkspace}
+        onClose={() => setMovingWorkspace(null)}
+      />
+      <WorkspaceDeleteModal
+        workspace={deletingState?.workspace ?? null}
+        mode={deletingState?.mode ?? 'trash'}
+        onClose={() => setDeletingState(null)}
       />
     </div>
   );

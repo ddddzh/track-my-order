@@ -16,8 +16,6 @@ import type {
   ShipmentStatus,
   WorkspaceDescriptor,
 } from '../types/domain';
-import { createSeedDemoDatabase } from '../lib/demoData';
-import { getDict } from '../i18n';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
 import { compressImageToDataUrl, compressImageToFile } from '../lib/itemImage';
@@ -71,10 +69,7 @@ import {
   writeMetaRaw,
 } from '../lib/google/sheetsClient';
 
-const DEMO_STORAGE_KEY = 'ordervault.demo.database.v2';
 const RECENT_WORKSPACES_KEY = 'ordervault.recent.workspaces.v1';
-
-export const DEMO_WORKSPACE_ID = 'demo-local';
 
 export class WorkspaceAccessError extends Error {
   code: 'NO_ACCESS' | 'NOT_FOUND' | 'READ_ONLY_UNINIT';
@@ -113,14 +108,15 @@ export function loadRecentWorkspaces(): WorkspaceDescriptor[] {
     const raw = localStorage.getItem(RECENT_WORKSPACES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as WorkspaceDescriptor[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && item.mode === 'google' && item.id !== 'demo-local');
   } catch {
     return [];
   }
 }
 
 export function rememberWorkspace(ws: WorkspaceDescriptor): WorkspaceDescriptor[] {
-  if (ws.mode === 'demo') return loadRecentWorkspaces();
+  if (ws.mode !== 'google') return loadRecentWorkspaces();
   const existing = loadRecentWorkspaces().filter((item) => item.id !== ws.id);
   const next = [{ ...ws, lastOpenedAt: nowIso() }, ...existing].slice(0, 12);
   try {
@@ -141,45 +137,14 @@ export function removeRecentWorkspace(workspaceId: string): WorkspaceDescriptor[
   return next;
 }
 
-export function loadDemoSnapshot(): DatabaseSnapshot {
-  try {
-    const raw = localStorage.getItem(DEMO_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as DatabaseSnapshot;
-      if (parsed && Array.isArray(parsed.orders) && Array.isArray(parsed.items)) {
-        return parsed;
-      }
-    }
-  } catch {
-    // fallback
-  }
-  const seed = createSeedDemoDatabase();
-  saveDemoSnapshot(seed);
-  return seed;
-}
-
-export function saveDemoSnapshot(snapshot: DatabaseSnapshot): void {
-  try {
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(snapshot));
-  } catch {
-    // ignore
-  }
-}
-
-export function resetDemoSnapshot(): DatabaseSnapshot {
-  const seed = createSeedDemoDatabase();
-  saveDemoSnapshot(seed);
-  return seed;
-}
-
-export function createDemoWorkspaceDescriptor(): WorkspaceDescriptor {
+export function createMemoryWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
-    id: DEMO_WORKSPACE_ID,
-    name: getDict().messages.demoWorkspaceName,
-    mode: 'demo',
-    rootFolderId: 'demo_folder_root',
-    attachmentsFolderId: 'demo_folder_attachments',
-    imagesFolderId: 'demo_folder_images',
+    id: 'memory-test-workspace',
+    name: 'In-Memory Test Workspace',
+    mode: 'memory',
+    rootFolderId: 'mem_folder_root',
+    attachmentsFolderId: 'mem_folder_attachments',
+    imagesFolderId: 'mem_folder_images',
     canEdit: true,
     lastOpenedAt: nowIso(),
   };
@@ -905,7 +870,7 @@ export async function persistUploadItemImage(
   updatedOrder?: OrderRecord;
   updatedMeta?: DatabaseMeta;
 }> {
-  if (workspace.mode === 'demo') {
+  if (workspace.mode !== 'google') {
     const dataUrl = await compressImageToDataUrl(file);
     return { imageUrl: dataUrl };
   }
@@ -1630,7 +1595,7 @@ export async function persistUploadOrderAttachment(
   const now = nowIso();
   const attachmentId = createId('att');
 
-  if (workspace.mode === 'demo') {
+  if (workspace.mode !== 'google') {
     const attachment: AttachmentRecord = {
       attachment_id: attachmentId,
       order_id: order.order_id,
@@ -1640,9 +1605,9 @@ export async function persistUploadOrderAttachment(
       file_name: options.file.name,
       mime_type: options.file.type || 'application/octet-stream',
       file_size: options.file.size,
-      drive_file_id: `demo_${attachmentId}`,
+      drive_file_id: `mem_${attachmentId}`,
       web_view_link: '',
-      uploaded_by: options.uploadedBy || 'demo@local',
+      uploaded_by: options.uploadedBy || 'user@local',
       created_at: now,
       notes: (options.notes ?? '').trim(),
     };

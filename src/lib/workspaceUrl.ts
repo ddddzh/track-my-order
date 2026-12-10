@@ -26,11 +26,15 @@ interface StoredPendingLink extends WorkspaceLinkParams {
 }
 
 const VALID_DRIVE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const LEGACY_REMOVED_DEMO_ID = 'demo-local';
+const COMPACT_TOKEN_PREFIX = 'v1';
 
 function sanitizeParams(raw: Partial<WorkspaceLinkParams> | null | undefined): WorkspaceLinkParams | null {
   if (!raw || typeof raw !== 'object') return null;
   const sheetId = typeof raw.sheetId === 'string' ? raw.sheetId.trim() : '';
-  if (!sheetId || !VALID_DRIVE_ID_RE.test(sheetId)) return null;
+  if (!sheetId || sheetId === LEGACY_REMOVED_DEMO_ID || !VALID_DRIVE_ID_RE.test(sheetId)) {
+    return null;
+  }
 
   const result: WorkspaceLinkParams = { sheetId };
 
@@ -58,7 +62,79 @@ function sanitizeParams(raw: Partial<WorkspaceLinkParams> | null | undefined): W
   return result;
 }
 
+function utf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToUtf8(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed || !/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  const mod = trimmed.length % 4;
+  if (mod === 1) return null;
+  const padded =
+    trimmed.replace(/-/g, '+').replace(/_/g, '/') + (mod === 0 ? '' : '='.repeat(4 - mod));
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encodes `WorkspaceLinkParams` into a single compact Base64url token (no query-string clutter).
+ */
+export function encodeWorkspaceToken(params: WorkspaceLinkParams): string {
+  const clean = sanitizeParams(params);
+  if (!clean) {
+    throw new Error('Invalid workspace link parameters.');
+  }
+  const fields = [
+    COMPACT_TOKEN_PREFIX,
+    clean.sheetId,
+    clean.folderId ?? '',
+    clean.imagesFolderId ?? '',
+    clean.attachmentsFolderId ?? '',
+    clean.name ?? '',
+  ];
+  while (fields.length > 2 && fields[fields.length - 1] === '') {
+    fields.pop();
+  }
+  return utf8ToBase64Url(fields.join('\t'));
+}
+
+/**
+ * Decodes a compact Base64url workspace token produced by `encodeWorkspaceToken`.
+ */
+export function decodeWorkspaceToken(token: string): WorkspaceLinkParams | null {
+  const decoded = base64UrlToUtf8(token);
+  if (!decoded) return null;
+  const parts = decoded.split('\t');
+  if (parts[0] !== COMPACT_TOKEN_PREFIX || parts.length < 2) return null;
+  return sanitizeParams({
+    sheetId: parts[1] ?? '',
+    folderId: parts[2] || undefined,
+    imagesFolderId: parts[3] || undefined,
+    attachmentsFolderId: parts[4] || undefined,
+    name: parts.slice(5).join('\t') || undefined,
+  });
+}
+
 function parseParamsFromSearchParams(sp: URLSearchParams): WorkspaceLinkParams | null {
+  const openToken = sp.get('open');
+  if (openToken) {
+    const fromToken = decodeWorkspaceToken(openToken);
+    if (fromToken) return fromToken;
+  }
   return sanitizeParams({
     sheetId: sp.get('sheet') ?? sp.get('db') ?? '',
     folderId: sp.get('folder') ?? undefined,
@@ -69,17 +145,11 @@ function parseParamsFromSearchParams(sp: URLSearchParams): WorkspaceLinkParams |
 }
 
 /**
- * Builds the canonical hash deep-link for opening a Track My Order database:
- * `#/open?sheet=...&folder=...&img=...&att=...&name=...` (omitting empty optional fields).
+ * Builds the canonical single-segment compact hash deep-link for opening a Track My Order database:
+ * `#/open/<base64url-token>`
  */
 export function buildWorkspaceHash(params: WorkspaceLinkParams): string {
-  const qs = new URLSearchParams();
-  qs.set('sheet', params.sheetId.trim());
-  if (params.folderId?.trim()) qs.set('folder', params.folderId.trim());
-  if (params.imagesFolderId?.trim()) qs.set('img', params.imagesFolderId.trim());
-  if (params.attachmentsFolderId?.trim()) qs.set('att', params.attachmentsFolderId.trim());
-  if (params.name?.trim()) qs.set('name', params.name.trim());
-  return `#/open?${qs.toString()}`;
+  return `#/open/${encodeWorkspaceToken(params)}`;
 }
 
 /**
@@ -102,9 +172,10 @@ export function buildWorkspaceAppUrl(params: WorkspaceLinkParams, baseUrl?: stri
 /**
  * Parses a workspace deep-link from `location.hash` and optional `location.search`.
  * Supports:
- * 1) Modern `#/open?sheet=...&folder=...&img=...&att=...&name=...` (or `db=...`)
- * 2) Legacy `#/db/<id>` (including `#/db/demo-local`)
- * 3) Query string fallback `?sheet=...` or `?db=...`
+ * 1) Compact single-token `#/open/<base64url-token>`
+ * 2) Legacy query-style `#/open?sheet=...&folder=...&img=...&att=...&name=...` (or `db=...`)
+ * 3) Legacy `#/db/<sheetId>`
+ * 4) Query string fallback `?open=<token>`, `?sheet=...`, or `?db=...`
  */
 export function parseWorkspaceLinkFromLocation(
   hash: string,
@@ -112,14 +183,21 @@ export function parseWorkspaceLinkFromLocation(
 ): WorkspaceLinkParams | null {
   const trimmedHash = (hash || '').trim();
 
-  // a) #/open?...
-  const openMatch = trimmedHash.match(/^#?\/open\/?\?(.*)$/i);
-  if (openMatch && openMatch[1]) {
-    const parsed = parseParamsFromSearchParams(new URLSearchParams(openMatch[1]));
+  // a) Canonical compact single-token: #/open/<token>
+  const tokenMatch = trimmedHash.match(/^#?\/open\/([A-Za-z0-9_-]+)\/?(?:\?.*)?$/);
+  if (tokenMatch && tokenMatch[1]) {
+    const parsed = decodeWorkspaceToken(tokenMatch[1]);
     if (parsed) return parsed;
   }
 
-  // b) Legacy #/db/<id>
+  // b) Legacy query-style: #/open?...
+  const openQueryMatch = trimmedHash.match(/^#?\/open\/?\?(.*)$/i);
+  if (openQueryMatch && openQueryMatch[1]) {
+    const parsed = parseParamsFromSearchParams(new URLSearchParams(openQueryMatch[1]));
+    if (parsed) return parsed;
+  }
+
+  // c) Legacy #/db/<id>
   const legacyMatch = trimmedHash.match(/^#?\/db\/([^/?#]+)\/?(?:\?.*)?$/i);
   if (legacyMatch && legacyMatch[1]) {
     let rawId = legacyMatch[1];
@@ -128,13 +206,11 @@ export function parseWorkspaceLinkFromLocation(
     } catch {
       // Keep raw value if malformed URI encoding
     }
-    const sheetId = rawId.trim();
-    if (sheetId && VALID_DRIVE_ID_RE.test(sheetId)) {
-      return { sheetId };
-    }
+    const parsed = sanitizeParams({ sheetId: rawId });
+    if (parsed) return parsed;
   }
 
-  // c) Query string fallback ?sheet=... or ?db=...
+  // d) Query string fallback ?open=..., ?sheet=..., or ?db=...
   const trimmedSearch = (search || '').trim().replace(/^\?/, '');
   if (trimmedSearch) {
     const parsed = parseParamsFromSearchParams(new URLSearchParams(trimmedSearch));
@@ -142,6 +218,64 @@ export function parseWorkspaceLinkFromLocation(
   }
 
   return null;
+}
+
+/**
+ * Returns the accurate display name for a workspace:
+ * - Dedicated folder DBs use the dedicated folder's name (`rootFolderName || name`).
+ * - Standalone Sheet DBs strictly use the spreadsheet's own name (`name`), never the parent folder's name.
+ */
+export function getWorkspaceDisplayName(
+  ws: Pick<WorkspaceDescriptor, 'name' | 'rootFolderName' | 'isDedicatedRootFolder'>,
+): string {
+  if (ws.isDedicatedRootFolder) {
+    return (ws.rootFolderName?.trim() || ws.name.trim()) || 'Track-My-Order';
+  }
+  return ws.name.trim() || 'Track-My-Order';
+}
+
+/**
+ * Returns a clean, non-geeky Google Drive storage path label for a workspace.
+ */
+export function getWorkspaceLocationText(
+  ws: Pick<
+    WorkspaceDescriptor,
+    | 'rootFolderId'
+    | 'rootFolderName'
+    | 'parentFolderId'
+    | 'parentFolderName'
+    | 'isDedicatedRootFolder'
+    | 'isOwner'
+    | 'isShared'
+  >,
+  options: {
+    applicationsFolder?: { id: string; name: string } | null;
+    myDriveLabel: string;
+    sharedWithMeLabel: string;
+  },
+): string {
+  const { applicationsFolder, myDriveLabel, sharedWithMeLabel } = options;
+  const isExternalShared = ws.isShared === true && ws.isOwner === false;
+  const rootLabel = isExternalShared ? sharedWithMeLabel : myDriveLabel;
+
+  if (ws.isDedicatedRootFolder) {
+    if (applicationsFolder?.id && ws.parentFolderId === applicationsFolder.id) {
+      return `${myDriveLabel} / ${applicationsFolder.name}`;
+    }
+    if (ws.parentFolderName?.trim()) {
+      return `${rootLabel} / ${ws.parentFolderName.trim()}`;
+    }
+    return rootLabel;
+  }
+
+  // Standalone Sheet: `rootFolderId` / `rootFolderName` is the folder directly containing the Sheet
+  if (applicationsFolder?.id && ws.rootFolderId === applicationsFolder.id) {
+    return `${myDriveLabel} / ${applicationsFolder.name}`;
+  }
+  if (ws.rootFolderName?.trim()) {
+    return `${rootLabel} / ${ws.rootFolderName.trim()}`;
+  }
+  return rootLabel;
 }
 
 /**
@@ -166,7 +300,7 @@ export function buildWorkspaceLinkParams(
     ws.isDedicatedRootFolder === true ? ws.rootFolderId || meta?.root_folder_id || '' : '';
   const imagesFolderId = ws.imagesFolderId || meta?.images_folder_id || '';
   const attachmentsFolderId = ws.attachmentsFolderId || meta?.attachments_folder_id || '';
-  const name = ws.isDedicatedRootFolder ? ws.rootFolderName || ws.name : ws.name;
+  const name = getWorkspaceDisplayName(ws);
 
   return {
     sheetId: ws.id,

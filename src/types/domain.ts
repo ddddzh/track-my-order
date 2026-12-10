@@ -182,9 +182,9 @@ export interface DerivedOrderSummary {
 }
 
 export interface WorkspaceDescriptor {
-  id: string; // spreadsheetId or 'demo-local'
+  id: string; // spreadsheetId
   name: string;
-  mode: 'google' | 'demo';
+  mode: 'google' | 'memory';
   rootFolderId?: string;
   attachmentsFolderId?: string;
   imagesFolderId?: string;

@@ -9,7 +9,7 @@ A **100% serverless** personal shopping, multi-shipment logistics, and return/re
 - **1 Drive Folder = 1 Self-Contained Database (`drive.file` Least Privilege)**
   - Default convention stores databases cleanly under `My Drive / Applications / Track-My-Order/` (reusable across your serverless apps), or pick any custom parent folder in Drive.
   - Initializes a normalized 6-tab Google Sheet (`_Meta`, `Orders`, `Items`, `Shipments`, `Returns`, `Attachments`), a compressed `images/` folder for tiny product thumbnails (<=400px, ~10–25 KB), an `attachments/` subfolder for original invoices/return labels/QR codes, and a `README.txt` with a direct App link.
-  - Supports **complex deep-link URLs** (`#/open?sheet=...&folder=...`), guided permission requests & one-tap Google Picker unlock, built-in **Drive invite emails**, and DB rename/move/trash management.
+  - Supports **compact single-token deep-link URLs** (`#/open/<token>`, with backward compatibility for legacy `#/open?sheet=...` links), guided permission requests & one-tap Google Picker unlock, built-in **Drive invite emails**, and DB info/rename/move/trash management.
   - Uses Google's **non-sensitive `drive.file` scope** (no CASA audit, no access to unrelated personal files) and respects native Google Drive sharing permissions (Owner/Editor = Read-Write, Viewer = Read-Only).
   - Enforces `valueInputOption: "RAW"` + Plain Text (`@`) column formatting so leading-zero order numbers (e.g. `0438256363`) and 22-digit USPS tracking numbers are never truncated.
 - **Lifecycle & Tracking-Number Grouped Order View**
@@ -28,7 +28,7 @@ A **100% serverless** personal shopping, multi-shipment logistics, and return/re
 - **Markdown Note Batch Importer & Exporter**
   - Paste single or multiple `# Order / # Shipping / # Return` Markdown notes (2-level or 3-level item trees, single or multi-shipment format, `*N` quantities, and partial date placeholders) with interactive pre-import preview.
 - **Bilingual UI (English default + 简体中文) & iOS Safari PWA**
-  - Clean light iOS-native interface with frosted bottom tab bar, safe-area support, 16px no-zoom mobile inputs, OAuth redirect fallback for iOS standalone mode, and Picker-free quick database creation.
+  - Clean light iOS-native interface with guided step-by-step onboarding (plus SVG animated visual guides & advanced parameter mode), frosted bottom tab bar, safe-area support, 16px no-zoom mobile inputs, and OAuth redirect fallback for iOS standalone mode.
 
 ## Local Development
 
@@ -37,7 +37,7 @@ npm install
 npm run dev
 ```
 
-Open the local URL and click **Try Local Demo** to explore 4 pre-loaded real-world sample orders immediately, or follow [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) to connect your own Google Cloud OAuth Client ID and Picker API Key.
+Follow [`docs/google-cloud-setup.md`](docs/google-cloud-setup.md) to configure your Google Cloud OAuth Client ID and Picker API Key (via `.env.local` or the in-app **Self-host API setup** modal).
 
 ## Deploying to GitHub Pages (`release` branch)
 

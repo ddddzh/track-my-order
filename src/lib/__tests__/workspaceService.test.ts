@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  createDemoWorkspaceDescriptor,
+  createMemoryWorkspaceDescriptor,
   loadRecentWorkspaces,
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
@@ -39,7 +39,7 @@ function createMemoryStorage(): Storage {
 
 describe('workspaceService Split-on-Demand & metadata persistence', () => {
   it('splits a multi-quantity item row atomically when shipping only part of its quantity', async () => {
-    const ws = createDemoWorkspaceDescriptor();
+    const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
 
     const { order, items, nextMeta } = await persistNewOrder(ws, db, {
@@ -82,7 +82,7 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
   });
 
   it('splits a multi-quantity item row when returning only part of a delivered batch', async () => {
-    const ws = createDemoWorkspaceDescriptor();
+    const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
 
     const { order, items } = await persistNewOrder(ws, db, {
@@ -117,7 +117,7 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
   });
 
   it('supports removing bound items, adding eligible unshipped items, and splitting quantities when editing a shipment', async () => {
-    const ws = createDemoWorkspaceDescriptor();
+    const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
 
     const { order, items } = await persistNewOrder(ws, db, {
@@ -169,7 +169,7 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
   });
 });
 
-describe('workspaceService recent workspaces, access errors & demo descriptor', () => {
+describe('workspaceService recent workspaces, access errors & memory descriptor', () => {
   const originalLocalStorage = globalThis.localStorage;
 
   afterEach(() => {
@@ -180,13 +180,13 @@ describe('workspaceService recent workspaces, access errors & demo descriptor', 
     });
   });
 
-  it('includes imagesFolderId in createDemoWorkspaceDescriptor', () => {
-    const demo = createDemoWorkspaceDescriptor();
-    expect(demo.mode).toBe('demo');
-    expect(demo.rootFolderId).toBe('demo_folder_root');
-    expect(demo.attachmentsFolderId).toBe('demo_folder_attachments');
-    expect(demo.imagesFolderId).toBe('demo_folder_images');
-    expect(demo.canEdit).toBe(true);
+  it('includes imagesFolderId in createMemoryWorkspaceDescriptor', () => {
+    const mem = createMemoryWorkspaceDescriptor();
+    expect(mem.mode).toBe('memory');
+    expect(mem.rootFolderId).toBe('mem_folder_root');
+    expect(mem.attachmentsFolderId).toBe('mem_folder_attachments');
+    expect(mem.imagesFolderId).toBe('mem_folder_images');
+    expect(mem.canEdit).toBe(true);
   });
 
   it('constructs WorkspaceAccessError with code, status, link, and Error semantics', () => {
@@ -217,7 +217,7 @@ describe('workspaceService recent workspaces, access errors & demo descriptor', 
     expect(uninitErr.status).toBe(403);
   });
 
-  it('round-trips rememberWorkspace and removeRecentWorkspace with localStorage', () => {
+  it('round-trips rememberWorkspace and removeRecentWorkspace with localStorage and ignores non-google descriptors', () => {
     const mockLocal = createMemoryStorage();
     Object.defineProperty(globalThis, 'localStorage', {
       value: mockLocal,
@@ -249,9 +249,9 @@ describe('workspaceService recent workspaces, access errors & demo descriptor', 
     const afterFirst = rememberWorkspace(ws1);
     expect(afterFirst.map((w) => w.id)).toEqual(['sheet_alpha']);
 
-    // Demo workspaces should not be persisted into recent workspaces
-    const afterDemo = rememberWorkspace(createDemoWorkspaceDescriptor());
-    expect(afterDemo.map((w) => w.id)).toEqual(['sheet_alpha']);
+    // Non-google workspaces should not be persisted into recent workspaces
+    const afterMemory = rememberWorkspace(createMemoryWorkspaceDescriptor());
+    expect(afterMemory.map((w) => w.id)).toEqual(['sheet_alpha']);
 
     const afterSecond = rememberWorkspace(ws2);
     expect(afterSecond.map((w) => w.id)).toEqual(['sheet_beta', 'sheet_alpha']);

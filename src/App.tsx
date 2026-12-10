@@ -1,7 +1,6 @@
 import { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
-import { DEMO_WORKSPACE_ID } from './services/workspaceService';
 import { useAppStore } from './store/useAppStore';
 import { AppShell } from './components/layout/AppShell';
 import { ConnectScreen } from './components/workspace/ConnectScreen';
@@ -45,12 +44,6 @@ export default function App() {
       const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
       if (!link) return;
       const state = useAppStore.getState();
-      if (link.sheetId === DEMO_WORKSPACE_ID) {
-        if (state.activeWorkspace?.id !== DEMO_WORKSPACE_ID) {
-          state.openDemoWorkspace();
-        }
-        return;
-      }
       if (state.activeWorkspace?.id === link.sheetId) return;
       if (state.isAuthenticated) {
         void state.openGoogleWorkspaceByLink(link);
