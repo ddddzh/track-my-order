@@ -3,11 +3,18 @@ import type {
   AttachmentCategory,
   AttachmentTargetType,
   DatabaseSnapshot,
+  EntityCandidate,
+  EntityRecord,
+  EntityReferenceBreakdown,
+  EntityType,
   GoogleUserProfile,
   ItemDecision,
   ItemRecord,
+  MismatchReconciliationIssue,
+  ReconciliationIssue,
   ReturnStatus,
   ShipmentStatus,
+  UnlinkedReconciliationIssue,
   WorkspaceDescriptor,
 } from '../types/domain';
 import {
@@ -42,6 +49,12 @@ import {
   untagApplicationsFolder,
 } from '../lib/google/driveClient';
 import {
+  countReconciliationIssuesByType,
+  detectReconciliationIssues,
+  getEntityCandidates,
+  getEntityReferenceCounts,
+} from '../lib/google/schema';
+import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
   consumePendingWorkspaceLink,
@@ -59,20 +72,31 @@ import {
   moveGoogleWorkspace,
   openGoogleWorkspace,
   persistAddItemsToOrder,
+  persistArchiveEntity,
+  persistCreateEntity,
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
   persistDeleteItems,
   persistDeleteOrderCascade,
   persistDeleteReturn,
   persistDeleteShipment,
+  persistDismissUnlinkedIssue,
   persistImportedMarkdownOrders,
   persistItemDecisions,
+  persistMergeEntities,
   persistNewOrder,
-  persistReturnStatusChange,
-  persistShipmentStatusChange,
+  persistRenameEntity,
+  persistResolveMismatchAdopt,
+  persistResolveMismatchRevert,
+  persistResolveUnlinkedCreate,
+  persistResolveUnlinkedMerge,
+  persistRestoreEntity,
+  persistReturnStatusChangeWithEntities,
+  persistShipmentStatusChangeWithEntities,
+  persistUnlinkAndRemoveEntity,
   persistUpdateItem,
   persistUpdateOrder,
-  persistUpdateReturn,
+  persistUpdateReturnWithEntities,
   persistUpdateShipment,
   persistUploadItemImage,
   persistUploadOrderAttachment,
@@ -83,6 +107,7 @@ import {
   type NewItemInput,
   type NewOrderInput,
   type ReturnStatusTransitionOptions,
+  type ReturnUpdatePatch,
   type ShipmentStatusTransitionOptions,
 } from '../services/workspaceService';
 import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
@@ -102,6 +127,102 @@ export interface AccessBlockedState {
   status: number;
   rawMessage: string;
   unlockAttempt: 'none' | 'empty_or_cancelled' | 'picked_still_blocked';
+}
+
+const EMPTY_RECONCILIATION_COUNTS: Record<EntityType, number> = {
+  merchant: 0,
+  carrier: 0,
+  payment_card: 0,
+};
+
+function mergeCreatedEntities(
+  existing: readonly EntityRecord[] | undefined,
+  created: readonly EntityRecord[] | undefined,
+): EntityRecord[] {
+  const base = existing ? [...existing] : [];
+  if (!created || created.length === 0) return base;
+  const seen = new Set(base.map((e) => e.entity_id));
+  for (const entity of created) {
+    if (!seen.has(entity.entity_id)) {
+      seen.add(entity.entity_id);
+      base.push(entity);
+    }
+  }
+  return base;
+}
+
+function tallyIssuesByType(issues: readonly ReconciliationIssue[]): Record<EntityType, number> {
+  const counts: Record<EntityType, number> = {
+    merchant: 0,
+    carrier: 0,
+    payment_card: 0,
+  };
+  for (const issue of issues) {
+    counts[issue.entityType] += 1;
+  }
+  return counts;
+}
+
+function buildSnapshotStatePatch(snapshot: DatabaseSnapshot | null): {
+  snapshot: DatabaseSnapshot | null;
+  entities: EntityRecord[];
+  reconciliationIssues: ReconciliationIssue[];
+  reconciliationCounts: Record<EntityType, number>;
+} {
+  if (!snapshot) {
+    return {
+      snapshot: null,
+      entities: [],
+      reconciliationIssues: [],
+      reconciliationCounts: { ...EMPTY_RECONCILIATION_COUNTS },
+    };
+  }
+  const reconciliationIssues = detectReconciliationIssues(snapshot);
+  return {
+    snapshot,
+    entities: snapshot.entities ?? [],
+    reconciliationIssues,
+    reconciliationCounts: tallyIssuesByType(reconciliationIssues),
+  };
+}
+
+export function selectEntities(
+  snapshot: DatabaseSnapshot | null,
+  entityType?: EntityType,
+): EntityRecord[] {
+  const all = snapshot?.entities ?? [];
+  return entityType ? all.filter((e) => e.entity_type === entityType) : all;
+}
+
+export function selectEntityCandidates(
+  snapshot: DatabaseSnapshot | null,
+  entityType: EntityType,
+): EntityCandidate[] {
+  if (!snapshot) return [];
+  return getEntityCandidates(snapshot, entityType);
+}
+
+export function selectReconciliationIssues(
+  snapshot: DatabaseSnapshot | null,
+  entityType?: EntityType,
+  options?: { includeIgnored?: boolean },
+): ReconciliationIssue[] {
+  if (!snapshot) return [];
+  return detectReconciliationIssues(snapshot, entityType, options);
+}
+
+export function selectReconciliationIssueCounts(
+  snapshot: DatabaseSnapshot | null,
+): Record<EntityType, number> {
+  if (!snapshot) return { ...EMPTY_RECONCILIATION_COUNTS };
+  return countReconciliationIssuesByType(snapshot);
+}
+
+export function selectEntityReferenceCounts(
+  snapshot: DatabaseSnapshot | null,
+): Record<string, EntityReferenceBreakdown> {
+  if (!snapshot) return {};
+  return getEntityReferenceCounts(snapshot);
 }
 
 interface AppState {
@@ -124,11 +245,14 @@ interface AppState {
   staySignedIn: boolean;
   sessionExpired: boolean;
 
-  // Workspaces
+  // Workspaces & Derived Entity/Reconciliation State
   discoveredWorkspaces: WorkspaceDescriptor[];
   recentWorkspaces: WorkspaceDescriptor[];
   activeWorkspace: WorkspaceDescriptor | null;
   snapshot: DatabaseSnapshot | null;
+  entities: EntityRecord[];
+  reconciliationIssues: ReconciliationIssue[];
+  reconciliationCounts: Record<EntityType, number>;
   pendingLink: WorkspaceLinkParams | null;
   accessBlocked: AccessBlockedState | null;
   applicationsFolder: SavedApplicationsFolder | null;
@@ -156,6 +280,16 @@ interface AppState {
   dismissAccessBlocked: () => void;
   clearError: () => void;
   clearToast: () => void;
+
+  // Entity & Reconciliation Selectors
+  getEntities: (entityType?: EntityType) => EntityRecord[];
+  getEntityCandidates: (entityType: EntityType) => EntityCandidate[];
+  getReconciliationIssues: (
+    entityType?: EntityType,
+    options?: { includeIgnored?: boolean },
+  ) => ReconciliationIssue[];
+  getReconciliationIssueCounts: () => Record<EntityType, number>;
+  getEntityReferenceCounts: () => Record<string, EntityReferenceBreakdown>;
 
   // Auth & Workspace Lifecycle
   restoreSessionIfPresent: () => Promise<void>;
@@ -233,10 +367,7 @@ interface AppState {
     input: Parameters<typeof persistCreateReturnWithBinding>[2],
     bindings: Array<{ item: ItemRecord; bindQty: number }>,
   ) => Promise<void>;
-  updateReturn: (
-    returnId: string,
-    patch: Parameters<typeof persistUpdateReturn>[2],
-  ) => Promise<void>;
+  updateReturn: (returnId: string, patch: ReturnUpdatePatch) => Promise<void>;
   updateReturnStatus: (
     returnId: string,
     status: ReturnStatus,
@@ -254,6 +385,33 @@ interface AppState {
       notes?: string;
     },
   ) => Promise<void>;
+
+  // Group 5: Entity Catalog CRUD
+  createEntity: (input: {
+    entity_type: EntityType;
+    name: string;
+    notes?: string;
+  }) => Promise<EntityRecord | null>;
+  renameEntity: (entityId: string, newName: string) => Promise<EntityRecord | null>;
+  mergeEntities: (sourceEntityId: string, targetEntityId: string) => Promise<boolean>;
+  archiveEntity: (entityId: string) => Promise<EntityRecord | null>;
+  restoreEntity: (entityId: string) => Promise<EntityRecord | null>;
+  unlinkAndRemoveEntity: (entityId: string) => Promise<boolean>;
+
+  // Group 5: RC2 External-Edit Reconciliation Actions
+  resolveUnlinkedMerge: (
+    issue: UnlinkedReconciliationIssue,
+    targetEntityId: string,
+  ) => Promise<boolean>;
+  resolveUnlinkedCreate: (
+    issue: UnlinkedReconciliationIssue,
+    customName?: string,
+  ) => Promise<EntityRecord | null>;
+  resolveMismatchAdopt: (
+    issue: MismatchReconciliationIssue,
+  ) => Promise<EntityRecord | null>;
+  resolveMismatchRevert: (issue: MismatchReconciliationIssue) => Promise<boolean>;
+  dismissUnlinkedIssue: (issue: UnlinkedReconciliationIssue) => Promise<boolean>;
 }
 
 function setBrowserHash(hash: string) {
@@ -295,6 +453,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   recentWorkspaces: loadRecentWorkspaces(),
   activeWorkspace: null,
   snapshot: null,
+  entities: [],
+  reconciliationIssues: [],
+  reconciliationCounts: { ...EMPTY_RECONCILIATION_COUNTS },
   pendingLink: null,
   accessBlocked: null,
   applicationsFolder: getSavedApplicationsFolder(),
@@ -303,7 +464,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   errorMessage: null,
   toastMessage: null,
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => set({ activeTab: tab === 'refunds' ? 'inbox' : tab }),
   setSelectedOrderId: (id) =>
     set({
       selectedOrderId: id,
@@ -360,6 +521,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   clearError: () => set({ errorMessage: null }),
   clearToast: () => set({ toastMessage: null }),
+
+  getEntities: (entityType) => selectEntities(get().snapshot, entityType),
+  getEntityCandidates: (entityType) => selectEntityCandidates(get().snapshot, entityType),
+  getReconciliationIssues: (entityType, options) =>
+    selectReconciliationIssues(get().snapshot, entityType, options),
+  getReconciliationIssueCounts: () => selectReconciliationIssueCounts(get().snapshot),
+  getEntityReferenceCounts: () => selectEntityReferenceCounts(get().snapshot),
 
   restoreSessionIfPresent: async () => {
     if (restoreSessionPromise) return restoreSessionPromise;
@@ -615,7 +783,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       sessionExpired: false,
       discoveredWorkspaces: [],
       activeWorkspace: null,
-      snapshot: null,
+      ...buildSnapshotStatePatch(null),
       pendingLink: null,
       accessBlocked: null,
       applicationsFolder: null,
@@ -641,7 +809,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       sessionExpired: false,
       discoveredWorkspaces: [],
       activeWorkspace: null,
-      snapshot: null,
+      ...buildSnapshotStatePatch(null),
       pendingLink: null,
       accessBlocked: null,
       applicationsFolder: null,
@@ -740,7 +908,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         options.locationMode === 'applications' ? parentFolder : get().applicationsFolder;
       set({
         activeWorkspace: workspace,
-        snapshot,
+        ...buildSnapshotStatePatch(snapshot),
         activeTab: 'inbox',
         pendingLink: null,
         accessBlocked: null,
@@ -807,7 +975,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       setBrowserHash(buildWorkspaceHash(linkParams));
       set({
         activeWorkspace: workspace,
-        snapshot,
+        ...buildSnapshotStatePatch(snapshot),
         pendingLink: null,
         accessBlocked: null,
         recentWorkspaces: loadRecentWorkspaces(),
@@ -836,7 +1004,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             unlockAttempt: 'none',
           },
           activeWorkspace: null,
-          snapshot: null,
+          ...buildSnapshotStatePatch(null),
           pendingLink: err.link,
           errorMessage: null,
         });
@@ -1002,7 +1170,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set({
         activeWorkspace: isCurrent ? null : get().activeWorkspace,
-        snapshot: isCurrent ? null : get().snapshot,
+        ...(isCurrent ? buildSnapshotStatePatch(null) : {}),
         selectedOrderId: isCurrent ? null : get().selectedOrderId,
         orderFocusTarget: isCurrent ? null : get().orderFocusTarget,
         activeShipmentId: isCurrent ? null : get().activeShipmentId,
@@ -1043,7 +1211,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     setBrowserHash('');
     set({
       activeWorkspace: null,
-      snapshot: null,
+      ...buildSnapshotStatePatch(null),
       pendingLink: null,
       accessBlocked: null,
       selectedOrderId: null,
@@ -1058,15 +1226,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     set({ busyMessage: getDict().messages.savingOrder, errorMessage: null });
     try {
-      const { order, items, nextMeta } = await persistNewOrder(activeWorkspace, snapshot, input);
+      const { order, items, nextMeta, createdEntities } = await persistNewOrder(
+        activeWorkspace,
+        snapshot,
+        input,
+      );
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         meta: nextMeta,
         orders: [order, ...snapshot.orders],
         items: [...snapshot.items, ...items],
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         selectedOrderId: order.order_id,
         newOrderSheetOpen: false,
         toastMessage: fmt(getDict().messages.createdOrder, { merchant: order.merchant }),
@@ -1091,11 +1264,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       errorMessage: null,
     });
     try {
-      const { orders, items, shipments, returns, nextMeta } = await persistImportedMarkdownOrders(
-        activeWorkspace,
-        snapshot,
-        parsedOrders,
-      );
+      const { orders, items, shipments, returns, nextMeta, createdEntities } =
+        await persistImportedMarkdownOrders(activeWorkspace, snapshot, parsedOrders);
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         meta: nextMeta,
@@ -1103,9 +1273,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: [...snapshot.items, ...items],
         shipments: [...snapshot.shipments, ...shipments],
         returns: [...snapshot.returns, ...returns],
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         importSheetOpen: false,
         selectedOrderId: orders.length === 1 ? orders[0].order_id : get().selectedOrderId,
         toastMessage: fmt(getDict().messages.importedOrders, {
@@ -1132,13 +1303,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingOrder, errorMessage: null });
     try {
-      const { order, nextMeta } = await persistUpdateOrder(activeWorkspace, snapshot, existing, patch);
+      const { order, nextMeta, createdEntities } = await persistUpdateOrder(
+        activeWorkspace,
+        snapshot,
+        existing,
+        patch,
+      );
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         meta: nextMeta,
         orders: snapshot.orders.map((o) => (o.order_id === orderId ? order : o)),
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedOrder });
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.updatedOrder,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -1162,7 +1342,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         attachments: snapshot.attachments.filter((a) => a.order_id !== orderId),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         selectedOrderId: get().selectedOrderId === orderId ? null : get().selectedOrderId,
         activeShipmentId: null,
         activeReturnId: null,
@@ -1188,7 +1368,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: [...snapshot.items, ...created],
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage: fmt(getDict().messages.addedItems, { count: created.length }),
       });
     } catch (err) {
@@ -1217,7 +1397,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage:
           updatedRows.length > 1
             ? fmt(getDict().messages.updatedItemSyncedImage, { count: updatedRows.length - 1 })
@@ -1257,7 +1437,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? snapshot.orders.map((o) => (o.order_id === updatedOrder.order_id ? updatedOrder : o))
             : snapshot.orders,
         };
-  
+
         let nextWorkspace = activeWorkspace;
         if (
           updatedMeta &&
@@ -1277,7 +1457,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
 
-        set({ snapshot: nextSnapshot, activeWorkspace: nextWorkspace });
+        set({ ...buildSnapshotStatePatch(nextSnapshot), activeWorkspace: nextWorkspace });
       }
       set({ toastMessage: getDict().messages.imageReady });
       return imageUrl;
@@ -1302,7 +1482,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.filter((i) => !idSet.has(i.item_id)),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage: fmt(getDict().messages.deletedItems, { count: itemIds.length }),
       });
     } catch (err) {
@@ -1328,7 +1508,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...snapshot,
         items: snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i),
       };
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedDecisions });
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.updatedDecisions,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -1342,20 +1525,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     set({ busyMessage: getDict().messages.creatingShipment, errorMessage: null });
     try {
-      const { shipment, updatedItems, splitNewItems } = await persistCreateShipmentWithBinding(
-        activeWorkspace,
-        orderId,
-        input,
-        bindings,
-      );
+      const { shipment, updatedItems, splitNewItems, createdEntities } =
+        await persistCreateShipmentWithBinding(
+          activeWorkspace,
+          orderId,
+          input,
+          bindings,
+          snapshot,
+        );
       const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         shipments: [...snapshot.shipments, shipment],
         items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage:
           splitNewItems.length > 0
             ? fmt(getDict().messages.createdShipmentSplit, { count: splitNewItems.length })
@@ -1377,12 +1563,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingShipment, errorMessage: null });
     try {
-      const { shipment: updated, updatedItems, splitNewItems } = await persistUpdateShipment(
-        activeWorkspace,
-        existing,
-        patch,
-        itemAdjustments,
-      );
+      const { shipment: updated, updatedItems, splitNewItems, createdEntities } =
+        await persistUpdateShipment(activeWorkspace, existing, patch, itemAdjustments, snapshot);
       const updatedItemMap = new Map(updatedItems.map((u) => [u.item_id, u]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
@@ -1391,8 +1573,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...snapshot.items.map((i) => updatedItemMap.get(i.item_id) ?? i),
           ...splitNewItems,
         ],
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedShipment });
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.updatedShipment,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -1409,18 +1595,25 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingShipmentStatus, errorMessage: null });
     try {
-      const updated = await persistShipmentStatusChange(
+      const {
+        shipment: updated,
+        createdEntities,
+        nextMeta,
+      } = await persistShipmentStatusChangeWithEntities(
         activeWorkspace,
+        snapshot,
         target,
         status,
         dateOrOptions,
       );
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
+        meta: nextMeta,
         shipments: snapshot.shipments.map((s) => (s.shipment_id === shipmentId ? updated : s)),
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage:
           status === 'delivered'
             ? getDict().messages.markedDelivered
@@ -1449,7 +1642,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         activeShipmentId: get().activeShipmentId === shipmentId ? null : get().activeShipmentId,
         toastMessage: getDict().messages.deletedShipment,
       });
@@ -1466,20 +1659,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     set({ busyMessage: getDict().messages.creatingReturn, errorMessage: null });
     try {
-      const { ret, updatedItems, splitNewItems } = await persistCreateReturnWithBinding(
-        activeWorkspace,
-        orderId,
-        input,
-        bindings,
-      );
+      const { ret, updatedItems, splitNewItems, createdEntities } =
+        await persistCreateReturnWithBinding(activeWorkspace, orderId, input, bindings, snapshot);
       const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         returns: [...snapshot.returns, ret],
         items: [...snapshot.items.map((i) => updatedMap.get(i.item_id) ?? i), ...splitNewItems],
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage:
           splitNewItems.length > 0
             ? fmt(getDict().messages.createdReturnSplit, { count: splitNewItems.length })
@@ -1501,12 +1691,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingReturn, errorMessage: null });
     try {
-      const updated = await persistUpdateReturn(activeWorkspace, existing, patch);
+      const {
+        ret: updated,
+        createdEntities,
+        nextMeta,
+      } = await persistUpdateReturnWithEntities(activeWorkspace, snapshot, existing, patch);
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
+        meta: nextMeta,
         returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
-      set({ snapshot: nextSnapshot, toastMessage: getDict().messages.updatedReturn });
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.updatedReturn,
+      });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
@@ -1523,13 +1722,25 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ busyMessage: getDict().messages.updatingReturnStatus, errorMessage: null });
     try {
-      const updated = await persistReturnStatusChange(activeWorkspace, target, status, options);
+      const {
+        ret: updated,
+        createdEntities,
+        nextMeta,
+      } = await persistReturnStatusChangeWithEntities(
+        activeWorkspace,
+        snapshot,
+        target,
+        status,
+        options,
+      );
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
+        meta: nextMeta,
         returns: snapshot.returns.map((r) => (r.return_id === returnId ? updated : r)),
+        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage:
           status === 'refunded'
             ? getDict().messages.markedRefunded
@@ -1558,7 +1769,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         activeReturnId: get().activeReturnId === returnId ? null : get().activeReturnId,
         toastMessage: getDict().messages.deletedReturn,
       });
@@ -1599,12 +1810,319 @@ export const useAppStore = create<AppState>((set, get) => ({
         attachments: [...snapshot.attachments, attachment],
       };
       set({
-        snapshot: nextSnapshot,
+        ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage: fmt(getDict().messages.uploadedAttachment, { name: attachment.file_name }),
       });
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  // ============================================================================
+  // Group 5: Entity Catalog CRUD
+  // ============================================================================
+
+  createEntity: async (input) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    set({
+      busyMessage: fmt(getDict().messages.creatingEntity, { name: input.name.trim() }),
+      errorMessage: null,
+    });
+    try {
+      const { entity, nextSnapshot } = await persistCreateEntity(activeWorkspace, snapshot, input);
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.createdEntity, { name: entity.name }),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  renameEntity: async (entityId, newName) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    set({
+      busyMessage: fmt(getDict().messages.renamingEntity, { name: newName.trim() }),
+      errorMessage: null,
+    });
+    try {
+      const { entity, nextSnapshot } = await persistRenameEntity(
+        activeWorkspace,
+        snapshot,
+        entityId,
+        newName,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.renamedEntity, { name: entity.name }),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  mergeEntities: async (sourceEntityId, targetEntityId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    set({ busyMessage: getDict().messages.mergingEntity, errorMessage: null });
+    try {
+      const { target, migratedCount, nextSnapshot } = await persistMergeEntities(
+        activeWorkspace,
+        snapshot,
+        sourceEntityId,
+        targetEntityId,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.mergedEntity, {
+          name: target.name,
+          count: migratedCount,
+        }),
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  archiveEntity: async (entityId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    const targetName =
+      (snapshot.entities ?? []).find((e) => e.entity_id === entityId)?.name ?? entityId;
+    set({
+      busyMessage: fmt(getDict().messages.archivingEntity, { name: targetName }),
+      errorMessage: null,
+    });
+    try {
+      const { entity, nextSnapshot } = await persistArchiveEntity(
+        activeWorkspace,
+        snapshot,
+        entityId,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.archivedEntity, { name: entity.name }),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  restoreEntity: async (entityId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    const targetName =
+      (snapshot.entities ?? []).find((e) => e.entity_id === entityId)?.name ?? entityId;
+    set({
+      busyMessage: fmt(getDict().messages.restoringEntity, { name: targetName }),
+      errorMessage: null,
+    });
+    try {
+      const { entity, nextSnapshot } = await persistRestoreEntity(
+        activeWorkspace,
+        snapshot,
+        entityId,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.restoredEntity, { name: entity.name }),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  unlinkAndRemoveEntity: async (entityId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    const targetName =
+      (snapshot.entities ?? []).find((e) => e.entity_id === entityId)?.name ?? entityId;
+    set({
+      busyMessage: fmt(getDict().messages.unlinkingEntity, { name: targetName }),
+      errorMessage: null,
+    });
+    try {
+      const { unlinkedCount, nextSnapshot } = await persistUnlinkAndRemoveEntity(
+        activeWorkspace,
+        snapshot,
+        entityId,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.unlinkedRemovedEntity, {
+          name: targetName,
+          count: unlinkedCount,
+        }),
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  // ============================================================================
+  // Group 5: RC2 External-Edit Reconciliation Actions
+  // ============================================================================
+
+  resolveUnlinkedMerge: async (issue, targetEntityId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    set({ busyMessage: getDict().messages.reconciling, errorMessage: null });
+    try {
+      const { target, nextSnapshot } = await persistResolveUnlinkedMerge(
+        activeWorkspace,
+        snapshot,
+        issue,
+        targetEntityId,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.reconcileMerged, {
+          count: issue.count,
+          name: target.name,
+        }),
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  resolveUnlinkedCreate: async (issue, customName) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    set({ busyMessage: getDict().messages.reconciling, errorMessage: null });
+    try {
+      const { entity, created, nextSnapshot } = await persistResolveUnlinkedCreate(
+        activeWorkspace,
+        snapshot,
+        issue,
+        customName,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(
+          created ? getDict().messages.reconcileCreated : getDict().messages.reconcileMerged,
+          {
+            name: entity.name,
+            count: issue.count,
+          },
+        ),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  resolveMismatchAdopt: async (issue) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    set({ busyMessage: getDict().messages.reconciling, errorMessage: null });
+    try {
+      const { entity, nextSnapshot } = await persistResolveMismatchAdopt(
+        activeWorkspace,
+        snapshot,
+        issue,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.reconcileAdopted, { name: entity.name }),
+      });
+      return entity;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  resolveMismatchRevert: async (issue) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    set({ busyMessage: getDict().messages.reconciling, errorMessage: null });
+    try {
+      const { entity, nextSnapshot } = await persistResolveMismatchRevert(
+        activeWorkspace,
+        snapshot,
+        issue,
+      );
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.reconcileReverted, {
+          count: issue.count,
+          name: entity.name,
+        }),
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  dismissUnlinkedIssue: async (issue) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    set({ busyMessage: getDict().messages.reconciling, errorMessage: null });
+    try {
+      const { nextSnapshot } = await persistDismissUnlinkedIssue(activeWorkspace, snapshot, issue);
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: fmt(getDict().messages.reconcileDismissed, { text: issue.rawText }),
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
     } finally {
       set({ busyMessage: null });
     }

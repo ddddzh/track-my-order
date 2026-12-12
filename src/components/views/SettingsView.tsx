@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -17,10 +17,13 @@ import {
   Share2,
   Smartphone,
   Table2,
+  Tags,
   Trash2,
 } from 'lucide-react';
+import type { EntityType } from '../../types/domain';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
+import { countReconciliationIssuesByType } from '../../lib/google/schema';
 import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -32,9 +35,55 @@ import {
   WorkspaceRenameModal,
 } from '../workspace/WorkspaceActionModals';
 import { WorkspaceInfoModal } from '../workspace/WorkspaceInfoModal';
+import { EntitiesManagerPanel } from './EntitiesManagerPanel';
 import { StatsPanel } from './StatsPanel';
 
-export function SettingsView() {
+export type SettingsSubPage = 'main' | 'entities' | 'stats' | 'inspector' | 'guide';
+
+export interface SettingsViewSessionState {
+  subPage: SettingsSubPage;
+}
+
+const settingsSessionByWorkspace = new Map<string, SettingsViewSessionState>();
+
+/** Reads persisted SettingsView sub-page state for a workspace across tab switches. */
+export function getSettingsViewSessionState(
+  workspaceId: string,
+): SettingsViewSessionState | undefined {
+  return settingsSessionByWorkspace.get(workspaceId);
+}
+
+/** Persists a SettingsView session state patch for a workspace. */
+export function setSettingsViewSessionState(
+  workspaceId: string,
+  patch: Partial<SettingsViewSessionState>,
+): SettingsViewSessionState {
+  const prev = settingsSessionByWorkspace.get(workspaceId) ?? { subPage: 'main' };
+  const next: SettingsViewSessionState = { ...prev, ...patch };
+  settingsSessionByWorkspace.set(workspaceId, next);
+  return next;
+}
+
+/** Resets persisted SettingsView session state for one workspace (or all workspaces). */
+export function resetSettingsViewSessionState(workspaceId?: string): void {
+  if (workspaceId) {
+    settingsSessionByWorkspace.delete(workspaceId);
+  } else {
+    settingsSessionByWorkspace.clear();
+  }
+}
+
+export interface SettingsViewProps {
+  /** Optional initial sub-page (overrides persisted session state when explicitly provided). */
+  initialSubPage?: SettingsSubPage;
+  /** Optional initial category when opening the Entities sub-page. */
+  initialEntitiesCategory?: EntityType;
+}
+
+export function SettingsView({
+  initialSubPage,
+  initialEntitiesCategory,
+}: SettingsViewProps = {}) {
   const { locale, dict, setLocale } = useI18n();
   const {
     activeWorkspace,
@@ -53,13 +102,53 @@ export function SettingsView() {
     openShareModal,
   } = useAppStore();
 
-  const [subPage, setSubPage] = useState<'main' | 'stats' | 'inspector' | 'guide'>('main');
+  const workspaceId = activeWorkspace?.id ?? '';
+  const persisted = workspaceId ? getSettingsViewSessionState(workspaceId) : undefined;
+
+  const [subPage, setSubPageState] = useState<SettingsSubPage>(
+    () => initialSubPage ?? persisted?.subPage ?? 'main',
+  );
+  const [trackedWorkspaceId, setTrackedWorkspaceId] = useState(workspaceId);
+  if (workspaceId !== trackedWorkspaceId) {
+    setTrackedWorkspaceId(workspaceId);
+    const nextPersisted = workspaceId ? getSettingsViewSessionState(workspaceId) : undefined;
+    setSubPageState(initialSubPage ?? nextPersisted?.subPage ?? 'main');
+  }
+
   const [infoOpen, setInfoOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
 
+  const totalReconcileCount = useMemo(() => {
+    if (!snapshot) return 0;
+    const counts = countReconciliationIssuesByType(snapshot);
+    return counts.merchant + counts.carrier + counts.payment_card;
+  }, [snapshot]);
+
+  const setSubPage = (next: SettingsSubPage) => {
+    setSubPageState(next);
+    if (workspaceId) {
+      setSettingsViewSessionState(workspaceId, { subPage: next });
+    }
+  };
+
   if (!activeWorkspace || !snapshot) return null;
+
+  if (subPage === 'entities') {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => setSubPage('main')}
+          className="text-[14px] font-semibold text-[#007AFF]"
+        >
+          {dict.entities.back}
+        </button>
+        <EntitiesManagerPanel initialCategory={initialEntitiesCategory} />
+      </div>
+    );
+  }
 
   if (subPage === 'stats') {
     return (
@@ -306,6 +395,29 @@ export function SettingsView() {
           {dict.settings.secTools}
         </h2>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+          <button
+            type="button"
+            data-settings-entities-entry="true"
+            onClick={() => setSubPage('entities')}
+            className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Tags className="h-4 w-4 shrink-0 text-[#007AFF]" aria-hidden="true" />
+              <span className="truncate">{dict.settings.entitiesRow}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {totalReconcileCount > 0 && (
+                <span
+                  data-settings-reconcile-badge="true"
+                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#FEF3C7] px-1.5 text-[11px] font-semibold tabular-nums text-[#B45309]"
+                >
+                  {totalReconcileCount}
+                </span>
+              )}
+              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
+            </span>
+          </button>
+
           {activeWorkspace.canEdit && (
             <button
               type="button"
@@ -313,23 +425,24 @@ export function SettingsView() {
               className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
             >
               <span className="flex items-center gap-2.5">
-                <FileDown className="h-4 w-4 text-[#007AFF]" />
+                <FileDown className="h-4 w-4 text-[#007AFF]" aria-hidden="true" />
                 <span>{dict.settings.importMarkdownRow}</span>
               </span>
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
             </button>
           )}
 
           <button
             type="button"
+            data-settings-stats-entry="true"
             onClick={() => setSubPage('stats')}
             className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
           >
             <span className="flex items-center gap-2.5">
-              <BarChart3 className="h-4 w-4 text-[#5856D6]" />
+              <BarChart3 className="h-4 w-4 text-[#5856D6]" aria-hidden="true" />
               <span>{dict.settings.statsRow}</span>
             </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
           </button>
 
           <button

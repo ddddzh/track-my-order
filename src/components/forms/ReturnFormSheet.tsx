@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Mail, Minus, Plus, Sparkles, Store, Truck } from 'lucide-react';
+import { Check, Minus, Package, Plus, Sparkles, Store, Truck } from 'lucide-react';
 import type {
   ItemRecord,
   OrderRecord,
@@ -8,6 +8,7 @@ import type {
   ReturnStatus,
 } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { getEntityCandidates, resolveReturnCarrier } from '../../lib/google/schema';
 import { getReturnSteps } from '../../lib/statusEngine';
 import { computeRefundSuggestions } from '../../lib/refundEstimator';
 import { resolveItemImageUrl } from '../../lib/itemImage';
@@ -15,6 +16,13 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
+import {
+  applyManualCarrierChange,
+  applyTrackingCarrierAutoDetect,
+  computeInitialCarrierState,
+  MetadataCombobox,
+  type CarrierFieldState,
+} from '../ui/MetadataCombobox';
 
 interface ReturnFormSheetProps {
   open: boolean;
@@ -34,24 +42,48 @@ export function ReturnFormSheet({
   preselectedItemIds,
 }: ReturnFormSheetProps) {
   const { locale, dict, fmt } = useI18n();
-  const { snapshot, busyMessage, createReturnForOrder, updateReturn } = useAppStore();
+  const { activeWorkspace, snapshot, busyMessage, createReturnForOrder, updateReturn } =
+    useAppStore();
+  const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const f = dict.forms.ret;
 
-  const [returnMethod, setReturnMethod] = useState<ReturnMethod>('mail');
-  const [status, setStatus] = useState<ReturnStatus>('pending');
-  const [rmaNumber, setRmaNumber] = useState('');
-  const [trackingNumber, setTrackingNumber] = useState('');
-  const [trackingUrl, setTrackingUrl] = useState('');
-  const [carrier, setCarrier] = useState('');
-  const [refundAmount, setRefundAmount] = useState('');
-  const [notes, setNotes] = useState('');
+  const carrierCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'carrier') : []),
+    [snapshot],
+  );
 
-  const [requestedDate, setRequestedDate] = useState('');
-  const [packedDate, setPackedDate] = useState('');
-  const [shipDate, setShipDate] = useState('');
-  const [deliverDate, setDeliverDate] = useState('');
-  const [completedDate, setCompletedDate] = useState('');
-  const [refundedDate, setRefundedDate] = useState('');
+  const initialCarrier = editingReturn
+    ? resolveReturnCarrier(editingReturn, snapshot?.entities ?? [])
+    : null;
+
+  const [returnMethod, setReturnMethod] = useState<ReturnMethod>(
+    () => editingReturn?.return_method ?? 'mail',
+  );
+  const [status, setStatus] = useState<ReturnStatus>(() => editingReturn?.status ?? 'pending');
+  const [rmaNumber, setRmaNumber] = useState(() => editingReturn?.rma_number ?? '');
+  const [trackingNumber, setTrackingNumber] = useState(() => editingReturn?.tracking_number ?? '');
+  const [trackingUrl, setTrackingUrl] = useState(() => editingReturn?.tracking_url ?? '');
+  const [carrierState, setCarrierState] = useState<CarrierFieldState>(() =>
+    editingReturn
+      ? computeInitialCarrierState(
+          initialCarrier?.displayName || editingReturn.carrier,
+          initialCarrier?.entityId || editingReturn.carrier_id,
+          editingReturn.tracking_number,
+          editingReturn.tracking_url,
+        )
+      : { carrier: '', carrierId: '', manuallyOverridden: false },
+  );
+  const [refundAmount, setRefundAmount] = useState(() =>
+    editingReturn && editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
+  );
+  const [notes, setNotes] = useState(() => editingReturn?.notes ?? '');
+
+  const [requestedDate, setRequestedDate] = useState(() => editingReturn?.requested_date ?? '');
+  const [packedDate, setPackedDate] = useState(() => editingReturn?.packed_date ?? '');
+  const [shipDate, setShipDate] = useState(() => editingReturn?.ship_date ?? '');
+  const [deliverDate, setDeliverDate] = useState(() => editingReturn?.deliver_date ?? '');
+  const [completedDate, setCompletedDate] = useState(() => editingReturn?.completed_date ?? '');
+  const [refundedDate, setRefundedDate] = useState(() => editingReturn?.refunded_date ?? '');
 
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
 
@@ -63,12 +95,20 @@ export function ReturnFormSheet({
   useEffect(() => {
     if (!open) return;
     if (editingReturn) {
+      const resolvedCarrier = resolveReturnCarrier(editingReturn, snapshot?.entities ?? []);
       setReturnMethod(editingReturn.return_method);
       setStatus(editingReturn.status);
       setRmaNumber(editingReturn.rma_number);
       setTrackingNumber(editingReturn.tracking_number);
       setTrackingUrl(editingReturn.tracking_url);
-      setCarrier(editingReturn.carrier);
+      setCarrierState(
+        computeInitialCarrierState(
+          resolvedCarrier.displayName || editingReturn.carrier,
+          resolvedCarrier.entityId || editingReturn.carrier_id,
+          editingReturn.tracking_number,
+          editingReturn.tracking_url,
+        ),
+      );
       setRefundAmount(
         editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
       );
@@ -86,7 +126,7 @@ export function ReturnFormSheet({
       setRmaNumber('');
       setTrackingNumber('');
       setTrackingUrl('');
-      setCarrier('');
+      setCarrierState({ carrier: '', carrierId: '', manuallyOverridden: false });
       setRefundAmount('');
       setNotes('');
       setRequestedDate('');
@@ -109,12 +149,27 @@ export function ReturnFormSheet({
       }
       setSelectedQty(initMap);
     }
-  }, [open, editingReturn, preselectedItemIds, eligibleItems]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingReturn?.return_id]);
 
-  const detectedCarrier = useMemo(
-    () => carrier.trim() || detectCarrier(trackingNumber, trackingUrl),
-    [carrier, trackingNumber, trackingUrl],
+  const detectedFromTracking = useMemo(
+    () => detectCarrier(trackingNumber, trackingUrl),
+    [trackingNumber, trackingUrl],
   );
+
+  const handleTrackingNumberChange = (nextNumber: string) => {
+    setTrackingNumber(nextNumber);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, nextNumber, trackingUrl, carrierCandidates),
+    );
+  };
+
+  const handleTrackingUrlChange = (nextUrl: string) => {
+    setTrackingUrl(nextUrl);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, trackingNumber, nextUrl, carrierCandidates),
+    );
+  };
 
   const steps = getReturnSteps(returnMethod);
 
@@ -167,18 +222,22 @@ export function ReturnFormSheet({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     const cleanedRefund = refundAmount.replace(/[$,\s]/g, '');
     const parsedRefund = cleanedRefund ? Number(cleanedRefund) : null;
     const validRefund =
       parsedRefund !== null && Number.isFinite(parsedRefund) ? parsedRefund : null;
 
     const validStatus = steps.includes(status) ? status : 'pending';
+    const submitCarrier = returnMethod === 'mail' ? carrierState.carrier : '';
+    const submitCarrierId = returnMethod === 'mail' ? carrierState.carrierId : '';
 
     if (editingReturn) {
       await updateReturn(editingReturn.return_id, {
         return_method: returnMethod,
         rma_number: rmaNumber,
-        carrier,
+        carrier: submitCarrier,
+        carrier_id: submitCarrierId,
         tracking_number: trackingNumber,
         tracking_url: trackingUrl,
         status: validStatus,
@@ -200,7 +259,8 @@ export function ReturnFormSheet({
       {
         return_method: returnMethod,
         rma_number: rmaNumber,
-        carrier,
+        carrier: submitCarrier,
+        carrier_id: submitCarrierId,
         tracking_number: trackingNumber,
         tracking_url: trackingUrl,
         status: validStatus,
@@ -232,7 +292,7 @@ export function ReturnFormSheet({
           <button
             type="submit"
             form="return-form"
-            disabled={Boolean(busyMessage)}
+            disabled={!canEdit || Boolean(busyMessage)}
             className="flex-1 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingReturn
@@ -255,7 +315,7 @@ export function ReturnFormSheet({
                 : 'text-[#6E6E73]'
             }`}
           >
-            <Mail className="h-4 w-4" />
+            <Package className="h-4 w-4" aria-hidden="true" />
             {dict.status.returnMethod.mail}
           </button>
           <button
@@ -272,7 +332,7 @@ export function ReturnFormSheet({
                 : 'text-[#6E6E73]'
             }`}
           >
-            <Store className="h-4 w-4" />
+            <Store className="h-4 w-4" aria-hidden="true" />
             {dict.status.returnMethod.in_store}
           </button>
         </div>
@@ -360,8 +420,8 @@ export function ReturnFormSheet({
           </section>
         )}
 
-        {/* Status, Refund Amount (+ smart estimation chips), Tracking */}
-        <section className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+        {/* Status, Refund Amount (+ smart estimation chips), Tracking & Return Carrier */}
+        <section className="ios-card divide-y divide-black/[0.07] overflow-visible">
           <div className="p-3.5">
             <label className="mb-2 block text-[12px] font-medium text-[#8E8E93]">
               {f.statusLabel}
@@ -449,19 +509,33 @@ export function ReturnFormSheet({
                   <label className="text-[12px] font-medium text-[#8E8E93]">
                     {f.trackingNumberLabel}
                   </label>
-                  {detectedCarrier && (
+                  {detectedFromTracking && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                      <Truck className="h-3 w-3" />
-                      {detectedCarrier}
+                      <Truck className="h-3 w-3" aria-hidden="true" />
+                      {fmt(dict.forms.shipment.autoCarrier, { carrier: detectedFromTracking })}
                     </span>
                   )}
                 </div>
                 <input
                   type="text"
                   value={trackingNumber}
-                  onChange={(e) => setTrackingNumber(e.target.value)}
+                  onChange={(e) => handleTrackingNumberChange(e.target.value)}
                   placeholder={f.trackingNumberPlaceholder}
                   className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                />
+              </div>
+
+              <div className="p-3.5" data-return-carrier-field="true">
+                <MetadataCombobox
+                  entityType="carrier"
+                  label={f.carrierLabel}
+                  value={carrierState.carrier}
+                  entityId={carrierState.carrierId}
+                  candidates={carrierCandidates}
+                  placeholder={detectedFromTracking || f.carrierPlaceholder}
+                  disabled={!canEdit}
+                  testId="return-carrier-combobox"
+                  onChange={(next) => setCarrierState(applyManualCarrierChange(next))}
                 />
               </div>
 
@@ -472,7 +546,7 @@ export function ReturnFormSheet({
                 <input
                   type="text"
                   value={trackingUrl}
-                  onChange={(e) => setTrackingUrl(e.target.value)}
+                  onChange={(e) => handleTrackingUrlChange(e.target.value)}
                   placeholder="https://..."
                   className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
                 />

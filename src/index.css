@@ -102,3 +102,33 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* B5-4 tactile light-pastel quick action button */
+.b54-btn {
+  background-color: var(--b54-bg);
+  color: var(--b54-color);
+  border: var(--b54-border);
+  box-shadow: var(--b54-shadow);
+  transition: background-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+}
+
+.b54-btn:hover:not(:disabled) {
+  background-color: var(--b54-hover-bg);
+}
+
+.b54-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--b54-active-shadow);
+}
+
+/* U4b integrated light-gray micro-framed tracking pill */
+.u4b-pill {
+  background-color: #f2f3f6;
+  border: 1px solid rgba(60, 60, 67, 0.1);
+}
+
+/* Accessible non-nested interactive list row */
+.interactive-row {
+  -webkit-tap-highlight-color: transparent;
+}
+

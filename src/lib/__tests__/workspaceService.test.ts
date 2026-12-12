@@ -42,7 +42,7 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
 
-    const { order, items, nextMeta } = await persistNewOrder(ws, db, {
+    const { order, items, nextMeta, createdEntities } = await persistNewOrder(ws, db, {
       merchant: 'uniqlo.com',
       order_number: '0091827364',
       order_date: '2026-12-03',
@@ -54,8 +54,15 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     expect(order.order_number).toBe('0091827364');
     expect(items).toHaveLength(1);
     expect(items[0].quantity).toBe(3);
-    expect(nextMeta.saved_merchants).toContain('uniqlo.com');
-    expect(nextMeta.saved_cards).toContain('Chase Sapphire Reserve');
+    // Constraint 8: legacy _Meta.saved_* stays frozen once Entities is initialized
+    expect(nextMeta.saved_merchants).toEqual(db.meta.saved_merchants);
+    expect(nextMeta.saved_cards).toEqual(db.meta.saved_cards);
+    expect(nextMeta.saved_merchants).not.toContain('uniqlo.com');
+    expect(nextMeta.saved_cards).not.toContain('Chase Sapphire Reserve');
+    // New entities are staged in Entities catalog and linked via FK columns
+    expect(createdEntities.map((e) => e.name)).toEqual(['uniqlo.com', 'Chase Sapphire Reserve']);
+    expect(order.merchant_id).toBe(createdEntities[0].entity_id);
+    expect(order.payment_card_id).toBe(createdEntities[1].entity_id);
 
     // Ship 2 of 3 units in Shipment 1
     const { shipment, updatedItems, splitNewItems } = await persistCreateShipmentWithBinding(
@@ -68,9 +75,11 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
         ship_date: '2026-12-04',
       },
       [{ item: items[0], bindQty: 2 }],
+      db,
     );
 
     expect(shipment.carrier).toBe('UPS');
+    expect(shipment.carrier_id).toBeTruthy();
     expect(updatedItems).toHaveLength(1);
     expect(updatedItems[0].quantity).toBe(2);
     expect(updatedItems[0].shipment_id).toBe(shipment.shipment_id);
@@ -79,6 +88,32 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     expect(splitNewItems[0].quantity).toBe(1);
     expect(splitNewItems[0].shipment_id).toBe('');
     expect(splitNewItems[0].item_id).not.toBe(updatedItems[0].item_id);
+  });
+
+  it('preserves legacy _Meta.saved_* fallback behavior when Entities tab is not initialized', async () => {
+    const ws = createMemoryWorkspaceDescriptor();
+    const db = createSeedDemoDatabase();
+    const legacyDb = {
+      ...db,
+      meta: { ...db.meta, schema_version: '1.4' },
+      entities: [],
+      hasEntitiesTab: false,
+    };
+
+    const { order, nextMeta, createdEntities } = await persistNewOrder(ws, legacyDb, {
+      merchant: 'uniqlo.com',
+      order_number: '0091827364',
+      order_date: '2026-12-03',
+      total_amount: 89.7,
+      card: 'Chase Sapphire Reserve',
+      items: [{ name: 'Supima Cotton Tee', quantity: 1 }],
+    });
+
+    expect(createdEntities).toEqual([]);
+    expect(order.merchant_id).toBe('');
+    expect(order.payment_card_id).toBe('');
+    expect(nextMeta.saved_merchants).toContain('uniqlo.com');
+    expect(nextMeta.saved_cards).toContain('Chase Sapphire Reserve');
   });
 
   it('splits a multi-quantity item row when returning only part of a delivered batch', async () => {

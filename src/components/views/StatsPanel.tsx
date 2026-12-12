@@ -1,108 +1,169 @@
 import { useMemo } from 'react';
-import { CreditCard, ShoppingBag } from 'lucide-react';
+import { CreditCard, Store } from 'lucide-react';
+import type { DatabaseSnapshot } from '../../types/domain';
+import {
+  buildEntityMap,
+  resolveOrderMerchant,
+  resolveOrderPaymentCard,
+} from '../../lib/google/schema';
 import { formatUsd } from '../../lib/id';
 import { isReturnSettled } from '../../lib/statusEngine';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
+export interface CardStatBucket {
+  groupKey: string;
+  entityId: string;
+  card: string;
+  isLinked: boolean;
+  orders: number;
+  spend: number;
+  refunded: number;
+  pendingReturns: number;
+}
+
+export interface MerchantStatBucket {
+  groupKey: string;
+  entityId: string;
+  merchant: string;
+  isLinked: boolean;
+  orders: number;
+  spend: number;
+  units: number;
+  returnedUnits: number;
+}
+
+export interface WorkspaceStatsSummary {
+  orderCount: number;
+  grossSpend: number;
+  refundedTotal: number;
+  netSpend: number;
+  totalUnits: number;
+  returnedUnits: number;
+  cards: CardStatBucket[];
+  merchants: MerchantStatBucket[];
+}
+
+/**
+ * Pure canonical-entity-aggregated workspace statistics (Group 5 Constraint 9):
+ * aggregates per-card and per-merchant metrics by canonical entity ID (`resolveOrderPaymentCard` /
+ * `resolveOrderMerchant`), falling back to normalized raw text when unlinked.
+ */
+export function computeWorkspaceStats(
+  snapshot: DatabaseSnapshot,
+  labels: { unknownCard: string; unknownMerchant: string },
+): WorkspaceStatsSummary {
+  let grossSpend = 0;
+  let refundedTotal = 0;
+  let totalUnits = 0;
+  let returnedUnits = 0;
+
+  const entityMap = buildEntityMap(snapshot.entities ?? []);
+  const orderMap = new Map(snapshot.orders.map((o) => [o.order_id, o]));
+  const byCard = new Map<string, CardStatBucket>();
+  const byMerchant = new Map<string, MerchantStatBucket>();
+
+  for (const o of snapshot.orders) {
+    if (o.status_override === 'cancelled') continue;
+    const amt = o.total_amount ?? 0;
+    grossSpend += amt;
+
+    const resolvedCard = resolveOrderPaymentCard(o, entityMap, labels.unknownCard);
+    const cardBucket = byCard.get(resolvedCard.groupKey) ?? {
+      groupKey: resolvedCard.groupKey,
+      entityId: resolvedCard.entityId,
+      card: resolvedCard.displayName || labels.unknownCard,
+      isLinked: resolvedCard.isLinked,
+      orders: 0,
+      spend: 0,
+      refunded: 0,
+      pendingReturns: 0,
+    };
+    cardBucket.orders += 1;
+    cardBucket.spend += amt;
+    byCard.set(resolvedCard.groupKey, cardBucket);
+
+    const resolvedMerchant = resolveOrderMerchant(o, entityMap, labels.unknownMerchant);
+    const merchantBucket = byMerchant.get(resolvedMerchant.groupKey) ?? {
+      groupKey: resolvedMerchant.groupKey,
+      entityId: resolvedMerchant.entityId,
+      merchant: resolvedMerchant.displayName || labels.unknownMerchant,
+      isLinked: resolvedMerchant.isLinked,
+      orders: 0,
+      spend: 0,
+      units: 0,
+      returnedUnits: 0,
+    };
+    merchantBucket.orders += 1;
+    merchantBucket.spend += amt;
+    byMerchant.set(resolvedMerchant.groupKey, merchantBucket);
+  }
+
+  for (const it of snapshot.items) {
+    if (it.decision === 'cancelled') continue;
+    const o = orderMap.get(it.order_id);
+    if (!o || o.status_override === 'cancelled') continue;
+    const qty = Math.max(1, it.quantity);
+    totalUnits += qty;
+    if (it.decision === 'return') returnedUnits += qty;
+
+    const resolvedMerchant = resolveOrderMerchant(o, entityMap, labels.unknownMerchant);
+    const merchantBucket = byMerchant.get(resolvedMerchant.groupKey);
+    if (merchantBucket) {
+      merchantBucket.units += qty;
+      if (it.decision === 'return') merchantBucket.returnedUnits += qty;
+    }
+  }
+
+  for (const r of snapshot.returns) {
+    const o = orderMap.get(r.order_id);
+    if (!o || o.status_override === 'cancelled') continue;
+    const resolvedCard = resolveOrderPaymentCard(o, entityMap, labels.unknownCard);
+    const cardBucket = byCard.get(resolvedCard.groupKey);
+    if (isReturnSettled(r)) {
+      const ref = r.refund_amount ?? 0;
+      refundedTotal += ref;
+      if (cardBucket) cardBucket.refunded += ref;
+    } else if (cardBucket) {
+      cardBucket.pendingReturns += 1;
+    }
+  }
+
+  return {
+    orderCount: snapshot.orders.filter((o) => o.status_override !== 'cancelled').length,
+    grossSpend,
+    refundedTotal,
+    netSpend: Math.max(0, grossSpend - refundedTotal),
+    totalUnits,
+    returnedUnits,
+    cards: Array.from(byCard.values()).sort(
+      (a, b) => b.spend - a.spend || a.card.localeCompare(b.card),
+    ),
+    merchants: Array.from(byMerchant.values()).sort(
+      (a, b) => b.spend - a.spend || a.merchant.localeCompare(b.merchant),
+    ),
+  };
+}
+
 export function StatsPanel() {
   const { dict, fmt } = useI18n();
   const { snapshot } = useAppStore();
 
-  const stats = useMemo(() => {
-    if (!snapshot) return null;
-
-    let grossSpend = 0;
-    let refundedTotal = 0;
-    let totalUnits = 0;
-    let returnedUnits = 0;
-
-    const orderMap = new Map(snapshot.orders.map((o) => [o.order_id, o]));
-    const byCard = new Map<
-      string,
-      { card: string; orders: number; spend: number; refunded: number; pendingReturns: number }
-    >();
-    const byMerchant = new Map<
-      string,
-      { merchant: string; orders: number; spend: number; units: number; returnedUnits: number }
-    >();
-
-    for (const o of snapshot.orders) {
-      if (o.status_override === 'cancelled') continue;
-      const amt = o.total_amount ?? 0;
-      grossSpend += amt;
-
-      const cardKey = o.card || dict.app.unknownCard;
-      const c = byCard.get(cardKey) ?? {
-        card: cardKey,
-        orders: 0,
-        spend: 0,
-        refunded: 0,
-        pendingReturns: 0,
-      };
-      c.orders += 1;
-      c.spend += amt;
-      byCard.set(cardKey, c);
-
-      const mKey = o.merchant || dict.app.unknownMerchant;
-      const m = byMerchant.get(mKey) ?? {
-        merchant: mKey,
-        orders: 0,
-        spend: 0,
-        units: 0,
-        returnedUnits: 0,
-      };
-      m.orders += 1;
-      m.spend += amt;
-      byMerchant.set(mKey, m);
-    }
-
-    for (const it of snapshot.items) {
-      if (it.decision === 'cancelled') continue;
-      const o = orderMap.get(it.order_id);
-      if (!o || o.status_override === 'cancelled') continue;
-      const qty = Math.max(1, it.quantity);
-      totalUnits += qty;
-      if (it.decision === 'return') returnedUnits += qty;
-
-      const mKey = o.merchant || dict.app.unknownMerchant;
-      const m = byMerchant.get(mKey);
-      if (m) {
-        m.units += qty;
-        if (it.decision === 'return') m.returnedUnits += qty;
-      }
-    }
-
-    for (const r of snapshot.returns) {
-      const o = orderMap.get(r.order_id);
-      if (!o) continue;
-      const cardKey = o.card || dict.app.unknownCard;
-      const c = byCard.get(cardKey);
-      if (isReturnSettled(r)) {
-        const ref = r.refund_amount ?? 0;
-        refundedTotal += ref;
-        if (c) c.refunded += ref;
-      } else if (c) {
-        c.pendingReturns += 1;
-      }
-    }
-
-    return {
-      orderCount: snapshot.orders.filter((o) => o.status_override !== 'cancelled').length,
-      grossSpend,
-      refundedTotal,
-      netSpend: Math.max(0, grossSpend - refundedTotal),
-      totalUnits,
-      returnedUnits,
-      cards: Array.from(byCard.values()).sort((a, b) => b.spend - a.spend),
-      merchants: Array.from(byMerchant.values()).sort((a, b) => b.spend - a.spend),
-    };
-  }, [snapshot, dict.app.unknownCard, dict.app.unknownMerchant]);
+  const stats = useMemo(
+    () =>
+      snapshot
+        ? computeWorkspaceStats(snapshot, {
+            unknownCard: dict.app.unknownCard,
+            unknownMerchant: dict.app.unknownMerchant,
+          })
+        : null,
+    [snapshot, dict.app.unknownCard, dict.app.unknownMerchant],
+  );
 
   if (!stats) return null;
 
   return (
-    <div className="space-y-5">
+    <div data-testid="stats-panel" className="space-y-5">
       {/* KPI strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="ios-card p-4">
@@ -134,15 +195,19 @@ export function StatsPanel() {
         </div>
       </div>
 
-      {/* By Credit Card */}
-      <section>
+      {/* By Credit Card (canonical entity ID aggregated) */}
+      <section data-testid="stats-by-card">
         <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          <CreditCard className="h-3.5 w-3.5" />
+          <CreditCard className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           {dict.stats.byCard}
         </h3>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           {stats.cards.map((c) => (
-            <div key={c.card} className="flex items-center justify-between gap-3 px-4 py-3.5">
+            <div
+              key={c.groupKey}
+              data-stats-card-key={c.groupKey}
+              className="flex items-center justify-between gap-3 px-4 py-3.5"
+            >
               <div className="min-w-0">
                 <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">{c.card}</div>
                 <div className="text-[12px] text-[#8E8E93]">
@@ -165,17 +230,21 @@ export function StatsPanel() {
         </div>
       </section>
 
-      {/* By Merchant */}
-      <section>
+      {/* By Merchant (canonical entity ID aggregated) */}
+      <section data-testid="stats-by-merchant">
         <h3 className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          <ShoppingBag className="h-3.5 w-3.5" />
+          <Store className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
           {dict.stats.byMerchant}
         </h3>
         <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
           {stats.merchants.map((m) => {
             const returnRate = m.units > 0 ? Math.round((m.returnedUnits / m.units) * 100) : 0;
             return (
-              <div key={m.merchant} className="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div
+                key={m.groupKey}
+                data-stats-merchant-key={m.groupKey}
+                className="flex items-center justify-between gap-3 px-4 py-3.5"
+              >
                 <div className="min-w-0">
                   <div className="truncate text-[14px] font-semibold text-[#1C1C1E]">
                     {m.merchant}
@@ -190,8 +259,10 @@ export function StatsPanel() {
                       : ''}
                   </div>
                 </div>
-                <div className="shrink-0 text-[14px] font-bold tabular-nums text-[#1C1C1E]">
-                  {formatUsd(m.spend)}
+                <div className="shrink-0 text-right">
+                  <div className="text-[14px] font-bold tabular-nums text-[#1C1C1E]">
+                    {formatUsd(m.spend)}
+                  </div>
                 </div>
               </div>
             );

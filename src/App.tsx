@@ -12,7 +12,6 @@ import { GoogleConfigModal } from './components/workspace/GoogleConfigModal';
 import { ShareWorkspaceModal } from './components/workspace/ShareWorkspaceModal';
 import { InboxView } from './components/views/InboxView';
 import { OrdersView } from './components/views/OrdersView';
-import { RefundsView } from './components/views/RefundsView';
 import { SettingsView } from './components/views/SettingsView';
 import { OrderDetailSheet } from './components/orders/OrderDetailSheet';
 import { ShipmentDetailSheet } from './components/orders/ShipmentDetailSheet';
@@ -156,10 +155,13 @@ export default function App() {
         <ConnectScreen />
       ) : (
         <>
-          {activeTab === 'inbox' && <InboxView />}
-          {activeTab === 'orders' && <OrdersView />}
-          {activeTab === 'refunds' && <RefundsView />}
-          {activeTab === 'settings' && <SettingsView />}
+          {activeTab === 'orders' ? (
+            <OrdersView />
+          ) : activeTab === 'settings' ? (
+            <SettingsView />
+          ) : (
+            <InboxView />
+          )}
         </>
       )}
 

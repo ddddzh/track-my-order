@@ -2,11 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Minus, Plus, RotateCcw, Truck } from 'lucide-react';
 import type { ItemRecord, ShipmentRecord, ShipmentStatus } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { getEntityCandidates, resolveShipmentCarrier } from '../../lib/google/schema';
 import { getCustomShipmentLabel } from '../../lib/stageStyles';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import {
+  applyManualCarrierChange,
+  applyTrackingCarrierAutoDetect,
+  computeInitialCarrierState,
+  MetadataCombobox,
+  type CarrierFieldState,
+} from '../ui/MetadataCombobox';
 
 interface ShipmentFormSheetProps {
   open: boolean;
@@ -27,17 +35,41 @@ export function ShipmentFormSheet({
   preselectedItemIds,
 }: ShipmentFormSheetProps) {
   const { dict, fmt } = useI18n();
-  const { busyMessage, createShipmentForOrder, updateShipment } = useAppStore();
+  const { activeWorkspace, snapshot, busyMessage, createShipmentForOrder, updateShipment } =
+    useAppStore();
+  const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const f = dict.forms.shipment;
 
-  const [label, setLabel] = useState('');
-  const [trackingNumber, setTrackingNumber] = useState('');
-  const [trackingUrl, setTrackingUrl] = useState('');
-  const [carrier, setCarrier] = useState('');
-  const [status, setStatus] = useState<ShipmentStatus>('shipped');
-  const [shipDate, setShipDate] = useState('');
-  const [deliverDate, setDeliverDate] = useState('');
-  const [notes, setNotes] = useState('');
+  const carrierCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'carrier') : []),
+    [snapshot],
+  );
+
+  const initialCarrier = editingShipment
+    ? resolveShipmentCarrier(editingShipment, snapshot?.entities ?? [])
+    : null;
+
+  const [label, setLabel] = useState(() =>
+    editingShipment ? getCustomShipmentLabel(editingShipment) : '',
+  );
+  const [trackingNumber, setTrackingNumber] = useState(
+    () => editingShipment?.tracking_number ?? '',
+  );
+  const [trackingUrl, setTrackingUrl] = useState(() => editingShipment?.tracking_url ?? '');
+  const [carrierState, setCarrierState] = useState<CarrierFieldState>(() =>
+    editingShipment
+      ? computeInitialCarrierState(
+          initialCarrier?.displayName || editingShipment.carrier,
+          initialCarrier?.entityId || editingShipment.carrier_id,
+          editingShipment.tracking_number,
+          editingShipment.tracking_url,
+        )
+      : { carrier: '', carrierId: '', manuallyOverridden: false },
+  );
+  const [status, setStatus] = useState<ShipmentStatus>(() => editingShipment?.status ?? 'shipped');
+  const [shipDate, setShipDate] = useState(() => editingShipment?.ship_date ?? todayDateString());
+  const [deliverDate, setDeliverDate] = useState(() => editingShipment?.deliver_date ?? '');
+  const [notes, setNotes] = useState(() => editingShipment?.notes ?? '');
   /** Map of item_id -> quantity to bind (0 or absent = unselected) */
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
 
@@ -62,10 +94,18 @@ export function ShipmentFormSheet({
   useEffect(() => {
     if (!open) return;
     if (editingShipment) {
+      const resolvedCarrier = resolveShipmentCarrier(editingShipment, snapshot?.entities ?? []);
       setLabel(getCustomShipmentLabel(editingShipment));
       setTrackingNumber(editingShipment.tracking_number);
       setTrackingUrl(editingShipment.tracking_url);
-      setCarrier(editingShipment.carrier);
+      setCarrierState(
+        computeInitialCarrierState(
+          resolvedCarrier.displayName || editingShipment.carrier,
+          resolvedCarrier.entityId || editingShipment.carrier_id,
+          editingShipment.tracking_number,
+          editingShipment.tracking_url,
+        ),
+      );
       setStatus(editingShipment.status);
       setShipDate(editingShipment.ship_date);
       setDeliverDate(editingShipment.deliver_date);
@@ -80,7 +120,7 @@ export function ShipmentFormSheet({
       setLabel('');
       setTrackingNumber('');
       setTrackingUrl('');
-      setCarrier('');
+      setCarrierState({ carrier: '', carrierId: '', manuallyOverridden: false });
       setStatus('shipped');
       setShipDate(todayDateString());
       setDeliverDate('');
@@ -101,10 +141,24 @@ export function ShipmentFormSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingShipment?.shipment_id]);
 
-  const detectedCarrier = useMemo(
-    () => carrier.trim() || detectCarrier(trackingNumber, trackingUrl),
-    [carrier, trackingNumber, trackingUrl],
+  const detectedFromTracking = useMemo(
+    () => detectCarrier(trackingNumber, trackingUrl),
+    [trackingNumber, trackingUrl],
   );
+
+  const handleTrackingNumberChange = (nextNumber: string) => {
+    setTrackingNumber(nextNumber);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, nextNumber, trackingUrl, carrierCandidates),
+    );
+  };
+
+  const handleTrackingUrlChange = (nextUrl: string) => {
+    setTrackingUrl(nextUrl);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, trackingNumber, nextUrl, carrierCandidates),
+    );
+  };
 
   const selectedBindings = useMemo(() => {
     const out: Array<{ item: ItemRecord; bindQty: number }> = [];
@@ -154,12 +208,14 @@ export function ShipmentFormSheet({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     if (editingShipment) {
       await updateShipment(
         editingShipment.shipment_id,
         {
           label,
-          carrier,
+          carrier: carrierState.carrier,
+          carrier_id: carrierState.carrierId,
           tracking_number: trackingNumber,
           tracking_url: trackingUrl,
           status,
@@ -177,7 +233,8 @@ export function ShipmentFormSheet({
       orderId,
       {
         label,
-        carrier,
+        carrier: carrierState.carrier,
+        carrier_id: carrierState.carrierId,
         tracking_number: trackingNumber,
         tracking_url: trackingUrl,
         status,
@@ -282,7 +339,7 @@ export function ShipmentFormSheet({
           <button
             type="submit"
             form="shipment-form"
-            disabled={Boolean(busyMessage)}
+            disabled={!canEdit || Boolean(busyMessage)}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingShipment
@@ -298,25 +355,39 @@ export function ShipmentFormSheet({
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
             {f.secLogistics}
           </h3>
-          <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+          <div className="ios-card divide-y divide-black/[0.07] overflow-visible">
             <div className="p-3.5">
               <div className="flex items-center justify-between">
                 <label className="text-[12px] font-medium text-[#8E8E93]">
                   {f.trackingNumberLabel}
                 </label>
-                {detectedCarrier && (
+                {detectedFromTracking && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                    <Truck className="h-3 w-3" />
-                    {fmt(f.autoCarrier, { carrier: detectedCarrier })}
+                    <Truck className="h-3 w-3" aria-hidden="true" />
+                    {fmt(f.autoCarrier, { carrier: detectedFromTracking })}
                   </span>
                 )}
               </div>
               <input
                 type="text"
                 value={trackingNumber}
-                onChange={(e) => setTrackingNumber(e.target.value)}
+                onChange={(e) => handleTrackingNumberChange(e.target.value)}
                 placeholder={f.trackingNumberPlaceholder}
                 className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+              />
+            </div>
+
+            <div className="p-3.5" data-shipment-carrier-field="true">
+              <MetadataCombobox
+                entityType="carrier"
+                label={f.carrierField}
+                value={carrierState.carrier}
+                entityId={carrierState.carrierId}
+                candidates={carrierCandidates}
+                placeholder={detectedFromTracking || 'UPS / USPS / FedEx'}
+                disabled={!canEdit}
+                testId="shipment-carrier-combobox"
+                onChange={(next) => setCarrierState(applyManualCarrierChange(next))}
               />
             </div>
 
@@ -327,49 +398,35 @@ export function ShipmentFormSheet({
               <input
                 type="text"
                 value={trackingUrl}
-                onChange={(e) => setTrackingUrl(e.target.value)}
+                onChange={(e) => handleTrackingUrlChange(e.target.value)}
                 placeholder="https://..."
                 className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
               />
             </div>
 
-            <div className="grid grid-cols-2 divide-x divide-black/[0.07]">
-              <div className="p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-[12px] font-medium text-[#8E8E93]">
-                    {f.labelField}
-                  </label>
-                  {label.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => setLabel('')}
-                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#6E6E73] hover:text-[#1C1C1E]"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {f.labelResetBtn}
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  placeholder={f.labelPlaceholder}
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
-                />
-              </div>
-              <div className="p-3.5">
+            <div className="p-3.5">
+              <div className="flex items-center justify-between gap-2">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {f.carrierField}
+                  {f.labelField}
                 </label>
-                <input
-                  type="text"
-                  value={carrier}
-                  onChange={(e) => setCarrier(e.target.value)}
-                  placeholder={detectedCarrier || 'UPS / USPS / FedEx'}
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
-                />
+                {label.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setLabel('')}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#6E6E73] hover:text-[#1C1C1E]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {f.labelResetBtn}
+                  </button>
+                )}
               </div>
+              <input
+                type="text"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder={f.labelPlaceholder}
+                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
+              />
             </div>
 
             <div className="p-3.5">
