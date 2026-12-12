@@ -48,7 +48,7 @@ export interface UnitChipsC1Props {
 
 /**
  * Renders a row of `C1` unit breakdown chips (`Label ×N`).
- * Returns `null` when empty (e.g. single-item unsplit orders or cancelled orders).
+ * Returns `null` when empty (e.g. 0-unit orders or cancelled orders).
  */
 export function UnitChipsC1({ chips, className = '' }: UnitChipsC1Props) {
   const visible = chips.filter((chip) => chip.count > 0);

@@ -271,7 +271,7 @@ function mountInboxState(
  *    - `ord_exp_decide`: single-item unsplit delivered undecided, 3d left (also in Keep or Return)
  *    - `ord_exp_dropoff`: active packed Mail return (has tracking that MUST NOT show), 2d overdue (also in Return Drop-off)
  * 2. Keep or Return:
- *    - `ord_exp_decide`: single-item unsplit (NO Pending ×1 chip!)
+ *    - `ord_exp_decide`: single-item unsplit (uniform `Pending ×1` chip!)
  *    - `ord_keep_multi`: multi-item (Pending ×2, Keep ×1), 25d left, custom title preserved verbatim
  * 3. Return Drop-off:
  *    - `ret_drop_mail` (`ord_exp_dropoff`): Mail packed w/ tracking `1ZDROP000012345678` (MUST NOT render tracking!)
@@ -851,7 +851,7 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     // ------------------------------------------------------------------
     // 1. Keep or Return — Single-item unsplit (`ord_exp_decide`):
     //    - 0-step empty 196px desktop status column
-    //    - NO redundant `Pending ×1` unit chip!
+    //    - Uniform `Pending ×1` unit chip
     //    - Urgent 3d S5a countdown
     //    - Green `Keep All` B5-4 button (`inline` desktop, `mobile-1line` w-[96px] min-h-[40px] mobile)
     //    - Mobile Row 1: Title + `›` hugging left, `S5a` exclusively on right
@@ -863,8 +863,8 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(keepSingle.desktop).toContain('data-inbox-status-col="true" data-inbox-section="keep_or_return" data-status-empty="true"');
     expect(keepSingle.desktop).toContain('w-[196px] shrink-0');
     expect(keepSingle.desktop).not.toContain('data-ld1-stepper="true"');
-    expect(keepSingle.desktop).not.toContain('data-c1-chips="true"');
-    expect(keepSingle.desktop).not.toContain('Pending');
+    expect(keepSingle.desktop).toContain('data-c1-chip="pending"');
+    expect(keepSingle.desktop).toContain('×1');
     expect(keepSingle.desktop).not.toContain('data-u4b-tracking="true"');
     expect(keepSingle.desktop).toContain('data-s5a-countdown="true" data-s5a-tier="urgent"');
     expect(keepSingle.desktop).toContain('3d left');
@@ -880,8 +880,8 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(keepSingle.mobile.indexOf('data-u2b-chevron="true"')).toBeLessThan(
       keepSingle.mobile.indexOf('data-lm-countdown-slot="true"'),
     );
-    expect(keepSingle.mobile).toContain('data-lm-row="2" data-lm-left-lines="0"');
-    expect(keepSingle.mobile).not.toContain('data-c1-chips="true"');
+    expect(keepSingle.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
+    expect(keepSingle.mobile).toContain('data-c1-chip="pending"');
     expect(keepSingle.mobile).toContain('data-b54-button="true" data-b54-tone="green" data-b54-layout="mobile-1line"');
     expect(keepSingle.mobile).toContain('w-[96px] min-h-[40px]');
 
@@ -948,11 +948,12 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     const dropStore = splitDesktopAndMobile(dropStoreRow);
     expect(dropStore.desktop).toContain('data-ld1-icon="storefront"');
     expect(dropStore.desktop).toContain('data-ld1-rail="single"');
-    expect(dropStore.desktop).not.toContain('data-c1-chips="true"');
+    expect(dropStore.desktop).toContain('data-c1-chip="return"');
+    expect(dropStore.desktop).toContain('×1');
     expect(dropStore.desktop).toContain('>Returned<');
-    // Single-item store drop-off has 1 left line (stepper only, no chips, no tracking) -> `mobile-1line`
-    expect(dropStore.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(dropStore.mobile).toContain('data-b54-layout="mobile-1line"');
+    // Single-item store drop-off has 2 left lines (stepper + uniform Return ×1 chip) -> `mobile-2line`
+    expect(dropStore.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(dropStore.mobile).toContain('data-b54-layout="mobile-2line"');
 
     const dropUnboundRow = extractRowSlice(html, 'inbox-row-return_dropoff-unbound:ord_drop_unbound');
     assertRowHasNoDollarAmounts(dropUnboundRow);
@@ -1015,9 +1016,10 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     const transitNoTrack = splitDesktopAndMobile(transitNoTrackRow);
     expect(transitNoTrack.desktop).not.toContain('data-u4b-tracking="true"');
     expect(transitNoTrack.desktop).not.toContain('No tracking');
-    expect(transitNoTrack.desktop).not.toContain('data-c1-chips="true"');
-    expect(transitNoTrack.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(transitNoTrack.mobile).toContain('data-b54-layout="mobile-1line"');
+    expect(transitNoTrack.desktop).toContain('data-c1-chip="in_transit"');
+    expect(transitNoTrack.desktop).toContain('×1');
+    expect(transitNoTrack.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(transitNoTrack.mobile).toContain('data-b54-layout="mobile-2line"');
 
     // ------------------------------------------------------------------
     // 7. Return Processing — Grouped by canonical Credit Card entity ID:
@@ -1058,7 +1060,8 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(procMail.desktop).toContain('data-ld1-icon="parcel_box"');
     expect(procMail.desktop).toContain('FedEx Express');
     expect(procMail.desktop).toContain('99998…6666');
-    expect(procMail.desktop).not.toContain('data-c1-chips="true"');
+    expect(procMail.desktop).toContain('data-c1-chip="return"');
+    expect(procMail.desktop).toContain('×1');
     expect(procMail.desktop).toContain('data-b54-tone="indigo"');
     expect(procMail.desktop).toContain('>Delivered<');
     expect(procMail.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
@@ -1071,11 +1074,12 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(procStore.desktop).toContain('data-ld1-rail="single"');
     expect(procStore.desktop).not.toContain('data-u4b-tracking="true"');
     expect(procStore.desktop).not.toContain('1ZSTALE');
-    expect(procStore.desktop).not.toContain('data-c1-chips="true"');
+    expect(procStore.desktop).toContain('data-c1-chip="return"');
+    expect(procStore.desktop).toContain('×1');
     expect(procStore.desktop).toContain('data-b54-tone="indigo"');
     expect(procStore.desktop).toContain('>Refunded<');
-    expect(procStore.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(procStore.mobile).toContain('data-b54-layout="mobile-1line"');
+    expect(procStore.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(procStore.mobile).toContain('data-b54-layout="mobile-2line"');
 
     // Pure helper direct verification for `resolveInboxRowTracking` & `resolveMobileButtonLayout`
     const entityMap = buildEntityMap(snap.entities ?? []);
@@ -1288,7 +1292,7 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     mountInboxState(snap);
     const html = renderToStaticMarkup(createElement(InboxView, { nowMs: NOW_MS }));
 
-    // In Transit parcel rows: `shp_mp_tr_2` gets ONLY `In Transit ×2`, `shp_mp_tr_1` gets ZERO chips
+    // In Transit parcel rows: `shp_mp_tr_2` gets ONLY `In Transit ×2`, `shp_mp_tr_1` gets `In Transit ×1`
     const tr2 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-in_transit-shp_mp_tr_2'));
     expect(tr2.desktop).toContain('data-c1-chip="in_transit"');
     expect(tr2.desktop).toContain('×2');
@@ -1299,11 +1303,13 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(tr2.mobile).toContain('data-b54-layout="mobile-2line"');
 
     const tr1 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-in_transit-shp_mp_tr_1'));
-    expect(tr1.desktop).not.toContain('data-c1-chips="true"');
-    expect(tr1.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(tr1.mobile).toContain('data-b54-layout="mobile-1line"');
+    expect(tr1.desktop).toContain('data-c1-chip="in_transit"');
+    expect(tr1.desktop).toContain('×1');
+    expect(tr1.desktop).not.toContain('data-c1-chip="unshipped"');
+    expect(tr1.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(tr1.mobile).toContain('data-b54-layout="mobile-2line"');
 
-    // Unshipped pending shipment rows: `shp_mp_un_3` gets ONLY `Unshipped ×3`, `shp_mp_un_1` gets ZERO chips
+    // Unshipped pending shipment rows: `shp_mp_un_3` gets ONLY `Unshipped ×3`, `shp_mp_un_1` gets `Unshipped ×1`
     const un3 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-unshipped-shp_mp_un_3'));
     expect(un3.desktop).toContain('data-c1-chip="unshipped"');
     expect(un3.desktop).toContain('×3');
@@ -1311,11 +1317,13 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(un3.desktop).not.toContain('data-c1-chip="keep"');
 
     const un1 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-unshipped-shp_mp_un_1'));
-    expect(un1.desktop).not.toContain('data-c1-chips="true"');
-    expect(un1.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(un1.mobile).toContain('data-b54-layout="mobile-1line"');
+    expect(un1.desktop).toContain('data-c1-chip="unshipped"');
+    expect(un1.desktop).toContain('×1');
+    expect(un1.desktop).not.toContain('data-c1-chip="in_transit"');
+    expect(un1.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(un1.mobile).toContain('data-b54-layout="mobile-2line"');
 
-    // Return Drop-off return rows: `ret_mr_drop_2` gets ONLY `Return ×2`, `ret_mr_drop_1` gets ZERO chips
+    // Return Drop-off return rows: `ret_mr_drop_2` gets ONLY `Return ×2`, `ret_mr_drop_1` gets `Return ×1`
     const rd2 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-return_dropoff-ret_mr_drop_2'));
     expect(rd2.desktop).toContain('data-c1-chip="return"');
     expect(rd2.desktop).toContain('×2');
@@ -1323,10 +1331,12 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(rd2.desktop).not.toContain('data-c1-chip="keep"');
 
     const rd1 = splitDesktopAndMobile(extractRowSlice(html, 'inbox-row-return_dropoff-ret_mr_drop_1'));
-    expect(rd1.desktop).not.toContain('data-c1-chips="true"');
-    expect(rd1.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
+    expect(rd1.desktop).toContain('data-c1-chip="return"');
+    expect(rd1.desktop).toContain('×1');
+    expect(rd1.desktop).not.toContain('data-c1-chip="keep"');
+    expect(rd1.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
 
-    // Return Processing rows: `ret_mr_proc_3` gets ONLY `Return ×3`, `ret_mr_proc_1` gets ZERO chips
+    // Return Processing rows: `ret_mr_proc_3` gets ONLY `Return ×3`, `ret_mr_proc_1` gets `Return ×1`
     const rp3 = splitDesktopAndMobile(
       extractRowSlice(html, 'inbox-row-return_processing-ret_mr_proc_3'),
     );
@@ -1338,9 +1348,11 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     const rp1 = splitDesktopAndMobile(
       extractRowSlice(html, 'inbox-row-return_processing-ret_mr_proc_1'),
     );
-    expect(rp1.desktop).not.toContain('data-c1-chips="true"');
-    expect(rp1.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
-    expect(rp1.mobile).toContain('data-b54-layout="mobile-1line"');
+    expect(rp1.desktop).toContain('data-c1-chip="return"');
+    expect(rp1.desktop).toContain('×1');
+    expect(rp1.desktop).not.toContain('data-c1-chip="keep"');
+    expect(rp1.mobile).toContain('data-lm-row="2" data-lm-left-lines="2"');
+    expect(rp1.mobile).toContain('data-b54-layout="mobile-2line"');
 
     // Direct helper unit tests (including undecided item bound in a ReturnRecord & zh-CN localization)
     const retMap = new Map(snap.returns.map((r) => [r.return_id, r]));
@@ -1360,7 +1372,9 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
         retMap,
         'en',
       ),
-    ).toEqual([]); // boundUndecidedInReturn is excluded, leaving only 1 undecided unit -> []
+    ).toEqual([
+      { kind: 'in_transit', label: 'In Transit', count: 1, text: 'In Transit ×1', emphasis: 'accent' },
+    ]); // boundUndecidedInReturn is excluded, leaving only 1 undecided unit -> In Transit ×1
     expect(
       resolveParcelScopedUnitChips('shp_mp_tr_2', 'in_transit', items, retMap, 'zh-CN'),
     ).toEqual([
@@ -1374,7 +1388,10 @@ describe('InboxView: Decoupled Desktop (196px LD1+S1) vs 375px Mobile LM Layouts
     expect(resolveReturnScopedUnitChips('ret_mr_proc_3', items, 'zh-CN')).toEqual([
       { kind: 'return', label: '退货', count: 3, text: '退货 ×3', emphasis: 'accent' },
     ]);
-    expect(resolveReturnScopedUnitChips('ret_mr_proc_1', items, 'en')).toEqual([]);
+    expect(resolveReturnScopedUnitChips('ret_mr_proc_1', items, 'en')).toEqual([
+      { kind: 'return', label: 'Return', count: 1, text: 'Return ×1', emphasis: 'accent' },
+    ]);
+    expect(resolveReturnScopedUnitChips('ret_nonexistent', items, 'en')).toEqual([]);
   });
 });
 
@@ -1432,12 +1449,14 @@ describe('InboxView: In Transit >5 Folding, Read-Only Mode & Per-Workspace Sessi
     expect(roHtml).not.toContain('data-inbox-action-slot="desktop"');
     expect(hasNestedNativeButton(roHtml)).toBe(false);
 
-    // Single-item unsplit Keep or Return row in read-only mode has no mobile Row 2
+    // Single-item Keep or Return row in read-only mode still renders uniform Pending ×1 chip in mobile Row 2 without action button
     const roKeepSingle = splitDesktopAndMobile(
       extractRowSlice(roHtml, 'inbox-row-keep_or_return-ord_exp_decide'),
     );
     expect(roKeepSingle.mobile).toContain('data-lm-row="1"');
-    expect(roKeepSingle.mobile).not.toContain('data-lm-row="2"');
+    expect(roKeepSingle.mobile).toContain('data-lm-row="2" data-lm-left-lines="1"');
+    expect(roKeepSingle.mobile).toContain('data-c1-chip="pending"');
+    expect(roKeepSingle.mobile).not.toContain('data-b54-button="true"');
 
     // Editable + busyMessage: B5-4 buttons render disabled
     mountInboxState(snap, { busyMessage: 'Syncing...' });

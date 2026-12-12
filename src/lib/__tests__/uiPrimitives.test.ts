@@ -441,7 +441,7 @@ describe('UnitChipsC1 (locked C1 selective accent vs quiet gray)', () => {
     expect(html).toContain('color:#52525B');
   });
 
-  it('returns null (empty markup) when chips list is empty (single-item unsplit order)', () => {
+  it('renders ×1 chip for single-item orders and returns empty markup for cancelled/empty orders', () => {
     const singleItem = deriveUnitBreakdown(
       {
         code: 'delivered_pending_decision',
@@ -455,8 +455,28 @@ describe('UnitChipsC1 (locked C1 selective accent vs quiet gray)', () => {
       },
       'en',
     );
-    expect(singleItem).toEqual([]);
-    expect(renderToStaticMarkup(createElement(UnitChipsC1, { chips: singleItem }))).toBe('');
+    expect(singleItem).toEqual([
+      { kind: 'pending', label: 'Pending', count: 1, text: 'Pending ×1', emphasis: 'accent' },
+    ]);
+    const singleHtml = renderToStaticMarkup(createElement(UnitChipsC1, { chips: singleItem }));
+    expect(singleHtml).toContain('data-c1-chip="pending"');
+    expect(singleHtml).toContain('×1');
+
+    const cancelled = deriveUnitBreakdown(
+      {
+        code: 'cancelled',
+        activeUnits: 0,
+        deliveredUndecidedUnits: 0,
+        activeReturnUnits: 0,
+        inTransitUnits: 0,
+        unshippedUnits: 0,
+        keptUnits: 0,
+        refundedUnits: 0,
+      },
+      'en',
+    );
+    expect(cancelled).toEqual([]);
+    expect(renderToStaticMarkup(createElement(UnitChipsC1, { chips: cancelled }))).toBe('');
   });
 });
 

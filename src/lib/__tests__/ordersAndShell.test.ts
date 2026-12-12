@@ -827,10 +827,11 @@ describe('OrdersView: R3d field pruning, LD1+S1 fixed-column alignment & S5a cou
     expect(delivRow).not.toContain('data-order-card="true"');
     expect(delivRow).not.toContain('data-s5a-countdown="true"');
 
-    // 2. Keep or Return: empty 0-step status column, single-item -> NO unit chips, total_amount=0 -> NO amount, urgent S5a countdown (3d left), NO tracking, NO card
+    // 2. Keep or Return: empty 0-step status column, single-item -> uniform Pending ×1 chip, total_amount=0 -> NO amount, urgent S5a countdown (3d left), NO tracking, NO card
     expect(decideRow).toContain('data-orders-section="keep_or_return" data-status-empty="true"');
     expect(decideRow).not.toContain('data-ld1-stepper="true"');
-    expect(decideRow).not.toContain('data-c1-chips="true"');
+    expect(decideRow).toContain('data-c1-chip="pending"');
+    expect(decideRow).toContain('×1');
     expect(decideRow).not.toContain('data-order-amount="true"');
     expect(decideRow).not.toContain('data-u4b-tracking="true"');
     expect(decideRow).not.toContain('data-order-card="true"');

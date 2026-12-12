@@ -313,11 +313,13 @@ describe('Decided / return-bound items treated as delivered & accurate unit coun
   });
 });
 
-describe('Group 3: deriveUnitBreakdown (Label ×N, Keep not Kept, single-item suppression)', () => {
-  it('emits empty array for single-item unsplit orders and cancelled orders', () => {
+describe('Group 3: deriveUnitBreakdown (Label ×N, Keep not Kept, uniform ×1)', () => {
+  it('emits ×1 chips for single-item orders and empty array only for empty or cancelled orders', () => {
     const order = makeOrder();
     const singleKeep = deriveOrderSummary(order, [makeItem({ decision: 'keep', quantity: 1 })], [], []);
-    expect(deriveUnitBreakdown(singleKeep, 'en')).toEqual([]);
+    expect(deriveUnitBreakdown(singleKeep, 'en')).toEqual([
+      { kind: 'keep', label: 'Keep', count: 1, text: 'Keep ×1', emphasis: 'quiet' },
+    ]);
 
     const singlePending = deriveOrderSummary(
       order,
@@ -325,7 +327,19 @@ describe('Group 3: deriveUnitBreakdown (Label ×N, Keep not Kept, single-item su
       [makeShipment({ shipment_id: 's1', status: 'delivered' })],
       [],
     );
-    expect(deriveUnitBreakdown(singlePending, 'en')).toEqual([]);
+    expect(deriveUnitBreakdown(singlePending, 'en')).toEqual([
+      { kind: 'pending', label: 'Pending', count: 1, text: 'Pending ×1', emphasis: 'accent' },
+    ]);
+
+    const singleReturn = deriveOrderSummary(
+      order,
+      [makeItem({ decision: 'return', return_id: 'r1', quantity: 1 })],
+      [],
+      [makeReturn({ return_id: 'r1', status: 'requested' })],
+    );
+    expect(deriveUnitBreakdown(singleReturn, 'en')).toEqual([
+      { kind: 'return', label: 'Return', count: 1, text: 'Return ×1', emphasis: 'accent' },
+    ]);
 
     const emptyOrder = deriveOrderSummary(order, [], [], []);
     expect(deriveUnitBreakdown(emptyOrder, 'en')).toEqual([]);
@@ -859,7 +873,7 @@ describe('Round 2 adversarial regressions (F1–F5)', () => {
     expect(deriveCompletedOutcome(archivedUndecided, [ret], summaryWithRet)).toBe('mail_return');
   });
 
-  it('F5: suppresses lone redundant chip when activeUnits <= 1 (e.g. 1 active + 1 cancelled item)', () => {
+  it('F5: excludes cancelled units from active breakdown while showing active ×1 chip', () => {
     const order = makeOrder({ order_id: 'o_one_active' });
     const shp = makeShipment({ shipment_id: 's_one', order_id: 'o_one_active', status: 'delivered' });
     const summary = deriveOrderSummary(
@@ -873,6 +887,8 @@ describe('Round 2 adversarial regressions (F1–F5)', () => {
     );
     expect(summary.totalUnits).toBe(2);
     expect(summary.activeUnits).toBe(1);
-    expect(deriveUnitBreakdown(summary, 'en')).toEqual([]);
+    expect(deriveUnitBreakdown(summary, 'en')).toEqual([
+      { kind: 'pending', label: 'Pending', count: 1, text: 'Pending ×1', emphasis: 'accent' },
+    ]);
   });
 });

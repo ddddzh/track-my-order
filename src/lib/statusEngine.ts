@@ -371,7 +371,7 @@ export function deriveOrderSummary(
 }
 
 // ============================================================================
-// Group 3: Unit Breakdown Chips (`Label ×N`, NEVER `Kept`, suppress single-item)
+// Group 3: Unit Breakdown Chips (`Label ×N`, NEVER `Kept`, uniform including ×1)
 // ============================================================================
 
 export interface UnitBreakdownChip {
@@ -384,9 +384,10 @@ export interface UnitBreakdownChip {
 }
 
 /**
- * Derives `Label ×N` unit breakdown chips (`Pending ×3`, `Keep ×1`, `Return ×2`,
- * `Refunded ×3`, `Unshipped ×2`, `In Transit ×3`).
- * Single-item unsplit orders (`activeUnits <= 1` and unsplit) and cancelled orders emit `[]`.
+ * Derives `Label ×N` unit breakdown chips (`Pending ×3`, `Keep ×1`, `Return ×1`,
+ * `Refunded ×3`, `Unshipped ×2`, `In Transit ×1`).
+ * Emits chips uniformly including `×1` so single-item and multi-item rows share the same visual rhythm.
+ * Empty (0 active units) and cancelled orders emit `[]`.
  */
 export function deriveUnitBreakdown(
   summary: Pick<
@@ -415,7 +416,7 @@ export function deriveUnitBreakdown(
   ];
 
   const nonZero = raw.filter((entry) => entry.count > 0);
-  if (summary.activeUnits <= 1 && nonZero.length <= 1) {
+  if (nonZero.length === 0) {
     return [];
   }
 
