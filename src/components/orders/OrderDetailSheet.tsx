@@ -7,7 +7,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
-  Mail,
+  Package,
   Paperclip,
   Pencil,
   Plus,
@@ -25,10 +25,16 @@ import type {
 } from '../../types/domain';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
-import { computeReturnWindow } from '../../lib/returnWindow';
+import { computeReturnWindow, needsReturnAction } from '../../lib/returnWindow';
 import { resolveItemImageUrl } from '../../lib/itemImage';
-import { getOrderDisplayTitle } from '../../lib/orderTitle';
 import { exportOrderToMarkdown } from '../../lib/markdownImporter';
+import {
+  buildEntityMap,
+  resolveOrderMerchant,
+  resolveOrderPaymentCard,
+  resolveReturnCarrier,
+  resolveShipmentCarrier,
+} from '../../lib/google/schema';
 import { deriveOrderSummary, isReturnSettled } from '../../lib/statusEngine';
 import { getReturnNextAction, getShipmentNextAction } from '../../lib/statusTransitions';
 import {
@@ -49,7 +55,10 @@ import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
 import { HairlineBox, HairlineStrip } from '../ui/HairlineStrip';
 import { StatusActionPill } from '../ui/StatusActionPill';
 import { FixedStatusSlots } from '../ui/FixedStatusSlots';
-import { ItemDecisionBadge, OrderStatusBadge, ReturnWindowBadge } from './StatusBadge';
+import { ReturnCountdownS5a } from '../ui/ReturnCountdownS5a';
+import { shouldActivateRowClick, shouldActivateRowKeyDown } from '../ui/RowChevronU2b';
+import { buildCanonicalOrderTitle } from '../views/OrdersView';
+import { ItemDecisionBadge, OrderStatusBadge } from './StatusBadge';
 import { OrderFormSheet } from '../forms/OrderFormSheet';
 import { ItemFormSheet } from '../forms/ItemFormSheet';
 import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
@@ -61,7 +70,153 @@ import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 const HAIRLINE_CARD_SHADOW =
   '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
 
-export function OrderDetailSheet() {
+export interface OrderDetailLifecycleGroups {
+  shipmentMap: Map<string, ShipmentRecord>;
+  shipmentIndexMap: Map<string, number>;
+  unshippedItems: ItemRecord[];
+  unassignedUnshippedUnits: number;
+  activeShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }>;
+  deliveredShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }>;
+  deliveredToDecideItems: ItemRecord[];
+  keptItems: ItemRecord[];
+  unfiledReturnItems: ItemRecord[];
+  activeReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }>;
+  settledReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }>;
+  cancelledItems: ItemRecord[];
+}
+
+/**
+ * Partitions an order's items, shipments, and returns into the 3 detail-sheet macro zones,
+ * strictly aligned with `deriveOrderSummary`:
+ * items already marked `keep`/`return` OR bound in `ReturnItems` (`item.return_id` resolving
+ * to a `ReturnRecord`) are NEVER counted as unshipped.
+ */
+export function deriveOrderDetailLifecycle(
+  items: readonly ItemRecord[],
+  shipments: readonly ShipmentRecord[],
+  returns: readonly ReturnRecord[],
+): OrderDetailLifecycleGroups {
+  const shipmentMap = new Map(shipments.map((s) => [s.shipment_id, s]));
+  const returnMap = new Map(returns.map((r) => [r.return_id, r]));
+
+  const shipmentIndexMap = new Map<string, number>();
+  shipments.forEach((s, idx) => shipmentIndexMap.set(s.shipment_id, idx + 1));
+
+  const allItemsByShipment = new Map<string, ItemRecord[]>();
+  const activeItemsByShipment = new Map<string, ItemRecord[]>();
+  const returnItemsByReturnId = new Map<string, ItemRecord[]>();
+
+  const unshippedItems: ItemRecord[] = [];
+  const deliveredToDecideItems: ItemRecord[] = [];
+  const keptItems: ItemRecord[] = [];
+  const unfiledReturnItems: ItemRecord[] = [];
+  const cancelledItems: ItemRecord[] = [];
+
+  for (const item of items) {
+    if (item.shipment_id && shipmentMap.has(item.shipment_id)) {
+      const allList = allItemsByShipment.get(item.shipment_id) ?? [];
+      allList.push(item);
+      allItemsByShipment.set(item.shipment_id, allList);
+    }
+
+    if (item.decision === 'cancelled') {
+      cancelledItems.push(item);
+      continue;
+    }
+
+    const boundReturn = item.return_id ? returnMap.get(item.return_id) : undefined;
+    const isReturnItem = item.decision === 'return' || Boolean(boundReturn);
+    const isKeepItem = !isReturnItem && item.decision === 'keep';
+
+    if (isReturnItem) {
+      if (boundReturn) {
+        const list = returnItemsByReturnId.get(boundReturn.return_id) ?? [];
+        list.push(item);
+        returnItemsByReturnId.set(boundReturn.return_id, list);
+      } else {
+        unfiledReturnItems.push(item);
+      }
+      continue;
+    }
+
+    if (isKeepItem) {
+      keptItems.push(item);
+      continue;
+    }
+
+    // decision === 'undecided' and NOT bound in any ReturnRecord
+    const shp = item.shipment_id ? shipmentMap.get(item.shipment_id) : undefined;
+    if (!shp) {
+      unshippedItems.push(item);
+    } else if (shp.status === 'delivered') {
+      // Pool all delivered undecided items into the unified "To Decide" card;
+      // item.shipment_id remains untouched so rolling back the shipment pulls them back automatically.
+      deliveredToDecideItems.push(item);
+    } else {
+      const list = activeItemsByShipment.get(shp.shipment_id) ?? [];
+      list.push(item);
+      activeItemsByShipment.set(shp.shipment_id, list);
+    }
+  }
+
+  const activeShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
+  const deliveredShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
+
+  shipments.forEach((shipment, idx) => {
+    const seq = idx + 1;
+    if (shipment.status === 'delivered') {
+      deliveredShipments.push({
+        shipment,
+        seq,
+        items: allItemsByShipment.get(shipment.shipment_id) ?? [],
+      });
+    } else {
+      activeShipments.push({
+        shipment,
+        seq,
+        items: activeItemsByShipment.get(shipment.shipment_id) ?? [],
+      });
+    }
+  });
+
+  const activeReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
+  const settledReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
+  returns.forEach((ret, idx) => {
+    const seq = idx + 1;
+    const rItems = returnItemsByReturnId.get(ret.return_id) ?? [];
+    if (isReturnSettled(ret)) {
+      settledReturnGroups.push({ ret, seq, items: rItems });
+    } else {
+      activeReturnGroups.push({ ret, seq, items: rItems });
+    }
+  });
+
+  const unassignedUnshippedUnits = unshippedItems.reduce(
+    (sum, item) => sum + Math.max(1, Number(item.quantity) || 1),
+    0,
+  );
+
+  return {
+    shipmentMap,
+    shipmentIndexMap,
+    unshippedItems,
+    unassignedUnshippedUnits,
+    activeShipments,
+    deliveredShipments,
+    deliveredToDecideItems,
+    keptItems,
+    unfiledReturnItems,
+    activeReturnGroups,
+    settledReturnGroups,
+    cancelledItems,
+  };
+}
+
+export interface OrderDetailSheetProps {
+  nowMs?: number;
+}
+
+export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
   const { locale, dict, fmt } = useI18n();
   const {
     activeWorkspace,
@@ -124,15 +279,30 @@ export function OrderDetailSheet() {
     if (!snapshot || !selectedOrderId) return null;
     const order = snapshot.orders.find((o) => o.order_id === selectedOrderId);
     if (!order) return null;
+    const entityMap = buildEntityMap(snapshot.entities ?? []);
     const items = snapshot.items.filter((i) => i.order_id === order.order_id);
     const shipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const returns = snapshot.returns.filter((r) => r.order_id === order.order_id);
     const attachments = snapshot.attachments.filter((a) => a.order_id === order.order_id);
     const summary = deriveOrderSummary(order, items, shipments, returns, locale);
-    const windowInfo = computeReturnWindow(order, shipments, undefined, locale);
-    const displayTitle = getOrderDisplayTitle(order, items);
-    return { order, items, shipments, returns, attachments, summary, windowInfo, displayTitle };
-  }, [snapshot, selectedOrderId, locale]);
+    const windowInfo = computeReturnWindow(order, shipments, nowMs, locale);
+    const merchantGroup = resolveOrderMerchant(order, entityMap, dict.app.unknownMerchant);
+    const cardGroup = resolveOrderPaymentCard(order, entityMap, dict.app.unknownCard);
+    const displayTitle = buildCanonicalOrderTitle(order, items, merchantGroup);
+    return {
+      order,
+      items,
+      shipments,
+      returns,
+      attachments,
+      summary,
+      windowInfo,
+      entityMap,
+      merchantGroup,
+      cardGroup,
+      displayTitle,
+    };
+  }, [snapshot, selectedOrderId, locale, nowMs, dict.app.unknownMerchant, dict.app.unknownCard]);
 
   useEffect(() => {
     setSelectedItemIds([]);
@@ -149,109 +319,7 @@ export function OrderDetailSheet() {
   // 3. Returns & Refunds: active + settled returns
   const lifecycleGroups = useMemo(() => {
     if (!data) return null;
-    const { items, shipments, returns } = data;
-    const shipmentMap = new Map(shipments.map((s) => [s.shipment_id, s]));
-    const returnMap = new Map(returns.map((r) => [r.return_id, r]));
-
-    const shipmentIndexMap = new Map<string, number>();
-    shipments.forEach((s, idx) => shipmentIndexMap.set(s.shipment_id, idx + 1));
-
-    const allItemsByShipment = new Map<string, ItemRecord[]>();
-    const activeItemsByShipment = new Map<string, ItemRecord[]>();
-    const returnItemsByReturnId = new Map<string, ItemRecord[]>();
-
-    const unshippedItems: ItemRecord[] = [];
-    const deliveredToDecideItems: ItemRecord[] = [];
-    const keptItems: ItemRecord[] = [];
-    const unfiledReturnItems: ItemRecord[] = [];
-    const cancelledItems: ItemRecord[] = [];
-
-    for (const item of items) {
-      if (item.shipment_id && shipmentMap.has(item.shipment_id)) {
-        const allList = allItemsByShipment.get(item.shipment_id) ?? [];
-        allList.push(item);
-        allItemsByShipment.set(item.shipment_id, allList);
-      }
-
-      if (item.decision === 'cancelled') {
-        cancelledItems.push(item);
-        continue;
-      }
-      if (item.decision === 'keep') {
-        keptItems.push(item);
-        continue;
-      }
-      if (item.decision === 'return') {
-        if (item.return_id && returnMap.has(item.return_id)) {
-          const list = returnItemsByReturnId.get(item.return_id) ?? [];
-          list.push(item);
-          returnItemsByReturnId.set(item.return_id, list);
-        } else {
-          unfiledReturnItems.push(item);
-        }
-        continue;
-      }
-
-      // decision === 'undecided'
-      const shp = item.shipment_id ? shipmentMap.get(item.shipment_id) : undefined;
-      if (!shp) {
-        unshippedItems.push(item);
-      } else if (shp.status === 'delivered') {
-        // Pool all delivered undecided items into the unified "To Decide" card!
-        // item.shipment_id remains untouched so rolling back the shipment pulls them back automatically.
-        deliveredToDecideItems.push(item);
-      } else {
-        const list = activeItemsByShipment.get(shp.shipment_id) ?? [];
-        list.push(item);
-        activeItemsByShipment.set(shp.shipment_id, list);
-      }
-    }
-
-    const activeShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
-    const deliveredShipments: Array<{ shipment: ShipmentRecord; seq: number; items: ItemRecord[] }> = [];
-
-    shipments.forEach((shipment, idx) => {
-      const seq = idx + 1;
-      if (shipment.status === 'delivered') {
-        deliveredShipments.push({
-          shipment,
-          seq,
-          items: allItemsByShipment.get(shipment.shipment_id) ?? [],
-        });
-      } else {
-        activeShipments.push({
-          shipment,
-          seq,
-          items: activeItemsByShipment.get(shipment.shipment_id) ?? [],
-        });
-      }
-    });
-
-    const activeReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
-    const settledReturnGroups: Array<{ ret: ReturnRecord; seq: number; items: ItemRecord[] }> = [];
-    returns.forEach((ret, idx) => {
-      const seq = idx + 1;
-      const rItems = returnItemsByReturnId.get(ret.return_id) ?? [];
-      if (isReturnSettled(ret)) {
-        settledReturnGroups.push({ ret, seq, items: rItems });
-      } else {
-        activeReturnGroups.push({ ret, seq, items: rItems });
-      }
-    });
-
-    return {
-      shipmentMap,
-      shipmentIndexMap,
-      unshippedItems,
-      activeShipments,
-      deliveredShipments,
-      deliveredToDecideItems,
-      keptItems,
-      unfiledReturnItems,
-      activeReturnGroups,
-      settledReturnGroups,
-      cancelledItems,
-    };
+    return deriveOrderDetailLifecycle(data.items, data.shipments, data.returns);
   }, [data]);
 
   // Deep-focus scroll & highlight when jumping from ShipmentDetailSheet / ReturnDetailSheet
@@ -287,10 +355,32 @@ export function OrderDetailSheet() {
 
   if (!activeWorkspace || !snapshot || !data || !lifecycleGroups) return null;
 
-  const { order, items, shipments, returns, attachments, summary, windowInfo, displayTitle } = data;
+  const {
+    order,
+    items,
+    shipments,
+    returns,
+    attachments,
+    summary,
+    windowInfo,
+    entityMap,
+    merchantGroup,
+    cardGroup,
+    displayTitle,
+  } = data;
   const canEdit = activeWorkspace.canEdit;
   const allDbItems = snapshot.items;
   const d = dict.detail;
+
+  const getCanonicalShipmentCarrier = (shp: ShipmentRecord): string => {
+    const resolved = resolveShipmentCarrier(shp, entityMap);
+    return resolved.groupKey !== 'unknown' ? resolved.displayName : '';
+  };
+
+  const getCanonicalReturnCarrier = (ret: ReturnRecord): string => {
+    const resolved = resolveReturnCarrier(ret, entityMap);
+    return resolved.groupKey !== 'unknown' ? resolved.displayName : '';
+  };
 
   const getOriginShipmentTag = (shipmentId: string): string => {
     if (!shipmentId) return '';
@@ -299,7 +389,7 @@ export function OrderDetailSheet() {
     const seq = lifecycleGroups.shipmentIndexMap.get(shipmentId);
     const custom = getCustomShipmentLabel(shp);
     if (custom) return seq ? `#${seq} ${custom}` : custom;
-    return [seq ? `#${seq}` : '', shp.carrier].filter(Boolean).join(' ');
+    return [seq ? `#${seq}` : '', getCanonicalShipmentCarrier(shp)].filter(Boolean).join(' ');
   };
 
   const handleClose = () => {
@@ -331,7 +421,25 @@ export function OrderDetailSheet() {
 
   const copyMarkdownBackup = async () => {
     try {
-      const md = exportOrderToMarkdown(order, items, shipments, returns);
+      const canonicalOrder = {
+        ...order,
+        merchant: merchantGroup.groupKey !== 'unknown' ? merchantGroup.displayName : order.merchant,
+        card: cardGroup.groupKey !== 'unknown' ? cardGroup.displayName : order.card,
+      };
+      const canonicalShipments = shipments.map((s) => ({
+        ...s,
+        carrier: getCanonicalShipmentCarrier(s) || s.carrier,
+      }));
+      const canonicalReturns = returns.map((r) => ({
+        ...r,
+        carrier: getCanonicalReturnCarrier(r) || r.carrier,
+      }));
+      const md = exportOrderToMarkdown(
+        canonicalOrder,
+        items,
+        canonicalShipments,
+        canonicalReturns,
+      );
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
       setTimeout(() => setCopiedMd(false), 1800);
@@ -365,10 +473,6 @@ export function OrderDetailSheet() {
       setReturnTransition({ ret, dialogKind: action.dialog });
     }
   };
-
-  const unshippedItemIds = items
-    .filter((i) => !i.shipment_id && i.decision !== 'cancelled')
-    .map((i) => i.item_id);
 
   const selectedDecideIds = selectedItemIds.filter((id) =>
     lifecycleGroups.deliveredToDecideItems.some((it) => it.item_id === id),
@@ -502,7 +606,7 @@ export function OrderDetailSheet() {
               <TrackingLinkWithCopy
                 seq={seq}
                 customLabel={customLabel}
-                carrier={shipment.carrier}
+                carrier={getCanonicalShipmentCarrier(shipment)}
                 trackingNumber={shipment.tracking_number}
                 trackingUrl={shipment.tracking_url}
                 linkColor={theme.accentText}
@@ -581,7 +685,10 @@ export function OrderDetailSheet() {
     const theme = SHIPMENT_STAGE_THEMES.delivered;
     const customLabel = getCustomShipmentLabel(shipment);
     const expanded = Boolean(expandedDeliveredIds[shipment.shipment_id]);
-    const totalUnits = parcelItems.reduce((sum, i) => sum + i.quantity, 0);
+    const totalUnits = parcelItems.reduce(
+      (sum, i) => sum + Math.max(1, Number(i.quantity) || 1),
+      0,
+    );
     const focusKey = `shipment:${shipment.shipment_id}`;
     const isHighlighted = highlightedKey === focusKey;
 
@@ -597,9 +704,13 @@ export function OrderDetailSheet() {
         <div
           role="button"
           tabIndex={0}
-          onClick={() => toggleDeliveredExpand(shipment.shipment_id)}
+          onClick={(e) => {
+            if (shouldActivateRowClick(e)) {
+              toggleDeliveredExpand(shipment.shipment_id);
+            }
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (shouldActivateRowKeyDown(e)) {
               e.preventDefault();
               toggleDeliveredExpand(shipment.shipment_id);
             }
@@ -610,7 +721,7 @@ export function OrderDetailSheet() {
             <TrackingLinkWithCopy
               seq={seq}
               customLabel={customLabel}
-              carrier={shipment.carrier}
+              carrier={getCanonicalShipmentCarrier(shipment)}
               trackingNumber={shipment.tracking_number}
               trackingUrl={shipment.tracking_url}
               linkColor="#3A3A3C"
@@ -737,7 +848,7 @@ export function OrderDetailSheet() {
                     {ret.return_method === 'in_store' ? (
                       <Store className="h-3.5 w-3.5 text-[#5B21B6]" />
                     ) : (
-                      <Mail className="h-3.5 w-3.5 text-[#5B21B6]" />
+                      <Package className="h-3.5 w-3.5 text-[#5B21B6]" />
                     )}
                     {ret.return_method === 'in_store'
                       ? dict.status.returnMethod.in_store
@@ -752,7 +863,7 @@ export function OrderDetailSheet() {
               />
               {ret.return_method === 'mail' && (ret.tracking_number || ret.tracking_url) && (
                 <TrackingLinkWithCopy
-                  carrier={ret.carrier}
+                  carrier={getCanonicalReturnCarrier(ret)}
                   trackingNumber={ret.tracking_number}
                   trackingUrl={ret.tracking_url}
                   linkColor={ZONE_RAILS.returns.accent}
@@ -876,7 +987,7 @@ export function OrderDetailSheet() {
   const deliveredSlots = [
     {
       label: d.slotToDecide,
-      count: lifecycleGroups.deliveredToDecideItems.reduce((s, i) => s + i.quantity, 0),
+      count: summary.deliveredUndecidedUnits,
       bg: DECIDE_THEME.pillBg,
       text: DECIDE_THEME.pillText,
     },
@@ -1044,7 +1155,7 @@ export function OrderDetailSheet() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <OrderStatusBadge code={summary.code} label={summary.label} />
-                {!summary.isSettled && <ReturnWindowBadge info={windowInfo} />}
+                <ReturnCountdownS5a windowInfo={windowInfo} summary={summary} />
               </div>
               <span className="text-[20px] font-bold tabular-nums tracking-tight text-[#1C1C1E]">
                 {formatUsd(order.total_amount)}
@@ -1074,8 +1185,8 @@ export function OrderDetailSheet() {
               </div>
               <div className="flex items-center gap-1.5">
                 <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#8E8E93]" />
-                <span className="truncate text-[#1C1C1E]">
-                  {order.card || dict.app.unknownCard}
+                <span data-detail-payment-card="true" className="truncate text-[#1C1C1E]">
+                  {cardGroup.displayName}
                 </span>
               </div>
             </div>
@@ -1086,27 +1197,30 @@ export function OrderDetailSheet() {
               </p>
             )}
 
-            {windowInfo.hasWindow && (
-              <div
-                className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px] ${
-                  windowInfo.urgency === 'expired'
-                    ? 'bg-[#FF3B30]/10 text-[#D70015]'
-                    : windowInfo.urgency === 'urgent'
-                      ? 'bg-[#FF9500]/12 text-[#9E5200]'
-                      : 'bg-[#F2F2F7] text-[#48484A]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Clock className="h-3.5 w-3.5 shrink-0" />
-                  {windowInfo.summaryText}
-                </span>
-                {windowInfo.reminderDate && (
-                  <span className="tabular-nums text-[11px] opacity-80">
-                    {fmt(dict.returnWindow.reminderPrefix, { date: windowInfo.reminderDate })}
+            {windowInfo.hasWindow &&
+              (needsReturnAction(summary) ||
+                (!summary.isSettled && windowInfo.urgency === 'pending_anchor')) && (
+                <div
+                  data-detail-window-banner="true"
+                  className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[12px] ${
+                    windowInfo.urgency === 'expired'
+                      ? 'bg-[#FF3B30]/10 text-[#D70015]'
+                      : windowInfo.urgency === 'urgent'
+                        ? 'bg-[#FF9500]/12 text-[#9E5200]'
+                        : 'bg-[#F2F2F7] text-[#48484A]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                    {windowInfo.summaryText}
                   </span>
-                )}
-              </div>
-            )}
+                  {windowInfo.reminderDate && (
+                    <span className="tabular-nums text-[11px] opacity-80">
+                      {fmt(dict.returnWindow.reminderPrefix, { date: windowInfo.reminderDate })}
+                    </span>
+                  )}
+                </div>
+              )}
           </section>
 
           {/* Quick Actions Bar */}
@@ -1127,9 +1241,12 @@ export function OrderDetailSheet() {
               >
                 <Truck className="h-4 w-4" />
                 {d.addShipment}
-                {unshippedItemIds.length > 0 && (
-                  <span className="rounded-full bg-[#007AFF] px-1.5 text-[10px] text-white">
-                    {summary.unshippedUnits}
+                {lifecycleGroups.unassignedUnshippedUnits > 0 && (
+                  <span
+                    data-detail-unshipped-badge="true"
+                    className="rounded-full bg-[#007AFF] px-1.5 text-[10px] text-white"
+                  >
+                    {lifecycleGroups.unassignedUnshippedUnits}
                   </span>
                 )}
               </button>
@@ -1242,10 +1359,7 @@ export function OrderDetailSheet() {
                               </span>,
                               <span className="text-[11.5px] font-medium tabular-nums text-[#52525B]">
                                 {fmt(dict.inbox.itemsCount, {
-                                  count: lifecycleGroups.unshippedItems.reduce(
-                                    (s, i) => s + i.quantity,
-                                    0,
-                                  ),
+                                  count: lifecycleGroups.unassignedUnshippedUnits,
                                 })}
                               </span>,
                             ]}

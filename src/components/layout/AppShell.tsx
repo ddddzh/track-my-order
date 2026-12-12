@@ -1,7 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import {
   CheckCircle2,
-  CreditCard,
   FileDown,
   Inbox,
   Lock,
@@ -14,9 +13,11 @@ import {
 import { buildActionInbox } from '../../lib/statusEngine';
 import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
-import { useAppStore, type ActiveTab } from '../../store/useAppStore';
+import { useAppStore } from '../../store/useAppStore';
 
-export function AppShell({ children }: { children: ReactNode }) {
+export type ShellNavTab = 'inbox' | 'orders' | 'settings';
+
+export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: number }) {
   const { locale, dict } = useI18n();
   const {
     activeTab,
@@ -34,35 +35,32 @@ export function AppShell({ children }: { children: ReactNode }) {
   } = useAppStore();
 
   const counts = useMemo(() => {
-    if (!snapshot) return { inbox: 0, urgent: 0, orders: 0, refunds: 0 };
+    if (!snapshot) return { inbox: 0, hasUrgent: false, orders: 0 };
     const inbox = buildActionInbox(
       snapshot.orders,
       snapshot.items,
       snapshot.shipments,
       snapshot.returns,
-      Date.now(),
+      nowMs ?? Date.now(),
       locale,
+      snapshot.entities,
     );
-    const totalInbox =
-      inbox.returnWindowAlerts.length +
-      inbox.pendingDecisionOrders.length +
-      inbox.inTransitShipments.length +
-      inbox.pendingDropoffReturns.length +
-      inbox.awaitingRefundReturns.length;
     return {
-      inbox: totalInbox,
-      urgent: inbox.returnWindowAlerts.length,
+      inbox: inbox.badgeCount,
+      hasUrgent: inbox.hasUrgent,
       orders: snapshot.orders.length,
-      refunds: inbox.awaitingRefundReturns.length + inbox.pendingDropoffReturns.length,
     };
-  }, [snapshot, locale]);
+  }, [snapshot, locale, nowMs]);
 
   if (!activeWorkspace) {
     return <>{children}</>;
   }
 
+  const effectiveTab: ShellNavTab =
+    activeTab === 'orders' || activeTab === 'settings' ? activeTab : 'inbox';
+
   const navItems: Array<{
-    id: ActiveTab;
+    id: ShellNavTab;
     label: string;
     mobileLabel: string;
     icon: typeof Inbox;
@@ -75,7 +73,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       mobileLabel: dict.nav.inboxShort,
       icon: Inbox,
       badge: counts.inbox,
-      badgeUrgent: counts.urgent > 0,
+      badgeUrgent: counts.hasUrgent,
     },
     {
       id: 'orders',
@@ -85,13 +83,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       badge: counts.orders,
     },
     {
-      id: 'refunds',
-      label: dict.nav.refunds,
-      mobileLabel: dict.nav.refundsShort,
-      icon: CreditCard,
-      badge: counts.refunds,
-    },
-    {
       id: 'settings',
       label: dict.nav.settings,
       mobileLabel: dict.nav.settingsShort,
@@ -99,7 +90,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     },
   ];
 
-  const pageTitle = navItems.find((n) => n.id === activeTab)?.label ?? dict.app.name;
+  const pageTitle = navItems.find((n) => n.id === effectiveTab)?.label ?? dict.app.name;
   const workspaceDisplayName = getWorkspaceDisplayName(activeWorkspace);
 
   return (
@@ -144,13 +135,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <nav className="flex-1 space-y-0.5 px-3 py-2">
+        <nav aria-label="Primary" className="flex-1 space-y-0.5 px-3 py-2">
           {navItems.map(({ id, label, icon: Icon, badge, badgeUrgent }) => {
-            const active = activeTab === id;
+            const active = effectiveTab === id;
             return (
               <button
                 key={id}
                 type="button"
+                data-nav-tab={id}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveTab(id)}
                 className={`flex w-full items-center justify-between rounded-[11px] px-3 py-2.5 text-[14px] font-medium transition ${
                   active
@@ -161,11 +154,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="flex items-center gap-2.5">
                   <Icon
                     className={`h-[18px] w-[18px] ${active ? 'text-[#007AFF]' : 'text-[#8E8E93]'}`}
+                    aria-hidden="true"
                   />
                   {label}
                 </span>
                 {badge !== undefined && badge > 0 && (
                   <span
+                    data-nav-badge={id}
+                    data-nav-badge-urgent={badgeUrgent ? 'true' : 'false'}
                     className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                       badgeUrgent
                         ? 'bg-[#FF3B30] text-white'
@@ -285,23 +281,34 @@ export function AppShell({ children }: { children: ReactNode }) {
           {children}
         </main>
 
-        <nav className="ios-glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/[0.08] lg:hidden">
-          <div className="grid h-[54px] grid-cols-4">
+        <nav
+          aria-label="Mobile navigation"
+          className="ios-glass pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/[0.08] lg:hidden"
+        >
+          <div className="grid h-[54px] grid-cols-3">
             {navItems.map(({ id, mobileLabel, icon: Icon, badge, badgeUrgent }) => {
-              const active = activeTab === id;
+              const active = effectiveTab === id;
               return (
                 <button
                   key={id}
                   type="button"
+                  data-mobile-nav-tab={id}
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => setActiveTab(id)}
                   className={`relative flex flex-col items-center justify-center gap-0.5 transition active:opacity-70 ${
                     active ? 'text-[#007AFF]' : 'text-[#8E8E93]'
                   }`}
                 >
                   <div className="relative">
-                    <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2.2 : 1.8} />
+                    <Icon
+                      className="h-[22px] w-[22px]"
+                      strokeWidth={active ? 2.2 : 1.8}
+                      aria-hidden="true"
+                    />
                     {badge !== undefined && badge > 0 && id !== 'orders' && (
                       <span
+                        data-mobile-nav-badge={id}
+                        data-mobile-nav-badge-urgent={badgeUrgent ? 'true' : 'false'}
                         className={`absolute -right-2.5 -top-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold tabular-nums text-white ${
                           badgeUrgent ? 'bg-[#FF3B30]' : 'bg-[#007AFF]'
                         }`}
