@@ -8,7 +8,13 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import type { ReturnStatus } from '../../types/domain';
+import type { EntityCandidate, ReturnStatus } from '../../types/domain';
+import {
+  buildEntityMap,
+  getEntityCandidates,
+  normalizeEntityName,
+  resolveOrderMerchant,
+} from '../../lib/google/schema';
 import { formatUsd } from '../../lib/id';
 import {
   parseMarkdownOrders,
@@ -60,20 +66,57 @@ https://www.fedex.com/wtrk/track/?tracknumbers=383162322307&locale=en_US
 ## Delivery Date
 2026-0`;
 
-function findSimilarCard(card: string, savedCards: string[]): string | null {
-  const c = card.trim();
-  if (!c || savedCards.includes(c)) return null;
-  const digits = c.match(/\d{4}$/)?.[0];
+/**
+ * Finds an active canonical payment card name to unify an imported card string against:
+ * matches normalized text variants (casing/spacing) or trailing 4-digit card numbers.
+ */
+export function findCanonicalCardSuggestion(
+  card: string,
+  cardCandidates: readonly EntityCandidate[],
+): string | null {
+  const clean = card.trim();
+  if (!clean) return null;
+  const activeCards = cardCandidates.filter((c) => c.status === 'active');
+  if (activeCards.some((c) => c.name === clean)) return null;
+
+  const norm = normalizeEntityName(clean);
+  const normMatch = activeCards.find(
+    (c) => normalizeEntityName(c.normalized_name || c.name) === norm,
+  );
+  if (normMatch && normMatch.name !== clean) {
+    return normMatch.name;
+  }
+
+  const digits = clean.match(/\d{4}$/)?.[0];
   if (digits) {
-    const match = savedCards.find((s) => s.includes(digits) && s !== c);
-    if (match) return match;
+    const digitMatch = activeCards.find((c) => c.name.includes(digits) && c.name !== clean);
+    if (digitMatch) return digitMatch.name;
   }
   return null;
 }
 
+/**
+ * Resolves a parsed merchant string against active canonical catalog merchants for preview & duplicate detection.
+ */
+export function resolveCanonicalMerchantName(
+  rawMerchant: string,
+  merchantCandidates: readonly EntityCandidate[],
+): string {
+  const clean = rawMerchant.trim();
+  if (!clean) return '';
+  const norm = normalizeEntityName(clean);
+  const match = merchantCandidates.find(
+    (c) =>
+      c.status === 'active' &&
+      normalizeEntityName(c.normalized_name || c.name) === norm,
+  );
+  return match ? match.name : clean;
+}
+
 export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps) {
   const { locale, dict, fmt } = useI18n();
-  const { snapshot, busyMessage, importMarkdownOrders } = useAppStore();
+  const { activeWorkspace, snapshot, busyMessage, importMarkdownOrders } = useAppStore();
+  const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const [rawText, setRawText] = useState('');
   const [excludedIndexes, setExcludedIndexes] = useState<Record<number, boolean>>({});
   const [cardOverrides, setCardOverrides] = useState<Record<number, string>>({});
@@ -97,26 +140,39 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
     return parseMarkdownOrders(rawText);
   }, [rawText, locale]);
 
+  const merchantCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'merchant') : []),
+    [snapshot],
+  );
+  const cardCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'payment_card') : []),
+    [snapshot],
+  );
+
   const existingOrderKeys = useMemo(() => {
     const set = new Set<string>();
+    const entityMap = buildEntityMap(snapshot?.entities ?? []);
     for (const o of snapshot?.orders ?? []) {
-      if (o.merchant && o.order_number) {
-        set.add(`${o.merchant.trim().toLowerCase()}||${o.order_number.trim().toLowerCase()}`);
+      const canonicalMerchant = resolveOrderMerchant(o, entityMap).displayName;
+      if (canonicalMerchant && o.order_number) {
+        set.add(
+          `${normalizeEntityName(canonicalMerchant)}||${o.order_number.trim().toLowerCase()}`,
+        );
       }
     }
     return set;
-  }, [snapshot?.orders]);
-
-  const savedCards = snapshot?.meta.saved_cards ?? [];
+  }, [snapshot?.orders, snapshot?.entities]);
 
   const finalOrdersToImport = useMemo<ParsedMarkdownOrder[]>(() => {
     return parsedOrders
       .map((order, idx) => {
         if (excludedIndexes[idx]) return null;
         const overriddenCard = cardOverrides[idx] ?? order.card;
+        const canonicalMerchant = resolveCanonicalMerchantName(order.merchant, merchantCandidates);
         const overriddenRetStatus = returnStatusOverrides[idx];
         return {
           ...order,
+          merchant: canonicalMerchant || order.merchant,
           card: overriddenCard,
           returns: overriddenRetStatus
             ? order.returns.map((r) => ({ ...r, status: overriddenRetStatus }))
@@ -124,7 +180,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
         };
       })
       .filter((o): o is ParsedMarkdownOrder => o !== null);
-  }, [parsedOrders, excludedIndexes, cardOverrides, returnStatusOverrides]);
+  }, [parsedOrders, excludedIndexes, cardOverrides, returnStatusOverrides, merchantCandidates]);
 
   const handleLoadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -135,7 +191,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
   };
 
   const handleImport = async () => {
-    if (finalOrdersToImport.length === 0) return;
+    if (!canEdit || finalOrdersToImport.length === 0) return;
     const count = await importMarkdownOrders(finalOrdersToImport);
     if (count > 0) onClose();
   };
@@ -164,7 +220,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
           </button>
           <button
             type="button"
-            disabled={finalOrdersToImport.length === 0 || Boolean(busyMessage)}
+            disabled={!canEdit || finalOrdersToImport.length === 0 || Boolean(busyMessage)}
             onClick={handleImport}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
@@ -191,7 +247,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2.5 py-1 text-[12px] font-semibold text-[#007AFF]"
               >
-                <Upload className="h-3 w-3" />
+                <Upload className="h-3 w-3" aria-hidden="true" />
                 {f.pickFiles}
               </button>
               <button
@@ -199,7 +255,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                 onClick={() => setRawText(SAMPLE_NOTE)}
                 className="inline-flex items-center gap-1 rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-medium text-[#48484A] hover:bg-[#E5E5EA]"
               >
-                <FileText className="h-3 w-3" />
+                <FileText className="h-3 w-3" aria-hidden="true" />
                 {f.loadSample}
               </button>
               <input
@@ -234,17 +290,21 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
         {parsedOrders.length > 0 && (
           <section className="space-y-3">
             <div className="flex items-center gap-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#007AFF]">
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{fmt(f.previewHeader, { count: parsedOrders.length })}</span>
             </div>
 
             {parsedOrders.map((order, idx) => {
-              const dupKey = `${order.merchant.toLowerCase()}||${order.order_number.toLowerCase()}`;
+              const canonicalMerchant = resolveCanonicalMerchantName(
+                order.merchant,
+                merchantCandidates,
+              );
+              const dupKey = `${normalizeEntityName(canonicalMerchant || order.merchant)}||${order.order_number.trim().toLowerCase()}`;
               const isDuplicate = Boolean(order.order_number && existingOrderKeys.has(dupKey));
               const excluded = Boolean(excludedIndexes[idx]);
               const expanded = Boolean(expandedIndexes[idx]);
               const effectiveCard = cardOverrides[idx] ?? order.card;
-              const similarCard = findSimilarCard(effectiveCard, savedCards);
+              const similarCard = findCanonicalCardSuggestion(effectiveCard, cardCandidates);
               const totalUnits = order.items.reduce((s, i) => s + i.quantity, 0);
               const unshippedCount = order.items
                 .filter((i) => !i.shipmentTempId)
@@ -267,14 +327,14 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                           : 'border-[#C7C7CC] bg-white'
                       }`}
                     >
-                      {!excluded && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                      {!excluded && <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />}
                     </button>
 
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[15px] font-bold text-[#1C1C1E]">
-                            {order.merchant}
+                            {canonicalMerchant || order.merchant}
                           </span>
                           {order.order_number && (
                             <span className="rounded bg-[#F2F2F7] px-1.5 py-0.5 font-mono text-[11px] text-[#48484A]">
@@ -283,7 +343,7 @@ export function MarkdownImportSheet({ open, onClose }: MarkdownImportSheetProps)
                           )}
                           {isDuplicate && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9500]/15 px-2 py-0.5 text-[11px] font-semibold text-[#B25E00]">
-                              <AlertTriangle className="h-3 w-3" />
+                              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                               {f.duplicateBadge}
                             </span>
                           )}

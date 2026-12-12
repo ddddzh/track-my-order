@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ImagePlus, Plus, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import type { OrderRecord, OrderStatusOverride, ReturnWindowAnchor } from '../../types/domain';
 import { addDaysToIsoDate, isValidIsoDate } from '../../lib/returnWindow';
+import {
+  getEntityCandidates,
+  resolveOrderMerchant,
+  resolveOrderPaymentCard,
+} from '../../lib/google/schema';
 import { parseSizeTokens, splitVariantAndSku } from '../../lib/itemParser';
 import { generateOrderTitle } from '../../lib/orderTitle';
 import { todayDateString } from '../../lib/id';
@@ -10,6 +15,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
+import { MetadataCombobox } from '../ui/MetadataCombobox';
 
 interface OrderFormSheetProps {
   open: boolean;
@@ -43,34 +49,85 @@ function emptyGroup(): DraftItemGroup {
 
 export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetProps) {
   const { dict, fmt } = useI18n();
-  const { snapshot, busyMessage, addOrder, updateOrder, uploadItemImage } = useAppStore();
+  const { activeWorkspace, snapshot, busyMessage, addOrder, updateOrder, uploadItemImage } =
+    useAppStore();
+  const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
   const groupFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [merchant, setMerchant] = useState('');
-  const [title, setTitle] = useState('');
-  const [orderNumber, setOrderNumber] = useState('');
-  const [orderDate, setOrderDate] = useState(todayDateString());
-  const [totalAmount, setTotalAmount] = useState('');
-  const [card, setCard] = useState('');
-  const [returnWindowDays, setReturnWindowDays] = useState('');
-  const [returnWindowAnchor, setReturnWindowAnchor] = useState<ReturnWindowAnchor>('delivery');
-  const [returnDeadline, setReturnDeadline] = useState('');
-  const [statusOverride, setStatusOverride] = useState<OrderStatusOverride>('');
-  const [notes, setNotes] = useState('');
+  const merchantCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'merchant') : []),
+    [snapshot],
+  );
+  const cardCandidates = useMemo(
+    () => (snapshot ? getEntityCandidates(snapshot, 'payment_card') : []),
+    [snapshot],
+  );
+  const defaultActiveCard = useMemo(
+    () => cardCandidates.find((c) => c.status === 'active') ?? null,
+    [cardCandidates],
+  );
+
+  const initialMerchant = editingOrder
+    ? resolveOrderMerchant(editingOrder, snapshot?.entities ?? [])
+    : null;
+  const initialCard = editingOrder
+    ? resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? [])
+    : null;
+
+  const [merchant, setMerchant] = useState(
+    () => initialMerchant?.displayName || editingOrder?.merchant || '',
+  );
+  const [merchantId, setMerchantId] = useState(
+    () => initialMerchant?.entityId || editingOrder?.merchant_id || '',
+  );
+  const [title, setTitle] = useState(() => editingOrder?.title || '');
+  const [orderNumber, setOrderNumber] = useState(() => editingOrder?.order_number || '');
+  const [orderDate, setOrderDate] = useState(() => editingOrder?.order_date || todayDateString());
+  const [totalAmount, setTotalAmount] = useState(() =>
+    editingOrder && editingOrder.total_amount !== null ? String(editingOrder.total_amount) : '',
+  );
+  const [card, setCard] = useState(
+    () => initialCard?.displayName || editingOrder?.card || (!editingOrder ? defaultActiveCard?.name ?? '' : ''),
+  );
+  const [paymentCardId, setPaymentCardId] = useState(
+    () =>
+      initialCard?.entityId ||
+      editingOrder?.payment_card_id ||
+      (!editingOrder ? defaultActiveCard?.entity_id ?? '' : ''),
+  );
+  const [returnWindowDays, setReturnWindowDays] = useState(() =>
+    editingOrder
+      ? editingOrder.return_window_days !== null
+        ? String(editingOrder.return_window_days)
+        : ''
+      : '30',
+  );
+  const [returnWindowAnchor, setReturnWindowAnchor] = useState<ReturnWindowAnchor>(() =>
+    editingOrder ? editingOrder.return_window_anchor || '' : 'delivery',
+  );
+  const [returnDeadline, setReturnDeadline] = useState(() => editingOrder?.return_deadline || '');
+  const [statusOverride, setStatusOverride] = useState<OrderStatusOverride>(
+    () => editingOrder?.status_override || '',
+  );
+  const [notes, setNotes] = useState(() => editingOrder?.notes || '');
   const [groups, setGroups] = useState<DraftItemGroup[]>([emptyGroup()]);
 
   useEffect(() => {
     if (!open) return;
     if (editingOrder) {
-      setMerchant(editingOrder.merchant);
+      const resolvedMerchant = resolveOrderMerchant(editingOrder, snapshot?.entities ?? []);
+      const resolvedCard = resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? []);
+      setMerchant(resolvedMerchant.displayName || editingOrder.merchant);
+      setMerchantId(resolvedMerchant.entityId || editingOrder.merchant_id || '');
       setTitle(editingOrder.title || '');
       setOrderNumber(editingOrder.order_number);
       setOrderDate(editingOrder.order_date);
       setTotalAmount(
         editingOrder.total_amount !== null ? String(editingOrder.total_amount) : '',
       );
-      setCard(editingOrder.card);
+      setCard(resolvedCard.displayName || editingOrder.card);
+      setPaymentCardId(resolvedCard.entityId || editingOrder.payment_card_id || '');
       setReturnWindowDays(
         editingOrder.return_window_days !== null ? String(editingOrder.return_window_days) : '',
       );
@@ -80,11 +137,13 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       setNotes(editingOrder.notes);
     } else {
       setMerchant('');
+      setMerchantId('');
       setTitle('');
       setOrderNumber('');
       setOrderDate(todayDateString());
       setTotalAmount('');
-      setCard(snapshot?.meta.saved_cards[0] ?? '');
+      setCard(defaultActiveCard?.name ?? '');
+      setPaymentCardId(defaultActiveCard?.entity_id ?? '');
       setReturnWindowDays('30');
       setReturnWindowAnchor('delivery');
       setReturnDeadline('');
@@ -92,7 +151,8 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       setNotes('');
       setGroups([emptyGroup()]);
     }
-  }, [open, editingOrder, snapshot?.meta.saved_cards]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingOrder?.order_id]);
 
   const expandedItems = useMemo<NewItemInput[]>(() => {
     const out: NewItemInput[] = [];
@@ -153,7 +213,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!merchant.trim()) return;
+    if (!canEdit || !merchant.trim()) return;
 
     const cleanedAmount = totalAmount.replace(/[$,\s]/g, '');
     const parsedAmount = cleanedAmount ? Number(cleanedAmount) : null;
@@ -162,11 +222,13 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     if (editingOrder) {
       await updateOrder(editingOrder.order_id, {
         merchant,
+        merchant_id: merchantId,
         title,
         order_number: orderNumber,
         order_date: orderDate,
         total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
         card,
+        payment_card_id: paymentCardId,
         status_override: statusOverride,
         return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
         return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
@@ -179,11 +241,13 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
 
     const createdId = await addOrder({
       merchant,
+      merchant_id: merchantId,
       title,
       order_number: orderNumber,
       order_date: orderDate,
       total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
       card,
+      payment_card_id: paymentCardId,
       return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
       return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
       return_deadline: returnDeadline,
@@ -197,8 +261,6 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     setGroups((prev) => prev.map((g) => (g.key === key ? { ...g, ...patch } : g)));
   };
 
-  const savedMerchants = snapshot?.meta.saved_merchants ?? [];
-  const savedCards = snapshot?.meta.saved_cards ?? [];
   const f = dict.forms.order;
 
   return (
@@ -207,7 +269,9 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       onClose={onClose}
       title={editingOrder ? f.editTitle : f.createTitle}
       subtitle={
-        editingOrder ? `${editingOrder.merchant} · ${editingOrder.order_number}` : f.createSub
+        editingOrder
+          ? `${initialMerchant?.displayName || editingOrder.merchant} · ${editingOrder.order_number}`
+          : f.createSub
       }
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -221,7 +285,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
           <button
             type="submit"
             form="order-form"
-            disabled={!merchant.trim() || Boolean(busyMessage)}
+            disabled={!canEdit || !merchant.trim() || Boolean(busyMessage)}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
             {editingOrder
@@ -242,40 +306,26 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
             {f.secBasic}
           </h3>
-          <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+          <div className="ios-card divide-y divide-black/[0.07] overflow-visible">
             <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">
-                {f.merchantLabel}
-              </label>
-              <input
-                type="text"
-                required
+              <MetadataCombobox
+                entityType="merchant"
+                label={f.merchantLabel}
                 value={merchant}
-                onChange={(e) => setMerchant(e.target.value)}
+                entityId={merchantId}
+                candidates={merchantCandidates}
                 placeholder={f.merchantPlaceholder}
-                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                required
+                disabled={!canEdit}
+                testId="order-merchant-combobox"
+                onChange={({ name, entityId }) => {
+                  setMerchant(name);
+                  setMerchantId(entityId);
+                }}
               />
-              {savedMerchants.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {savedMerchants.slice(0, 6).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMerchant(m)}
-                      className={`rounded-full px-2.5 py-0.5 text-[12px] transition ${
-                        merchant === m
-                          ? 'bg-[#007AFF] text-white'
-                          : 'bg-[#F2F2F7] text-[#3A3A3C] hover:bg-[#E5E5EA]'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
 
-            <div className="p-3.5">
+            <div className="p-3.5" data-order-title-block="true">
               <div className="flex items-center justify-between gap-2">
                 <label className="block text-[12px] font-medium text-[#8E8E93]">
                   {f.titleLabel}
@@ -304,6 +354,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
               </div>
               <input
                 type="text"
+                data-order-title-input="true"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={merchant.trim() ? autoGeneratedTitle : f.titlePlaceholder}
@@ -343,96 +394,38 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             </div>
 
             <div className="p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {f.titleLabel}
-                </label>
-                <div className="flex items-center gap-2">
-                  {!title.trim() && autoGeneratedTitle && merchant.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => setTitle(autoGeneratedTitle)}
-                      className="text-[11px] font-semibold text-[#007AFF] hover:underline"
-                    >
-                      {f.titleUseAutoBtn}
-                    </button>
-                  )}
-                  {title.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => setTitle('')}
-                      className="inline-flex items-center gap-1 rounded-full bg-[#F2F2F7] px-2 py-0.5 text-[11px] font-semibold text-[#48484A] hover:bg-[#E5E5EA]"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {f.titleResetBtn}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={merchant.trim() ? autoGeneratedTitle : f.titlePlaceholder}
-                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#AEAEB2] focus:outline-none"
-              />
-              {!title.trim() && merchant.trim() && (
-                <p className="mt-1 truncate text-[11px] text-[#8E8E93]">
-                  {fmt(f.titleAutoPreview, { title: autoGeneratedTitle })}
-                </p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 divide-y divide-black/[0.07] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-              <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {f.totalUsdLabel}
-                </label>
-                <div className="mt-1 flex items-center gap-1">
-                  <span className="text-[#8E8E93]">$</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={totalAmount}
-                    onChange={(e) => setTotalAmount(e.target.value)}
-                    placeholder="629.11"
-                    className="w-full bg-transparent tabular-nums text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {f.cardLabel}
-                </label>
+              <label className="block text-[12px] font-medium text-[#8E8E93]">
+                {f.totalUsdLabel}
+              </label>
+              <div className="mt-1 flex items-center gap-1">
+                <span className="text-[#8E8E93]">$</span>
                 <input
                   type="text"
-                  value={card}
-                  onChange={(e) => setCard(e.target.value)}
-                  placeholder="PPG Amex Platinum 1003"
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+                  inputMode="decimal"
+                  value={totalAmount}
+                  onChange={(e) => setTotalAmount(e.target.value)}
+                  placeholder="629.11"
+                  className="w-full bg-transparent tabular-nums text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
                 />
               </div>
             </div>
 
-            {savedCards.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 bg-[#FAFAFC] px-3.5 py-2.5">
-                <span className="text-[11px] text-[#8E8E93]">{f.savedCardsLabel}</span>
-                {savedCards.slice(0, 6).map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setCard(c)}
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] transition ${
-                      card === c
-                        ? 'bg-[#007AFF] text-white'
-                        : 'bg-white text-[#3A3A3C] ring-1 ring-black/[0.08] hover:bg-[#F2F2F7]'
-                    }`}
-                  >
-                    {c}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="p-3.5">
+              <MetadataCombobox
+                entityType="payment_card"
+                label={f.cardLabel}
+                value={card}
+                entityId={paymentCardId}
+                candidates={cardCandidates}
+                placeholder="PPG Amex Platinum 1003"
+                disabled={!canEdit}
+                testId="order-card-combobox"
+                onChange={({ name, entityId }) => {
+                  setCard(name);
+                  setPaymentCardId(entityId);
+                }}
+              />
+            </div>
           </div>
         </section>
 
