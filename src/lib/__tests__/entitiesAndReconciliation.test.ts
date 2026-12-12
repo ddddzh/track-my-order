@@ -34,7 +34,6 @@ import {
   persistArchiveEntity,
   persistCreateEntity,
   persistDismissUnlinkedIssue,
-  persistImportedMarkdownOrders,
   persistMergeEntities,
   persistNewOrder,
   persistRenameEntity,
@@ -51,7 +50,6 @@ import {
   persistUpdateReturnWithEntities,
 } from '../../services/workspaceService';
 import { createSeedDemoDatabase } from '../demoData';
-import type { ParsedMarkdownOrder } from '../markdownImporter';
 
 vi.mock('../google/auth', () => ({
   getValidAccessToken: vi.fn(async () => 'mock-access-token'),
@@ -714,7 +712,7 @@ describe('Schema v1.5 Google Sheets migration, custom column safety & deduplicat
     expect(api.sheetMap.get('Orders')!.rows[1][15]).toBe(detNike);
   });
 
-  it('freezes _Meta.saved_* on persistNewOrder, persistUpdateOrder, and persistImportedMarkdownOrders in Google v1.5 mode (Constraint 8)', async () => {
+  it('freezes _Meta.saved_* on persistNewOrder and persistUpdateOrder in Google v1.5 mode (Constraint 8)', async () => {
     const seed = createSeedDemoDatabase();
     const api = createMockGoogleApi({
       canEdit: true,
@@ -768,61 +766,6 @@ describe('Schema v1.5 Google Sheets migration, custom column safety & deduplicat
     expect(updated.createdEntities).toHaveLength(1);
     expect(updated.createdEntities[0].name).toBe('REI');
     expect(updated.nextMeta.saved_merchants).toEqual(seed.meta.saved_merchants);
-
-    const parsedMd: ParsedMarkdownOrder[] = [
-      {
-        merchant: 'ArcTeryx',
-        title: '',
-        order_number: 'ARC-1',
-        order_date: '2026-12-02',
-        total_amount: 450,
-        card: 'Sapphire Preferred',
-        return_window_days: 30,
-        return_window_anchor: 'delivery',
-        return_deadline: '',
-        notes: '',
-        notices: [],
-        items: [
-          {
-            tempId: 'i1',
-            category: 'Outerwear',
-            name: 'Beta Jacket',
-            variant: 'Black',
-            sku: '',
-            size: 'M',
-            quantity: 1,
-            decision: 'undecided',
-            shipmentTempId: 's1',
-            returnTempId: '',
-          },
-        ],
-        shipments: [
-          {
-            tempId: 's1',
-            label: 'S1',
-            carrier: 'OnTrac',
-            tracking_number: 'C12345678901234',
-            tracking_url: '',
-            status: 'shipped',
-            ship_date: '2026-12-03',
-            deliver_date: '',
-            notes: '',
-          },
-        ],
-        returns: [],
-      },
-    ];
-
-    const imported = await persistImportedMarkdownOrders(ws, midSnapshot, parsedMd);
-    expect(imported.createdEntities.map((e) => e.name)).toEqual([
-      'ArcTeryx',
-      'Sapphire Preferred',
-      'OnTrac',
-    ]);
-    expect(imported.orders[0].merchant_id).toBe(imported.createdEntities[0].entity_id);
-    expect(imported.shipments[0].carrier_id).toBe(imported.createdEntities[2].entity_id);
-    expect(imported.nextMeta.saved_merchants).toEqual(seed.meta.saved_merchants);
-    expect(imported.nextMeta.saved_cards).toEqual(seed.meta.saved_cards);
 
     // Zero writes touched _Meta tab
     const metaWriteCalls = api.calls.filter(

@@ -220,7 +220,6 @@ function mountWorkspaceState(
     activeShipmentId: null,
     activeReturnId: null,
     newOrderSheetOpen: false,
-    importSheetOpen: false,
     configModalOpen: false,
     shareModalOpen: false,
     busyMessage: null,

@@ -1,7 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import {
   CheckCircle2,
-  FileDown,
   Inbox,
   Lock,
   Package,
@@ -27,7 +26,6 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
     busyMessage,
     setActiveTab,
     setNewOrderSheetOpen,
-    setImportSheetOpen,
     syncActiveWorkspace,
     reconnectGoogle,
     closeWorkspace,
@@ -115,7 +113,7 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
         </div>
 
         {activeWorkspace.canEdit && (
-          <div className="space-y-2 px-4 pb-3 pt-1">
+          <div className="px-4 pb-3 pt-1">
             <button
               type="button"
               onClick={() => setNewOrderSheetOpen(true)}
@@ -123,14 +121,6 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
             >
               <Plus className="h-4 w-4 stroke-[2.5]" />
               {dict.nav.newOrder}
-            </button>
-            <button
-              type="button"
-              onClick={() => setImportSheetOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[11px] bg-white px-3 py-2 text-[13px] font-medium text-[#3A3A3C] shadow-sm ring-1 ring-black/[0.06] transition hover:bg-[#F2F2F7]"
-            >
-              <FileDown className="h-3.5 w-3.5 text-[#007AFF]" />
-              {dict.nav.importMarkdown}
             </button>
           </div>
         )}

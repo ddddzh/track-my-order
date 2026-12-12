@@ -27,7 +27,6 @@ import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
 import { computeReturnWindow, needsReturnAction } from '../../lib/returnWindow';
 import { resolveItemImageUrl } from '../../lib/itemImage';
-import { exportOrderToMarkdown } from '../../lib/markdownImporter';
 import {
   buildEntityMap,
   resolveOrderMerchant,
@@ -237,7 +236,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
 
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
   const [copiedOrderNo, setCopiedOrderNo] = useState(false);
-  const [copiedMd, setCopiedMd] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
   const [keptExpanded, setKeptExpanded] = useState(true);
@@ -298,7 +296,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
       summary,
       windowInfo,
       entityMap,
-      merchantGroup,
       cardGroup,
       displayTitle,
     };
@@ -364,7 +361,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     summary,
     windowInfo,
     entityMap,
-    merchantGroup,
     cardGroup,
     displayTitle,
   } = data;
@@ -414,35 +410,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
       await navigator.clipboard.writeText(order.order_number);
       setCopiedOrderNo(true);
       setTimeout(() => setCopiedOrderNo(false), 1500);
-    } catch {
-      // ignore
-    }
-  };
-
-  const copyMarkdownBackup = async () => {
-    try {
-      const canonicalOrder = {
-        ...order,
-        merchant: merchantGroup.groupKey !== 'unknown' ? merchantGroup.displayName : order.merchant,
-        card: cardGroup.groupKey !== 'unknown' ? cardGroup.displayName : order.card,
-      };
-      const canonicalShipments = shipments.map((s) => ({
-        ...s,
-        carrier: getCanonicalShipmentCarrier(s) || s.carrier,
-      }));
-      const canonicalReturns = returns.map((r) => ({
-        ...r,
-        carrier: getCanonicalReturnCarrier(r) || r.carrier,
-      }));
-      const md = exportOrderToMarkdown(
-        canonicalOrder,
-        items,
-        canonicalShipments,
-        canonicalReturns,
-      );
-      await navigator.clipboard.writeText(md);
-      setCopiedMd(true);
-      setTimeout(() => setCopiedMd(false), 1800);
     } catch {
       // ignore
     }
@@ -1128,25 +1095,15 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
         scrollContainerRef={scrollContainerRef}
         footer={selectionFooter}
         headerAction={
-          <div className="flex items-center gap-1.5">
+          canEdit ? (
             <button
               type="button"
-              onClick={copyMarkdownBackup}
-              className="rounded-full bg-black/[0.05] px-2.5 py-1.5 text-[12px] font-medium text-[#48484A] hover:bg-black/[0.09]"
-              title={d.copyMd}
+              onClick={() => setEditOrderOpen(true)}
+              className="rounded-full bg-[#007AFF]/10 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF] hover:bg-[#007AFF]/15"
             >
-              {copiedMd ? d.copiedMd : d.copyMd}
+              {dict.app.edit}
             </button>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => setEditOrderOpen(true)}
-                className="rounded-full bg-[#007AFF]/10 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF] hover:bg-[#007AFF]/15"
-              >
-                {dict.app.edit}
-              </button>
-            )}
-          </div>
+          ) : undefined
         }
       >
         <div className="space-y-5 pb-6">

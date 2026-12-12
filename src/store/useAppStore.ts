@@ -81,7 +81,6 @@ import {
   persistDeleteReturn,
   persistDeleteShipment,
   persistDismissUnlinkedIssue,
-  persistImportedMarkdownOrders,
   persistItemDecisions,
   persistMergeEntities,
   persistNewOrder,
@@ -110,7 +109,6 @@ import {
   type ReturnUpdatePatch,
   type ShipmentStatusTransitionOptions,
 } from '../services/workspaceService';
-import type { ParsedMarkdownOrder } from '../lib/markdownImporter';
 import { fmt, getDict } from '../i18n';
 
 export type ActiveTab = 'inbox' | 'orders' | 'refunds' | 'settings';
@@ -233,7 +231,6 @@ interface AppState {
   activeShipmentId: string | null;
   activeReturnId: string | null;
   newOrderSheetOpen: boolean;
-  importSheetOpen: boolean;
   configModalOpen: boolean;
   shareModalOpen: boolean;
   shareTargetWorkspace: WorkspaceDescriptor | null;
@@ -272,7 +269,6 @@ interface AppState {
   closeReturnDetail: () => void;
   clearOrderFocusTarget: () => void;
   setNewOrderSheetOpen: (open: boolean) => void;
-  setImportSheetOpen: (open: boolean) => void;
   setConfigModalOpen: (open: boolean) => void;
   openShareModal: (ws?: WorkspaceDescriptor | null) => void;
   closeShareModal: () => void;
@@ -328,7 +324,6 @@ interface AppState {
 
   // Full Phase 2 CRUD actions
   addOrder: (input: NewOrderInput) => Promise<string | null>;
-  importMarkdownOrders: (parsedOrders: ParsedMarkdownOrder[]) => Promise<number>;
   updateOrder: (
     orderId: string,
     patch: Parameters<typeof persistUpdateOrder>[3],
@@ -438,7 +433,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeShipmentId: null,
   activeReturnId: null,
   newOrderSheetOpen: false,
-  importSheetOpen: false,
   configModalOpen: false,
   shareModalOpen: false,
   shareTargetWorkspace: null,
@@ -497,7 +491,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeReturnDetail: () => set({ activeReturnId: null }),
   clearOrderFocusTarget: () => set({ orderFocusTarget: null }),
   setNewOrderSheetOpen: (open) => set({ newOrderSheetOpen: open }),
-  setImportSheetOpen: (open) => set({ importSheetOpen: open }),
   setConfigModalOpen: (open) => set({ configModalOpen: open }),
   openShareModal: (ws) =>
     set({
@@ -1249,47 +1242,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
       return null;
-    } finally {
-      set({ busyMessage: null });
-    }
-  },
-
-  importMarkdownOrders: async (parsedOrders) => {
-    const { activeWorkspace, snapshot } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || parsedOrders.length === 0) {
-      return 0;
-    }
-    set({
-      busyMessage: fmt(getDict().messages.importingOrders, { count: parsedOrders.length }),
-      errorMessage: null,
-    });
-    try {
-      const { orders, items, shipments, returns, nextMeta, createdEntities } =
-        await persistImportedMarkdownOrders(activeWorkspace, snapshot, parsedOrders);
-      const nextSnapshot: DatabaseSnapshot = {
-        ...snapshot,
-        meta: nextMeta,
-        orders: [...orders, ...snapshot.orders],
-        items: [...snapshot.items, ...items],
-        shipments: [...snapshot.shipments, ...shipments],
-        returns: [...snapshot.returns, ...returns],
-        entities: mergeCreatedEntities(snapshot.entities, createdEntities),
-      };
-      set({
-        ...buildSnapshotStatePatch(nextSnapshot),
-        importSheetOpen: false,
-        selectedOrderId: orders.length === 1 ? orders[0].order_id : get().selectedOrderId,
-        toastMessage: fmt(getDict().messages.importedOrders, {
-          orders: orders.length,
-          items: items.length,
-          shipments: shipments.length,
-        }),
-      });
-      return orders.length;
-    } catch (err) {
-      const { message, isSessionExpired } = handleErrorMessage(err);
-      set({ errorMessage: message, sessionExpired: isSessionExpired });
-      return 0;
     } finally {
       set({ busyMessage: null });
     }
