@@ -27,6 +27,76 @@ export type AttachmentCategory =
   | 'photo'
   | 'other';
 
+export type EntityType = 'merchant' | 'carrier' | 'payment_card';
+
+export type EntityStatus = 'active' | 'archived';
+
+export interface EntityRecord {
+  entity_id: string;
+  entity_type: EntityType;
+  name: string;
+  normalized_name: string;
+  status: EntityStatus;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EntityReferenceBreakdown {
+  total: number;
+  orders: number;
+  shipments: number;
+  returns: number;
+}
+
+export interface EntityCandidate {
+  entity_id: string;
+  entity_type: EntityType;
+  name: string;
+  normalized_name: string;
+  status: EntityStatus;
+  usageCount: number;
+  isLegacyFallback?: boolean;
+}
+
+export type ReconciliationIssueKind = 'unlinked' | 'mismatch';
+
+export interface ReconciliationRecordRef {
+  tab: 'Orders' | 'Shipments' | 'Returns';
+  recordId: string;
+  field: 'merchant' | 'card' | 'carrier';
+  idField: 'merchant_id' | 'payment_card_id' | 'carrier_id';
+  rawText: string;
+  currentEntityId: string;
+}
+
+export interface UnlinkedReconciliationIssue {
+  kind: 'unlinked';
+  issueKey: string;
+  entityType: EntityType;
+  rawText: string;
+  normalizedText: string;
+  count: number;
+  refs: ReconciliationRecordRef[];
+  suggestedMatch: EntityRecord | null;
+}
+
+export interface MismatchReconciliationIssue {
+  kind: 'mismatch';
+  issueKey: string;
+  entityType: EntityType;
+  entityId: string;
+  entityName: string;
+  rawText: string;
+  normalizedRawText: string;
+  count: number;
+  refs: ReconciliationRecordRef[];
+}
+
+export type ReconciliationIssue =
+  | UnlinkedReconciliationIssue
+  | MismatchReconciliationIssue;
+
 export interface DatabaseMeta {
   schema_version: string;
   root_folder_id: string;
@@ -34,6 +104,9 @@ export interface DatabaseMeta {
   images_folder_id: string;
   saved_cards: string[];
   saved_merchants: string[];
+  saved_carriers?: string[];
+  /** Keys (`${entityType}:${normalizedName}`) intentionally unlinked or dismissed from RC2 NEEDS REVIEW */
+  ignored_unlinked?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -41,11 +114,15 @@ export interface DatabaseMeta {
 export interface OrderRecord {
   order_id: string;
   merchant: string;
+  merchant_id?: string;
+  merchant_raw?: string; // Raw cell text observed from Sheet (for mismatch detection)
   title: string; // Optional custom display title (blank = auto-generated "merchant | ...")
   order_number: string;
   order_date: string; // YYYY-MM-DD or ''
   total_amount: number | null; // USD
   card: string;
+  payment_card_id?: string;
+  card_raw?: string; // Raw cell text observed from Sheet (for mismatch detection)
   status_override: OrderStatusOverride;
   return_window_days: number | null; // e.g. 30, 60
   return_window_anchor: ReturnWindowAnchor; // 'order' | 'shipment' | 'delivery' | ''
@@ -79,6 +156,8 @@ export interface ShipmentRecord {
   order_id: string;
   label: string;
   carrier: string;
+  carrier_id?: string;
+  carrier_raw?: string; // Raw cell text observed from Sheet (for mismatch detection)
   tracking_number: string;
   tracking_url: string;
   status: ShipmentStatus;
@@ -94,6 +173,8 @@ export interface ReturnRecord {
   return_method: ReturnMethod;
   rma_number: string;
   carrier: string;
+  carrier_id?: string;
+  carrier_raw?: string; // Raw cell text observed from Sheet (for mismatch detection)
   tracking_number: string;
   tracking_url: string;
   status: ReturnStatus;
@@ -124,6 +205,12 @@ export interface AttachmentRecord {
   notes: string;
 }
 
+export interface SchemaMigrationStatus {
+  status: 'ok' | 'read_only_legacy' | 'header_validation_failed' | 'migration_failed';
+  reason?: string;
+  mismatches?: Array<{ tab: CoreSheetTabName; reason: string }>;
+}
+
 export interface DatabaseSnapshot {
   meta: DatabaseMeta;
   orders: OrderRecord[];
@@ -131,9 +218,12 @@ export interface DatabaseSnapshot {
   shipments: ShipmentRecord[];
   returns: ReturnRecord[];
   attachments: AttachmentRecord[];
+  entities: EntityRecord[];
+  hasEntitiesTab?: boolean;
+  schemaMigrationStatus?: SchemaMigrationStatus;
 }
 
-export type SheetTabName =
+export type CoreSheetTabName =
   | '_Meta'
   | 'Orders'
   | 'Items'
@@ -141,12 +231,20 @@ export type SheetTabName =
   | 'Returns'
   | 'Attachments';
 
+export type OptionalSheetTabName = 'Entities';
+
+export type AnySheetTabName = CoreSheetTabName | OptionalSheetTabName;
+
+// Preserved as CoreSheetTabName so existing UI components (e.g. DatabaseInspector) remain type-compatible.
+export type SheetTabName = CoreSheetTabName;
+
 export interface SheetRowIndexMap {
   Orders: Record<string, number>;
   Items: Record<string, number>;
   Shipments: Record<string, number>;
   Returns: Record<string, number>;
   Attachments: Record<string, number>;
+  Entities: Record<string, number>;
 }
 
 export type DerivedOrderStatusCode =
