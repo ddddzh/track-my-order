@@ -44,4 +44,50 @@ describe('i18n language packs', () => {
     expect(fmt(en.orders.shipmentsSuffix, { count: 1 })).toBe(' · 1 parcel');
     expect(fmt(en.orders.shipmentsSuffix, { count: 3 })).toBe(' · 3 parcels');
   });
+
+  it('includes locked Groups 1–5 bilingual copy and enforces Keep (never Kept) for unit chips', () => {
+    // Group 1: Orders 5 sections & Inbox 6 sections
+    expect(en.orders.sections.deliveries).toBe('Deliveries');
+    expect(zh.orders.sections.deliveries).toBe('配送中');
+    expect(en.orders.sections.keep_or_return).toBe('Keep or Return');
+    expect(zh.orders.sections.keep_or_return).toBe('决定留退');
+    expect(en.inbox.sections.expiring_soon).toBe('Expiring Soon');
+    expect(zh.inbox.sections.expiring_soon).toBe('即将截止');
+    expect(fmt(en.orders.archive.viewArchivedLink, { count: 1 })).toBe('View 1 archived order ›');
+    expect(fmt(en.orders.archive.viewArchivedLink, { count: 4 })).toBe('View 4 archived orders ›');
+
+    // Group 2 & 3: Stepper, Completed outcome, Unit chips (Keep, NEVER Kept)
+    expect(en.status.unitChip.keep).toBe('Keep');
+    expect(en.status.completedOutcome.keep_all).toBe('Keep All');
+    expect(zh.status.completedOutcome.keep_all).toBe('全部留用');
+    expect(en.status.stepper.pending_return).toBe('Pending Return');
+    expect(zh.status.stepper.pending_return).toBe('待到店退');
+    expect(en.status.stepper.pending_refund).toBe('Pending Refund');
+    expect(zh.status.stepper.pending_refund).toBe('待退款');
+
+    // Group 5: Entities manager & RC2 reconciliation
+    expect(en.entities.reconcile.sectionTitle).toBe('Needs Review');
+    expect(zh.entities.reconcile.sectionTitle).toBe('待核对');
+    expect(fmt(en.entities.combobox.createOption, { name: 'Patagonia' })).toBe('+ Create "Patagonia"');
+    expect(fmt(zh.entities.combobox.createOption, { name: 'Patagonia' })).toBe('+ 新建「Patagonia」');
+  });
+
+  it('contains zero occurrences of "Kept" / "kept" in any English string value (Group 3 lock)', () => {
+    const violations: string[] = [];
+    const scan = (node: unknown, path: string) => {
+      if (typeof node === 'string') {
+        if (/\bkept\b/i.test(node)) {
+          violations.push(`${path}: ${node}`);
+        }
+      } else if (Array.isArray(node)) {
+        node.forEach((item, idx) => scan(item, `${path}[${idx}]`));
+      } else if (node && typeof node === 'object') {
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          scan(v, path ? `${path}.${k}` : k);
+        }
+      }
+    };
+    scan(en, 'en');
+    expect(violations).toEqual([]);
+  });
 });
