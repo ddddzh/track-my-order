@@ -1325,7 +1325,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
                           />
                           {canEdit && (
                             <StatusActionPill
-                              statusLabel={d.subUnshipped}
                               actionLabel={d.addShipment}
                               actionBg={SHIPMENT_STAGE_THEMES.shipped.pillBg}
                               actionColor={SHIPMENT_STAGE_THEMES.shipped.pillText}
@@ -1417,7 +1416,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
                                   </span>
                                   {lifecycleGroups.deliveredToDecideItems.length > 1 && (
                                     <StatusActionPill
-                                      statusLabel={d.subToDecide}
                                       actionLabel={d.parcelKeepAll}
                                       actionBg={DECIDE_THEME.pillBg}
                                       actionColor={DECIDE_THEME.pillText}

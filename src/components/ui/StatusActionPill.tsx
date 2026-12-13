@@ -13,7 +13,7 @@ export {
 } from './QuickActionButtonB54';
 
 export interface StatusActionPillProps {
-  statusLabel: string;
+  statusLabel?: string | null;
   actionLabel?: string | null;
   actionBg?: string;
   actionColor?: string;
@@ -40,6 +40,7 @@ export function StatusActionPill({
   settled = false,
 }: StatusActionPillProps) {
   if (!actionLabel || !onAction) {
+    if (!statusLabel) return null;
     return (
       <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] bg-[#F2F3F6] px-2.5 py-0.5 text-[11px] font-semibold text-[#52525B] shadow-none">
         {settled && <Check className="h-3 w-3 shrink-0" strokeWidth={2.2} aria-hidden="true" />}
@@ -82,9 +83,14 @@ export function StatusActionPill({
 
   return (
     <div className="inline-flex shrink-0 items-center gap-1.5 text-[11px]">
-      <span className="whitespace-nowrap rounded-[5px] bg-[#F2F3F6] px-2 py-1 font-medium leading-none text-[#52525B] shadow-none">
-        {statusLabel}
-      </span>
+      {statusLabel && (
+        <span
+          data-status-action-prefix="true"
+          className="whitespace-nowrap rounded-[5px] bg-[#F2F3F6] px-2 py-1 font-medium leading-none text-[#52525B] shadow-none"
+        >
+          {statusLabel}
+        </span>
+      )}
       <button
         type="button"
         disabled={disabled}

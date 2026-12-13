@@ -1224,6 +1224,44 @@ describe('OrderDetailSheet: unshipped unit count fix, canonical entities & S5a c
     const html2 = renderToStaticMarkup(createElement(OrderDetailSheet, { nowMs: NOW_MS }));
     expect(html2).toContain('data-detail-unshipped-badge="true"');
     expect(html2).toContain('>2<');
+    // Unshipped card header shows Add Parcel button directly without duplicating "Unshipped" prefix
+    expect(html2).not.toContain('data-status-action-prefix="true">Unshipped<');
+  });
+
+  it('renders Keep All in To Decide card without duplicating the To Decide status prefix', () => {
+    const order = makeOrder({ order_id: 'ord_keep_all_hdr', merchant: 'adidas.com' });
+    const shp = makeShipment({
+      shipment_id: 'shp_ka_1',
+      order_id: 'ord_keep_all_hdr',
+      status: 'delivered',
+      deliver_date: '2026-12-01',
+    });
+    const items = [
+      makeItem({
+        item_id: 'itm_ka_1',
+        order_id: 'ord_keep_all_hdr',
+        name: 'Adizero Tee',
+        size: 'L',
+        shipment_id: 'shp_ka_1',
+        decision: 'undecided',
+      }),
+      makeItem({
+        item_id: 'itm_ka_2',
+        order_id: 'ord_keep_all_hdr',
+        name: 'Adizero Tee',
+        size: 'XL',
+        shipment_id: 'shp_ka_1',
+        decision: 'undecided',
+      }),
+    ];
+    const snap = makeSnapshot({ orders: [order], items, shipments: [shp], returns: [] });
+    mountWorkspaceState(snap, { selectedOrderId: 'ord_keep_all_hdr' });
+    const html = renderToStaticMarkup(createElement(OrderDetailSheet, { nowMs: NOW_MS }));
+
+    expect(html).toContain('>Keep All<');
+    expect(html).not.toContain('data-status-action-prefix="true">To Decide<');
+    // "To Decide" appears once in the card header strip (not duplicated next to Keep All)
+    expect(html.match(/>To Decide</g)?.length).toBe(1);
   });
 
   it('displays canonical merchant, payment card, shipment carrier & return carrier names and gates header countdown via ReturnCountdownS5a', () => {

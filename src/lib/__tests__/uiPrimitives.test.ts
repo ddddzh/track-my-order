@@ -602,6 +602,18 @@ describe('QuickActionButtonB54 & StatusActionPill (locked B5-4 + LM mobile)', ()
     expect(settledHtml).toContain('Refunded');
     expect(settledHtml).toContain('<svg');
     expect(settledHtml).not.toContain('✓');
+
+    // Action-only mode omits redundant prefix badge when statusLabel is omitted
+    const actionOnlyHtml = renderToStaticMarkup(
+      createElement(StatusActionPill, {
+        actionLabel: 'Keep All',
+        actionBg: '#FDE68A',
+        actionColor: '#92400E',
+        onAction: () => {},
+      }),
+    );
+    expect(actionOnlyHtml).toContain('>Keep All<');
+    expect(actionOnlyHtml).not.toContain('data-status-action-prefix="true"');
   });
 });
 
