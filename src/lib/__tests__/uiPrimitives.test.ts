@@ -30,6 +30,7 @@ import {
   MicroStepperStackLD1,
 } from '../../components/ui/MicroStepperLD1';
 import { FixedStatusSlots } from '../../components/ui/FixedStatusSlots';
+import { HairlineStrip } from '../../components/ui/HairlineStrip';
 import { UnitChipsC1 } from '../../components/ui/UnitChipsC1';
 import { QuickActionButtonB54 } from '../../components/ui/QuickActionButtonB54';
 import { StatusActionPill } from '../../components/ui/StatusActionPill';
@@ -1103,6 +1104,41 @@ describe('StatusBadge.tsx alignment with stageStyles.ts', () => {
     expect(urgentHtml).toContain(`background-color:${S5A_COUNTDOWN_STYLES.urgent.bg}`);
     expect(urgentHtml).toContain(`color:${S5A_COUNTDOWN_STYLES.urgent.text}`);
     expect(urgentHtml).toContain('lucide-clock');
+  });
+});
+
+describe('HairlineStrip empty cell filtering', () => {
+  it('omits empty strings, whitespace strings, booleans, null, and undefined without rendering blank cells', () => {
+    const emptyVariant = '';
+    const emptySku = '   ';
+    const html = renderToStaticMarkup(
+      createElement(HairlineStrip, {
+        items: [
+          emptyVariant && createElement('span', null, emptyVariant),
+          emptySku,
+          null,
+          undefined,
+          false,
+          true,
+          createElement('span', null, 'L'),
+          createElement('span', null, '#1 FedEx'),
+        ],
+      }),
+    );
+
+    const cellMatches = html.match(/data-hairline-cell="true"/g) ?? [];
+    expect(cellMatches).toHaveLength(2);
+    expect(html).toContain('>L<');
+    expect(html).toContain('>#1 FedEx<');
+
+    // Returns empty markup when all items are empty/falsy
+    expect(
+      renderToStaticMarkup(
+        createElement(HairlineStrip, {
+          items: ['', '  ', null, undefined, false],
+        }),
+      ),
+    ).toBe('');
   });
 });
 

@@ -525,9 +525,11 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
             <HairlineStrip
               items={[
-                item.variant && <span className="text-[#52525B]">{item.variant}</span>,
-                item.sku && <span className="font-mono text-[#6E6E73]">{item.sku}</span>,
-                item.size && <span className="font-semibold text-[#1C1C1E]">{item.size}</span>,
+                item.variant.trim() && <span className="text-[#52525B]">{item.variant.trim()}</span>,
+                item.sku.trim() && <span className="font-mono text-[#6E6E73]">{item.sku.trim()}</span>,
+                item.size.trim() && (
+                  <span className="font-semibold text-[#1C1C1E]">{item.size.trim()}</span>
+                ),
                 item.quantity > 1 && (
                   <span className="font-semibold text-[#1D4ED8]">×{item.quantity}</span>
                 ),
