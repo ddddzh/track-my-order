@@ -1262,6 +1262,11 @@ describe('OrderDetailSheet: unshipped unit count fix, canonical entities & S5a c
     expect(html).not.toContain('data-status-action-prefix="true">To Decide<');
     // "To Decide" appears once in the card header strip (not duplicated next to Keep All)
     expect(html.match(/>To Decide</g)?.length).toBe(1);
+    // Order header renders Delivered and Decide as two independent tags (never merged with middot)
+    expect(html.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(html).toContain('>Delivered<');
+    expect(html).toContain('>Decide<');
+    expect(html).not.toContain('Delivered · Decide');
   });
 
   it('displays canonical merchant, payment card, shipment carrier & return carrier names and gates header countdown via ReturnCountdownS5a', () => {

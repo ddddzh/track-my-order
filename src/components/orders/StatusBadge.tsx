@@ -52,6 +52,53 @@ const ORDER_STATUS_STYLES: Record<DerivedOrderStatusCode, FlatTagStyle> = {
   },
 };
 
+const SETTLED_PREFIX_STYLE: FlatTagStyle = {
+  bg: SECTION_HEADER_PILL_STYLES.empty.bg,
+  text: UNIT_CHIP_STYLES.keep.countColor,
+};
+
+const DELIVERED_PREFIX_STYLE: FlatTagStyle = COMPLETED_OUTCOME_STYLES.keep_all;
+
+export interface OrderStatusTagDescriptor {
+  label: string;
+  style: FlatTagStyle;
+}
+
+/**
+ * Splits any combined order status label (e.g. `Delivered · Decide`, `Settled · Refunded`,
+ * `已送达 · 待决定`, `已完结 · 部分退款`) into independent tag descriptors so every status
+ * renders as its own standalone badge with semantic styling.
+ */
+export function resolveOrderStatusTags(
+  code: DerivedOrderStatusCode,
+  label: string,
+): OrderStatusTagDescriptor[] {
+  const parts = label
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const primaryStyle = ORDER_STATUS_STYLES[code];
+  if (parts.length <= 1) {
+    return [{ label: parts[0] ?? label, style: primaryStyle }];
+  }
+
+  return parts.map((part, idx) => {
+    if (idx === 0 && code === 'delivered_pending_decision') {
+      return { label: part, style: DELIVERED_PREFIX_STYLE };
+    }
+    if (
+      idx === 0 &&
+      (code === 'settled_kept' ||
+        code === 'settled_partial_return_refunded' ||
+        code === 'settled_full_return_refunded')
+    ) {
+      return { label: part, style: SETTLED_PREFIX_STYLE };
+    }
+    return { label: part, style: primaryStyle };
+  });
+}
+
 export function OrderStatusBadge({
   code,
   label,
@@ -59,13 +106,36 @@ export function OrderStatusBadge({
   code: DerivedOrderStatusCode;
   label: string;
 }) {
-  const style = ORDER_STATUS_STYLES[code];
+  const tags = resolveOrderStatusTags(code, label);
+
+  if (tags.length === 1) {
+    const tag = tags[0];
+    return (
+      <span
+        data-order-status-tag="true"
+        style={{ backgroundColor: tag.style.bg, color: tag.style.text }}
+        className="inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11px] font-semibold tracking-tight shadow-none"
+      >
+        {tag.label}
+      </span>
+    );
+  }
+
   return (
     <span
-      style={{ backgroundColor: style.bg, color: style.text }}
-      className="inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11px] font-semibold tracking-tight shadow-none"
+      data-order-status-badges="true"
+      className="inline-flex flex-wrap items-center gap-1.5"
     >
-      {label}
+      {tags.map((tag, idx) => (
+        <span
+          key={`${tag.label}-${idx}`}
+          data-order-status-tag="true"
+          style={{ backgroundColor: tag.style.bg, color: tag.style.text }}
+          className="inline-flex items-center rounded-[5px] px-2 py-0.5 text-[11px] font-semibold tracking-tight shadow-none"
+        >
+          {tag.label}
+        </span>
+      ))}
     </span>
   );
 }

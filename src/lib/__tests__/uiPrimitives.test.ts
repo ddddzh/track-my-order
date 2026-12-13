@@ -56,6 +56,7 @@ import {
   ReturnStatusBadge,
   ReturnWindowBadge,
   ShipmentStatusBadge,
+  resolveOrderStatusTags,
 } from '../../components/orders/StatusBadge';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -1116,6 +1117,44 @@ describe('StatusBadge.tsx alignment with stageStyles.ts', () => {
     expect(urgentHtml).toContain(`background-color:${S5A_COUNTDOWN_STYLES.urgent.bg}`);
     expect(urgentHtml).toContain(`color:${S5A_COUNTDOWN_STYLES.urgent.text}`);
     expect(urgentHtml).toContain('lucide-clock');
+  });
+
+  it('renders combined order status labels (e.g. Delivered · Decide, Settled · Partial Refund) as independent tags', () => {
+    const enDecideHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, {
+        code: 'delivered_pending_decision',
+        label: 'Delivered · Decide',
+      }),
+    );
+    expect(enDecideHtml.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(enDecideHtml).toContain('>Delivered<');
+    expect(enDecideHtml).toContain('>Decide<');
+    expect(enDecideHtml).not.toContain('·');
+    expect(enDecideHtml).toContain(`background-color:${COMPLETED_OUTCOME_STYLES.keep_all.bg}`);
+    expect(enDecideHtml).toContain(`background-color:${UNIT_CHIP_STYLES.pending.bg}`);
+
+    const zhDecideTags = resolveOrderStatusTags('delivered_pending_decision', '已送达 · 待决定');
+    expect(zhDecideTags.map((t) => t.label)).toEqual(['已送达', '待决定']);
+
+    const settledHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, {
+        code: 'settled_partial_return_refunded',
+        label: 'Settled · Partial Refund',
+      }),
+    );
+    expect(settledHtml.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(settledHtml).toContain('>Settled<');
+    expect(settledHtml).toContain('>Partial Refund<');
+    expect(settledHtml).not.toContain('·');
+    expect(settledHtml).toContain(`background-color:${SECTION_HEADER_PILL_STYLES.empty.bg}`);
+    expect(settledHtml).toContain(`background-color:${COMPLETED_OUTCOME_STYLES.mail_return.bg}`);
+
+    // Single-status labels still render a single tag without wrapper
+    const singleHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, { code: 'in_transit', label: 'In Transit' }),
+    );
+    expect(singleHtml.match(/data-order-status-tag="true"/g)).toHaveLength(1);
+    expect(singleHtml).not.toContain('data-order-status-badges="true"');
   });
 });
 
