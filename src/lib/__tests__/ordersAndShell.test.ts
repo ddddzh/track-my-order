@@ -220,7 +220,6 @@ function mountWorkspaceState(
     activeShipmentId: null,
     activeReturnId: null,
     newOrderSheetOpen: false,
-    importSheetOpen: false,
     configModalOpen: false,
     shareModalOpen: false,
     busyMessage: null,
@@ -828,10 +827,11 @@ describe('OrdersView: R3d field pruning, LD1+S1 fixed-column alignment & S5a cou
     expect(delivRow).not.toContain('data-order-card="true"');
     expect(delivRow).not.toContain('data-s5a-countdown="true"');
 
-    // 2. Keep or Return: empty 0-step status column, single-item -> NO unit chips, total_amount=0 -> NO amount, urgent S5a countdown (3d left), NO tracking, NO card
+    // 2. Keep or Return: empty 0-step status column, single-item -> uniform Pending ×1 chip, total_amount=0 -> NO amount, urgent S5a countdown (3d left), NO tracking, NO card
     expect(decideRow).toContain('data-orders-section="keep_or_return" data-status-empty="true"');
     expect(decideRow).not.toContain('data-ld1-stepper="true"');
-    expect(decideRow).not.toContain('data-c1-chips="true"');
+    expect(decideRow).toContain('data-c1-chip="pending"');
+    expect(decideRow).toContain('×1');
     expect(decideRow).not.toContain('data-order-amount="true"');
     expect(decideRow).not.toContain('data-u4b-tracking="true"');
     expect(decideRow).not.toContain('data-order-card="true"');
@@ -1224,6 +1224,49 @@ describe('OrderDetailSheet: unshipped unit count fix, canonical entities & S5a c
     const html2 = renderToStaticMarkup(createElement(OrderDetailSheet, { nowMs: NOW_MS }));
     expect(html2).toContain('data-detail-unshipped-badge="true"');
     expect(html2).toContain('>2<');
+    // Unshipped card header shows Add Parcel button directly without duplicating "Unshipped" prefix
+    expect(html2).not.toContain('data-status-action-prefix="true">Unshipped<');
+  });
+
+  it('renders Keep All in To Decide card without duplicating the To Decide status prefix', () => {
+    const order = makeOrder({ order_id: 'ord_keep_all_hdr', merchant: 'adidas.com' });
+    const shp = makeShipment({
+      shipment_id: 'shp_ka_1',
+      order_id: 'ord_keep_all_hdr',
+      status: 'delivered',
+      deliver_date: '2026-12-01',
+    });
+    const items = [
+      makeItem({
+        item_id: 'itm_ka_1',
+        order_id: 'ord_keep_all_hdr',
+        name: 'Adizero Tee',
+        size: 'L',
+        shipment_id: 'shp_ka_1',
+        decision: 'undecided',
+      }),
+      makeItem({
+        item_id: 'itm_ka_2',
+        order_id: 'ord_keep_all_hdr',
+        name: 'Adizero Tee',
+        size: 'XL',
+        shipment_id: 'shp_ka_1',
+        decision: 'undecided',
+      }),
+    ];
+    const snap = makeSnapshot({ orders: [order], items, shipments: [shp], returns: [] });
+    mountWorkspaceState(snap, { selectedOrderId: 'ord_keep_all_hdr' });
+    const html = renderToStaticMarkup(createElement(OrderDetailSheet, { nowMs: NOW_MS }));
+
+    expect(html).toContain('>Keep All<');
+    expect(html).not.toContain('data-status-action-prefix="true">To Decide<');
+    // "To Decide" appears once in the card header strip (not duplicated next to Keep All)
+    expect(html.match(/>To Decide</g)?.length).toBe(1);
+    // Order header renders Delivered and Decide as two independent tags (never merged with middot)
+    expect(html.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(html).toContain('>Delivered<');
+    expect(html).toContain('>Decide<');
+    expect(html).not.toContain('Delivered · Decide');
   });
 
   it('displays canonical merchant, payment card, shipment carrier & return carrier names and gates header countdown via ReturnCountdownS5a', () => {

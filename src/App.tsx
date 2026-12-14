@@ -17,7 +17,6 @@ import { OrderDetailSheet } from './components/orders/OrderDetailSheet';
 import { ShipmentDetailSheet } from './components/orders/ShipmentDetailSheet';
 import { ReturnDetailSheet } from './components/orders/ReturnDetailSheet';
 import { OrderFormSheet } from './components/forms/OrderFormSheet';
-import { MarkdownImportSheet } from './components/forms/MarkdownImportSheet';
 
 export default function App() {
   const {
@@ -26,7 +25,6 @@ export default function App() {
     isAuthenticated,
     sessionExpired,
     newOrderSheetOpen,
-    importSheetOpen,
     configModalOpen,
     busyMessage,
     errorMessage,
@@ -35,7 +33,6 @@ export default function App() {
     checkSessionStatus,
     syncAuthFromOtherTab,
     setNewOrderSheetOpen,
-    setImportSheetOpen,
     setConfigModalOpen,
     clearError,
     clearToast,
@@ -165,17 +162,13 @@ export default function App() {
         </>
       )}
 
-      {/* Global Order / Focused Shipment / Focused Return Drawers, New Order Sheet & Markdown Importer */}
+      {/* Global Order / Focused Shipment / Focused Return Drawers & New Order Sheet */}
       <OrderDetailSheet />
       <ShipmentDetailSheet />
       <ReturnDetailSheet />
       <OrderFormSheet
         open={newOrderSheetOpen}
         onClose={() => setNewOrderSheetOpen(false)}
-      />
-      <MarkdownImportSheet
-        open={importSheetOpen}
-        onClose={() => setImportSheetOpen(false)}
       />
 
       {/* Google Cloud Config Modal */}

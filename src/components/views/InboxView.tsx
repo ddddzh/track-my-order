@@ -243,7 +243,7 @@ export function resolveInboxRowTracking(
 /**
  * Builds scoped `C1` unit breakdown chips for a single parcel row (`In Transit` or
  * `Unshipped` pending shipment), counting only that parcel's still-undecided bound units.
- * Drops the chip when scoped units <= 1 so it does not redundantly repeat the stepper.
+ * Emits `×1` as well so single-item and multi-item rows share a consistent layout rhythm.
  */
 export function resolveParcelScopedUnitChips(
   shipmentId: string,
@@ -259,7 +259,7 @@ export function resolveParcelScopedUnitChips(
     if (item.return_id && returnById.has(item.return_id)) continue;
     count += Math.max(1, Number(item.quantity) || 1);
   }
-  if (count <= 1) return [];
+  if (count <= 0) return [];
   const label = getDict(locale).status.unitChip[kind];
   return [
     {
@@ -275,7 +275,7 @@ export function resolveParcelScopedUnitChips(
 /**
  * Builds scoped `C1` unit breakdown chips for a single return row (`Return Drop-off`
  * `kind: 'return'` or `Return Processing`), counting only non-cancelled units bound
- * to that `return_id`. Drops the chip when scoped units <= 1.
+ * to that `return_id`. Emits `×1` as well for uniform row height and balance.
  */
 export function resolveReturnScopedUnitChips(
   returnId: string,
@@ -288,7 +288,7 @@ export function resolveReturnScopedUnitChips(
     if (item.decision === 'cancelled') continue;
     count += Math.max(1, Number(item.quantity) || 1);
   }
-  if (count <= 1) return [];
+  if (count <= 0) return [];
   const label = getDict(locale).status.unitChip.return;
   return [
     {

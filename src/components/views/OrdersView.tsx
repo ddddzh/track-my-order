@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, ChevronLeft, CreditCard, FileDown, Plus, Search, X } from 'lucide-react';
+import { Calendar, ChevronLeft, CreditCard, Plus, Search, X } from 'lucide-react';
 import type {
   EntityRecord,
   ItemRecord,
@@ -459,7 +459,7 @@ export function OrdersView({
   nowMs,
 }: OrdersViewProps) {
   const { locale, dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, openOrderDetail, setNewOrderSheetOpen, setImportSheetOpen } =
+  const { activeWorkspace, snapshot, openOrderDetail, setNewOrderSheetOpen } =
     useAppStore();
 
   const workspaceId = activeWorkspace?.id ?? '';
@@ -743,40 +743,16 @@ export function OrdersView({
       <div className="hidden lg:flex lg:items-center lg:justify-between">
         <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">{dict.nav.orders}</h1>
         {activeWorkspace.canEdit && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setImportSheetOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[13px] font-semibold text-[#3A3A3C] shadow-sm ring-1 ring-black/[0.06] hover:bg-[#F2F2F7]"
-            >
-              <FileDown className="h-4 w-4 text-[#007AFF]" aria-hidden="true" />
-              {dict.orders.importNoteBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewOrderSheetOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF] px-4 py-2 text-[14px] font-semibold text-white shadow-sm hover:bg-[#0066D6]"
-            >
-              <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
-              {dict.nav.newOrder}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Mobile quick import trigger */}
-      {activeWorkspace.canEdit && (
-        <div className="flex items-center justify-end lg:hidden">
           <button
             type="button"
-            onClick={() => setImportSheetOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#007AFF] shadow-sm ring-1 ring-black/[0.06]"
+            onClick={() => setNewOrderSheetOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF] px-4 py-2 text-[14px] font-semibold text-white shadow-sm hover:bg-[#0066D6]"
           >
-            <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-            {dict.orders.importNoteMobile}
+            <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+            {dict.nav.newOrder}
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* J1 Search Box ONLY (NO status filter pills, NO Merchant/Card dropdowns) */}
       <div className="relative">

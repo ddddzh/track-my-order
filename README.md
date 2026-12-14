@@ -25,8 +25,6 @@ A **100% serverless** personal shopping, multi-shipment logistics, and return/re
   - Partial return amounts can be left blank until the statement credit posts, or filled with 1-tap pro-rated / equal-split helpers.
 - **Offline Carrier Recognition (Zero Carrier API Calls)**
   - Automatically detects USPS, FedEx, UPS, DHL, and OnTrac tracking numbers client-side and synthesizes clickable official tracking URLs.
-- **Markdown Note Batch Importer & Exporter**
-  - Paste single or multiple `# Order / # Shipping / # Return` Markdown notes (2-level or 3-level item trees, single or multi-shipment format, `*N` quantities, and partial date placeholders) with interactive pre-import preview.
 - **Bilingual UI (English default + 简体中文) & iOS Safari PWA**
   - Clean light iOS-native interface with guided step-by-step onboarding (plus SVG animated visual guides & advanced parameter mode), frosted bottom tab bar, safe-area support, 16px no-zoom mobile inputs, and OAuth redirect fallback for iOS standalone mode.
 

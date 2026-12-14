@@ -30,6 +30,7 @@ import {
   MicroStepperStackLD1,
 } from '../../components/ui/MicroStepperLD1';
 import { FixedStatusSlots } from '../../components/ui/FixedStatusSlots';
+import { HairlineStrip } from '../../components/ui/HairlineStrip';
 import { UnitChipsC1 } from '../../components/ui/UnitChipsC1';
 import { QuickActionButtonB54 } from '../../components/ui/QuickActionButtonB54';
 import { StatusActionPill } from '../../components/ui/StatusActionPill';
@@ -55,6 +56,7 @@ import {
   ReturnStatusBadge,
   ReturnWindowBadge,
   ShipmentStatusBadge,
+  resolveOrderStatusTags,
 } from '../../components/orders/StatusBadge';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
@@ -441,7 +443,7 @@ describe('UnitChipsC1 (locked C1 selective accent vs quiet gray)', () => {
     expect(html).toContain('color:#52525B');
   });
 
-  it('returns null (empty markup) when chips list is empty (single-item unsplit order)', () => {
+  it('renders ×1 chip for single-item orders and returns empty markup for cancelled/empty orders', () => {
     const singleItem = deriveUnitBreakdown(
       {
         code: 'delivered_pending_decision',
@@ -455,8 +457,28 @@ describe('UnitChipsC1 (locked C1 selective accent vs quiet gray)', () => {
       },
       'en',
     );
-    expect(singleItem).toEqual([]);
-    expect(renderToStaticMarkup(createElement(UnitChipsC1, { chips: singleItem }))).toBe('');
+    expect(singleItem).toEqual([
+      { kind: 'pending', label: 'Pending', count: 1, text: 'Pending ×1', emphasis: 'accent' },
+    ]);
+    const singleHtml = renderToStaticMarkup(createElement(UnitChipsC1, { chips: singleItem }));
+    expect(singleHtml).toContain('data-c1-chip="pending"');
+    expect(singleHtml).toContain('×1');
+
+    const cancelled = deriveUnitBreakdown(
+      {
+        code: 'cancelled',
+        activeUnits: 0,
+        deliveredUndecidedUnits: 0,
+        activeReturnUnits: 0,
+        inTransitUnits: 0,
+        unshippedUnits: 0,
+        keptUnits: 0,
+        refundedUnits: 0,
+      },
+      'en',
+    );
+    expect(cancelled).toEqual([]);
+    expect(renderToStaticMarkup(createElement(UnitChipsC1, { chips: cancelled }))).toBe('');
   });
 });
 
@@ -581,6 +603,18 @@ describe('QuickActionButtonB54 & StatusActionPill (locked B5-4 + LM mobile)', ()
     expect(settledHtml).toContain('Refunded');
     expect(settledHtml).toContain('<svg');
     expect(settledHtml).not.toContain('✓');
+
+    // Action-only mode omits redundant prefix badge when statusLabel is omitted
+    const actionOnlyHtml = renderToStaticMarkup(
+      createElement(StatusActionPill, {
+        actionLabel: 'Keep All',
+        actionBg: '#FDE68A',
+        actionColor: '#92400E',
+        onAction: () => {},
+      }),
+    );
+    expect(actionOnlyHtml).toContain('>Keep All<');
+    expect(actionOnlyHtml).not.toContain('data-status-action-prefix="true"');
   });
 });
 
@@ -1083,6 +1117,79 @@ describe('StatusBadge.tsx alignment with stageStyles.ts', () => {
     expect(urgentHtml).toContain(`background-color:${S5A_COUNTDOWN_STYLES.urgent.bg}`);
     expect(urgentHtml).toContain(`color:${S5A_COUNTDOWN_STYLES.urgent.text}`);
     expect(urgentHtml).toContain('lucide-clock');
+  });
+
+  it('renders combined order status labels (e.g. Delivered · Decide, Settled · Partial Refund) as independent tags', () => {
+    const enDecideHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, {
+        code: 'delivered_pending_decision',
+        label: 'Delivered · Decide',
+      }),
+    );
+    expect(enDecideHtml.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(enDecideHtml).toContain('>Delivered<');
+    expect(enDecideHtml).toContain('>Decide<');
+    expect(enDecideHtml).not.toContain('·');
+    expect(enDecideHtml).toContain(`background-color:${COMPLETED_OUTCOME_STYLES.keep_all.bg}`);
+    expect(enDecideHtml).toContain(`background-color:${UNIT_CHIP_STYLES.pending.bg}`);
+
+    const zhDecideTags = resolveOrderStatusTags('delivered_pending_decision', '已送达 · 待决定');
+    expect(zhDecideTags.map((t) => t.label)).toEqual(['已送达', '待决定']);
+
+    const settledHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, {
+        code: 'settled_partial_return_refunded',
+        label: 'Settled · Partial Refund',
+      }),
+    );
+    expect(settledHtml.match(/data-order-status-tag="true"/g)).toHaveLength(2);
+    expect(settledHtml).toContain('>Settled<');
+    expect(settledHtml).toContain('>Partial Refund<');
+    expect(settledHtml).not.toContain('·');
+    expect(settledHtml).toContain(`background-color:${SECTION_HEADER_PILL_STYLES.empty.bg}`);
+    expect(settledHtml).toContain(`background-color:${COMPLETED_OUTCOME_STYLES.mail_return.bg}`);
+
+    // Single-status labels still render a single tag without wrapper
+    const singleHtml = renderToStaticMarkup(
+      createElement(OrderStatusBadge, { code: 'in_transit', label: 'In Transit' }),
+    );
+    expect(singleHtml.match(/data-order-status-tag="true"/g)).toHaveLength(1);
+    expect(singleHtml).not.toContain('data-order-status-badges="true"');
+  });
+});
+
+describe('HairlineStrip empty cell filtering', () => {
+  it('omits empty strings, whitespace strings, booleans, null, and undefined without rendering blank cells', () => {
+    const emptyVariant = '';
+    const emptySku = '   ';
+    const html = renderToStaticMarkup(
+      createElement(HairlineStrip, {
+        items: [
+          emptyVariant && createElement('span', null, emptyVariant),
+          emptySku,
+          null,
+          undefined,
+          false,
+          true,
+          createElement('span', null, 'L'),
+          createElement('span', null, '#1 FedEx'),
+        ],
+      }),
+    );
+
+    const cellMatches = html.match(/data-hairline-cell="true"/g) ?? [];
+    expect(cellMatches).toHaveLength(2);
+    expect(html).toContain('>L<');
+    expect(html).toContain('>#1 FedEx<');
+
+    // Returns empty markup when all items are empty/falsy
+    expect(
+      renderToStaticMarkup(
+        createElement(HairlineStrip, {
+          items: ['', '  ', null, undefined, false],
+        }),
+      ),
+    ).toBe('');
   });
 });
 

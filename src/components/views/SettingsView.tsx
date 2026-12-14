@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Database,
   ExternalLink,
-  FileDown,
   FolderInput,
   FolderOpen,
   Globe,
@@ -94,7 +93,6 @@ export function SettingsView({
     sessionExpired,
     busyMessage,
     setConfigModalOpen,
-    setImportSheetOpen,
     setStaySignedIn,
     reconnectGoogle,
     closeWorkspace,
@@ -389,7 +387,7 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Tools, Import & Stats */}
+      {/* Tools, Analytics & Config */}
       <section>
         <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
           {dict.settings.secTools}
@@ -417,20 +415,6 @@ export function SettingsView({
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
             </span>
           </button>
-
-          {activeWorkspace.canEdit && (
-            <button
-              type="button"
-              onClick={() => setImportSheetOpen(true)}
-              className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-            >
-              <span className="flex items-center gap-2.5">
-                <FileDown className="h-4 w-4 text-[#007AFF]" aria-hidden="true" />
-                <span>{dict.settings.importMarkdownRow}</span>
-              </span>
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-            </button>
-          )}
 
           <button
             type="button"

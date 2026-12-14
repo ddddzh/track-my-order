@@ -51,11 +51,6 @@ import { OrderFormSheet } from '../../components/forms/OrderFormSheet';
 import { ReturnFormSheet } from '../../components/forms/ReturnFormSheet';
 import { ShipmentFormSheet } from '../../components/forms/ShipmentFormSheet';
 import {
-  MarkdownImportSheet,
-  findCanonicalCardSuggestion,
-  resolveCanonicalMerchantName,
-} from '../../components/forms/MarkdownImportSheet';
-import {
   EntitiesManagerPanel,
   dispatchReconciliationAction,
   getEligibleMergeTargets,
@@ -971,33 +966,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     expect(saved.payment_card_id).toBe('ent_crd_old');
     expect(saved.notes).toBe('after edit');
   });
-
-  it('MarkdownImportSheet resolves canonical payment cards and merchants cleanly without legacy fallback bugs', () => {
-    const snap = buildRichSnapshot();
-    seedStore(snap);
-    const cardCandidates = getEntityCandidates(snap, 'payment_card');
-    const merchantCandidates = getEntityCandidates(snap, 'merchant');
-
-    // Matches by trailing 4 digits against active canonical entity
-    expect(findCanonicalCardSuggestion('Amex Plat 1003', cardCandidates)).toBe(
-      'Amex Platinum 1003',
-    );
-    // Matches by case/spacing normalization against active canonical entity
-    expect(findCanonicalCardSuggestion('  chase   sapphire 4242 ', cardCandidates)).toBe(
-      'Chase Sapphire 4242',
-    );
-    // Ignores archived card
-    expect(findCanonicalCardSuggestion('Visa 0001', cardCandidates)).toBeNull();
-    // Resolves canonical merchant casing
-    expect(resolveCanonicalMerchantName('  NIKE  ', merchantCandidates)).toBe('Nike');
-
-    const html = renderToStaticMarkup(
-      createElement(MarkdownImportSheet, { open: true, onClose: () => {} }),
-    );
-    expect(hasNestedNativeButton(html)).toBe(false);
-    expect(EMOJI_RE.test(html)).toBe(false);
-    expect(html).not.toContain('Kept');
-  });
 });
 
 describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integration', () => {
@@ -1412,7 +1380,6 @@ describe('Component 6 Source-Level Guardrails', () => {
     'src/components/forms/OrderFormSheet.tsx',
     'src/components/forms/ReturnFormSheet.tsx',
     'src/components/forms/ShipmentFormSheet.tsx',
-    'src/components/forms/MarkdownImportSheet.tsx',
     'src/components/views/EntitiesManagerPanel.tsx',
     'src/components/views/SettingsView.tsx',
     'src/components/views/StatsPanel.tsx',
