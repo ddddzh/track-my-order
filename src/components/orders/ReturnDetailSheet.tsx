@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, CreditCard, Mail, Pencil, Store, Trash2 } from 'lucide-react';
-import type { ItemRecord } from '../../types/domain';
+import type { CanonicalAttachmentTag, ItemRecord } from '../../types/domain';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
 import { resolveItemImageUrl } from '../../lib/itemImage';
 import { getOrderDisplayTitle } from '../../lib/orderTitle';
 import { isReturnSettled } from '../../lib/statusEngine';
 import { getReturnNextAction } from '../../lib/statusTransitions';
+import { getDefaultTagForReturnForm } from '../../lib/attachmentTags';
 import { RETURN_STAGE_THEMES, ZONE_RAILS } from '../../lib/stageStyles';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -20,6 +21,12 @@ import { ReturnFormSheet } from '../forms/ReturnFormSheet';
 import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
 import { ItemFormSheet } from '../forms/ItemFormSheet';
+import { AttachmentLightbox } from '../attachments/AttachmentLightbox';
+import { AttachmentUploadSheet } from '../attachments/AttachmentUploadSheet';
+import {
+  AttachmentListSection,
+  ReturnProofStrip,
+} from '../attachments/AttachmentListSection';
 
 const HAIRLINE_CARD_SHADOW =
   '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
@@ -43,12 +50,16 @@ export function ReturnDetailSheet() {
   const [refundConfirmOpen, setRefundConfirmOpen] = useState(false);
   const [editReturnOpen, setEditReturnOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ItemRecord | null>(null);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const [uploadPresetTag, setUploadPresetTag] = useState<CanonicalAttachmentTag | null>(null);
 
   useEffect(() => {
     setTransitionDialog(null);
     setRefundConfirmOpen(false);
     setEditReturnOpen(false);
     setEditingItem(null);
+    setPreviewAttachmentId(null);
+    setUploadPresetTag(null);
   }, [activeReturnId]);
 
   const data = useMemo(() => {
@@ -59,15 +70,55 @@ export function ReturnDetailSheet() {
     if (!order) return null;
     const orderItems = snapshot.items.filter((i) => i.order_id === order.order_id);
     const returnItems = orderItems.filter((i) => i.return_id === ret.return_id);
+    const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
+    const returnAttachments = snapshot.attachments.filter(
+      (a) =>
+        a.order_id === order.order_id &&
+        a.target_type === 'return' &&
+        a.target_id === ret.return_id,
+    );
     const seq = orderReturns.findIndex((r) => r.return_id === ret.return_id) + 1;
     const orderTitle = getOrderDisplayTitle(order, orderItems);
-    return { ret, order, orderItems, returnItems, seq: seq > 0 ? seq : 1, orderTitle };
+    return {
+      ret,
+      order,
+      orderItems,
+      returnItems,
+      orderShipments,
+      orderReturns,
+      returnAttachments,
+      seq: seq > 0 ? seq : 1,
+      orderTitle,
+    };
   }, [snapshot, activeReturnId]);
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
-  const { ret, order, orderItems, returnItems, seq, orderTitle } = data;
+  const {
+    ret,
+    order,
+    orderItems,
+    returnItems,
+    orderShipments,
+    orderReturns,
+    returnAttachments,
+    seq,
+    orderTitle,
+  } = data;
+  const previewAttachment = previewAttachmentId
+    ? snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ?? null
+    : null;
+  const quickUploadTags: CanonicalAttachmentTag[] =
+    ret.return_method === 'in_store'
+      ? ['return_qr', 'return_store_receipt', 'bank_refund']
+      : [
+          'return_qr',
+          'return_carrier_receipt',
+          'return_delivery_proof',
+          'return_completed',
+          'bank_refund',
+        ];
   const canEdit = activeWorkspace.canEdit;
   const d = dict.detail;
   const theme = RETURN_STAGE_THEMES[ret.status];
@@ -225,6 +276,15 @@ export function ReturnDetailSheet() {
                   {ret.notes}
                 </p>
               )}
+
+              {/* VIP Quick Proof Strip: 1-tap Show Return QR / Drop-off Receipt / Store Receipt */}
+              <ReturnProofStrip
+                ret={ret}
+                attachments={returnAttachments}
+                canEdit={canEdit}
+                onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+                onQuickUpload={(presetTag) => setUploadPresetTag(presetTag)}
+              />
             </div>
 
             {/* Items bound ONLY to this return */}
@@ -288,6 +348,25 @@ export function ReturnDetailSheet() {
             </div>
           </section>
 
+          {/* Return-scoped Attachments (QR code, label, carrier/store receipt, completed, bank refund) */}
+          <AttachmentListSection
+            title={fmt(dict.attachments.returnAttachmentsTitle, {
+              count: returnAttachments.length,
+            })}
+            emptyText={dict.attachments.returnAttachmentsEmpty}
+            attachments={returnAttachments}
+            workspaceMode={activeWorkspace.mode}
+            canEdit={canEdit}
+            shipments={orderShipments}
+            returns={orderReturns}
+            orderFolderId={order.attachments_folder_id}
+            quickUploadTags={quickUploadTags}
+            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+            onOpenUpload={(preset) =>
+              setUploadPresetTag(preset ?? getDefaultTagForReturnForm(ret.return_method, ret.status))
+            }
+          />
+
           {canEdit && (
             <div className="pt-2">
               <button
@@ -330,6 +409,23 @@ export function ReturnDetailSheet() {
         onClose={() => setEditingItem(null)}
         orderId={order.order_id}
         editingItem={editingItem}
+      />
+      <AttachmentUploadSheet
+        open={Boolean(uploadPresetTag)}
+        onClose={() => setUploadPresetTag(null)}
+        order={order}
+        shipments={orderShipments}
+        returns={orderReturns}
+        initialTag={uploadPresetTag ?? 'return_qr'}
+        initialTargetType="return"
+        initialTargetId={ret.return_id}
+      />
+      <AttachmentLightbox
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachmentId(null)}
+        canEdit={canEdit}
+        workspaceMode={activeWorkspace.mode}
+        targetLabel={fmt(dict.attachments.scopeReturn, { seq })}
       />
     </>
   );

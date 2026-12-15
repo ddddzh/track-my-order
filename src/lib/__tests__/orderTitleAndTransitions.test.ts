@@ -80,7 +80,7 @@ describe('Action-driven status transition engine', () => {
     expect(getReturnNextAction({ return_method: 'mail', status: 'pending' })).toEqual({
       nextStatus: 'requested',
       labelKey: 'markRequested',
-      dialog: 'none',
+      dialog: 'requested',
       recordDate: false,
     });
     expect(getReturnNextAction({ return_method: 'mail', status: 'requested' })).toEqual({
@@ -104,7 +104,7 @@ describe('Action-driven status transition engine', () => {
     expect(getReturnNextAction({ return_method: 'mail', status: 'delivered' })).toEqual({
       nextStatus: 'return_completed',
       labelKey: 'markCompleted',
-      dialog: 'none',
+      dialog: 'return_completed',
       recordDate: false,
     });
     expect(getReturnNextAction({ return_method: 'mail', status: 'return_completed' })).toEqual({

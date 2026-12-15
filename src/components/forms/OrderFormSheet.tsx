@@ -16,6 +16,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
 import { MetadataCombobox } from '../ui/MetadataCombobox';
+import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import {
+  stagedDraftsToUploadItems,
+  useStagedAttachments,
+} from '../attachments/useStagedAttachments';
 
 interface OrderFormSheetProps {
   open: boolean;
@@ -49,8 +54,16 @@ function emptyGroup(): DraftItemGroup {
 
 export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetProps) {
   const { dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, addOrder, updateOrder, uploadItemImage } =
-    useAppStore();
+  const {
+    activeWorkspace,
+    snapshot,
+    busyMessage,
+    addOrder,
+    updateOrder,
+    openOrderDetail,
+    uploadItemImage,
+    uploadAttachments,
+  } = useAppStore();
   const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
   const groupFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -112,9 +125,15 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
   );
   const [notes, setNotes] = useState(() => editingOrder?.notes || '');
   const [groups, setGroups] = useState<DraftItemGroup[]>([emptyGroup()]);
+  const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
+  const staged = useStagedAttachments();
 
   useEffect(() => {
-    if (!open) return;
+    staged.reset();
+    setCommittedOrderId(null);
+    if (!open) {
+      return;
+    }
     if (editingOrder) {
       const resolvedMerchant = resolveOrderMerchant(editingOrder, snapshot?.entities ?? []);
       const resolvedCard = resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? []);
@@ -211,9 +230,24 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     return null;
   }, [returnWindowDays, returnWindowAnchor, returnDeadline, orderDate]);
 
+  const { drafts: attachmentDrafts, hasCompressingDrafts } = staged;
+
+  const handleFinishAndClose = (createdOrderId?: string | null) => {
+    const targetId = createdOrderId ?? committedOrderId;
+    onClose();
+    if (targetId) {
+      openOrderDetail(targetId);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !merchant.trim()) return;
+    if (!canEdit || (!committedOrderId && !merchant.trim()) || hasCompressingDrafts) return;
+
+    if (committedOrderId && attachmentDrafts.length === 0) {
+      handleFinishAndClose(committedOrderId);
+      return;
+    }
 
     const cleanedAmount = totalAmount.replace(/[$,\s]/g, '');
     const parsedAmount = cleanedAmount ? Number(cleanedAmount) : null;
@@ -239,22 +273,54 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       return;
     }
 
-    const createdId = await addOrder({
-      merchant,
-      merchant_id: merchantId,
-      title,
-      order_number: orderNumber,
-      order_date: orderDate,
-      total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
-      card,
-      payment_card_id: paymentCardId,
-      return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
-      return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
-      return_deadline: returnDeadline,
-      notes,
-      items: expandedItems,
-    });
-    if (createdId) onClose();
+    staged.setUploadError(null);
+    let targetOrderId = committedOrderId;
+    if (!targetOrderId) {
+      const createdId = await addOrder(
+        {
+          merchant,
+          merchant_id: merchantId,
+          title,
+          order_number: orderNumber,
+          order_date: orderDate,
+          total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
+          card,
+          payment_card_id: paymentCardId,
+          return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
+          return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
+          return_deadline: returnDeadline,
+          notes,
+          items: expandedItems,
+        },
+        { keepSheetOpen: attachmentDrafts.length > 0 },
+      );
+      if (!createdId) return;
+      targetOrderId = createdId;
+      setCommittedOrderId(createdId);
+    }
+
+    if (attachmentDrafts.length > 0) {
+      const res = await uploadAttachments(
+        targetOrderId,
+        stagedDraftsToUploadItems(attachmentDrafts, 'order', targetOrderId, {
+          dateStr: orderDate || todayDateString(),
+        }),
+        { silentSuccessToast: true },
+      );
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
+      if (res.failed.length > 0) {
+        staged.setUploadError(
+          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
+            .map((item) => `${item.fileName}: ${item.reason}`)
+            .join(' · ')})`,
+        );
+        return;
+      }
+      staged.reset();
+    }
+    handleFinishAndClose(targetOrderId);
   };
 
   const updateGroup = (key: string, patch: Partial<DraftItemGroup>) => {
@@ -266,7 +332,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={() => handleFinishAndClose()}
       title={editingOrder ? f.editTitle : f.createTitle}
       subtitle={
         editingOrder
@@ -277,30 +343,43 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => handleFinishAndClose()}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
           >
-            {dict.app.cancel}
+            {committedOrderId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="order-form"
-            disabled={!canEdit || !merchant.trim() || Boolean(busyMessage)}
+            disabled={
+              !canEdit ||
+              (!committedOrderId && !merchant.trim()) ||
+              Boolean(busyMessage) ||
+              hasCompressingDrafts
+            }
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
-            {editingOrder
-              ? dict.app.saveChanges
-              : fmt(f.createSubmit, {
-                  count:
-                    expandedItems.length > 0
-                      ? fmt(f.createSubmitCount, { count: expandedItems.length })
-                      : '',
-                })}
+            {committedOrderId
+              ? attachmentDrafts.length > 0
+                ? fmt(dict.attachments.retryUploadSubmit, { count: attachmentDrafts.length })
+                : dict.app.close
+              : editingOrder
+                ? dict.app.saveChanges
+                : fmt(f.createSubmit, {
+                    count:
+                      expandedItems.length > 0
+                        ? fmt(f.createSubmitCount, { count: expandedItems.length })
+                        : '',
+                  })}
           </button>
         </div>
       }
     >
       <form id="order-form" onSubmit={handleSubmit} className="space-y-5">
+        <fieldset
+          disabled={Boolean(committedOrderId)}
+          className={committedOrderId ? 'space-y-5 opacity-60' : 'space-y-5'}
+        >
         {/* Section 1: Basic Order Info */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
@@ -652,8 +731,27 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             )}
           </section>
         )}
+        </fieldset>
+
+        {/* Section 3b: Optional Order Screenshot (Create mode, auto-tagged order_screenshot) */}
+        {!editingOrder && (
+          <section>
+            <ContextualAttachmentDropzone
+              active={open}
+              controller={staged}
+              primaryTag="order_screenshot"
+              allowPdf
+              disabled={!canEdit || Boolean(busyMessage)}
+              testId="order-form-attachments"
+            />
+          </section>
+        )}
 
         {/* Section 4: Status Override (Edit mode) & Notes */}
+        <fieldset
+          disabled={Boolean(committedOrderId)}
+          className={committedOrderId ? 'opacity-60' : undefined}
+        >
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
             {editingOrder ? f.secNotesOverride : f.secNotes}
@@ -699,6 +797,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             </div>
           </div>
         </section>
+        </fieldset>
       </form>
     </SheetModal>
   );

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Check, Pencil, Trash2 } from 'lucide-react';
-import type { ItemRecord, ShipmentStatus } from '../../types/domain';
+import type {
+  CanonicalAttachmentTag,
+  ItemRecord,
+  ShipmentStatus,
+} from '../../types/domain';
 import { formatUsd } from '../../lib/id';
 import { resolveItemImageUrl } from '../../lib/itemImage';
 import { getOrderDisplayTitle } from '../../lib/orderTitle';
@@ -24,6 +28,9 @@ import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
 import { ShipmentTransitionSheet } from '../forms/ShipmentTransitionSheet';
 import { ItemFormSheet } from '../forms/ItemFormSheet';
 import { ReturnFormSheet } from '../forms/ReturnFormSheet';
+import { AttachmentLightbox } from '../attachments/AttachmentLightbox';
+import { AttachmentUploadSheet } from '../attachments/AttachmentUploadSheet';
+import { AttachmentListSection } from '../attachments/AttachmentListSection';
 
 const HAIRLINE_CARD_SHADOW =
   '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
@@ -48,6 +55,8 @@ export function ShipmentDetailSheet() {
   const [editShipmentOpen, setEditShipmentOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<ItemRecord | null>(null);
   const [returnSheetPreselected, setReturnSheetPreselected] = useState<string[] | null>(null);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
+  const [uploadPresetTag, setUploadPresetTag] = useState<CanonicalAttachmentTag | null>(null);
 
   useEffect(() => {
     setSelectedItemIds([]);
@@ -55,6 +64,8 @@ export function ShipmentDetailSheet() {
     setEditShipmentOpen(false);
     setEditingItem(null);
     setReturnSheetPreselected(null);
+    setPreviewAttachmentId(null);
+    setUploadPresetTag(null);
   }, [activeShipmentId]);
 
   const data = useMemo(() => {
@@ -66,6 +77,13 @@ export function ShipmentDetailSheet() {
     const orderItems = snapshot.items.filter((i) => i.order_id === order.order_id);
     const parcelItems = orderItems.filter((i) => i.shipment_id === shipment.shipment_id);
     const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
+    const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
+    const parcelAttachments = snapshot.attachments.filter(
+      (a) =>
+        a.order_id === order.order_id &&
+        a.target_type === 'shipment' &&
+        a.target_id === shipment.shipment_id,
+    );
     const seq = orderShipments.findIndex((s) => s.shipment_id === shipment.shipment_id) + 1;
     const orderTitle = getOrderDisplayTitle(order, orderItems);
     return {
@@ -73,6 +91,9 @@ export function ShipmentDetailSheet() {
       order,
       orderItems,
       parcelItems,
+      orderShipments,
+      orderReturns,
+      parcelAttachments,
       orderShipmentsCount: orderShipments.length,
       seq: seq > 0 ? seq : 1,
       orderTitle,
@@ -81,7 +102,25 @@ export function ShipmentDetailSheet() {
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
-  const { shipment, order, orderItems, parcelItems, orderShipmentsCount, seq, orderTitle } = data;
+  const {
+    shipment,
+    order,
+    orderItems,
+    parcelItems,
+    orderShipments,
+    orderReturns,
+    parcelAttachments,
+    orderShipmentsCount,
+    seq,
+    orderTitle,
+  } = data;
+  const previewAttachment = previewAttachmentId
+    ? snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ?? null
+    : null;
+  const quickUploadTags: CanonicalAttachmentTag[] =
+    shipment.status === 'delivered'
+      ? ['delivery_proof', 'received_photo', 'shipment_proof']
+      : ['shipment_proof', 'delivery_proof', 'received_photo'];
   const canEdit = activeWorkspace.canEdit;
   const d = dict.detail;
   const theme = SHIPMENT_STAGE_THEMES[shipment.status];
@@ -347,6 +386,27 @@ export function ShipmentDetailSheet() {
             </div>
           </section>
 
+          {/* Parcel-scoped Attachments (shipping screenshot, delivery proof, unboxing photos) */}
+          <AttachmentListSection
+            title={fmt(dict.attachments.parcelAttachmentsTitle, {
+              count: parcelAttachments.length,
+            })}
+            emptyText={dict.attachments.parcelAttachmentsEmpty}
+            attachments={parcelAttachments}
+            workspaceMode={activeWorkspace.mode}
+            canEdit={canEdit}
+            shipments={orderShipments}
+            returns={orderReturns}
+            orderFolderId={order.attachments_folder_id}
+            quickUploadTags={quickUploadTags}
+            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+            onOpenUpload={(preset) =>
+              setUploadPresetTag(
+                preset ?? (shipment.status === 'delivered' ? 'delivery_proof' : 'shipment_proof'),
+              )
+            }
+          />
+
           {canEdit && (
             <div className="pt-2">
               <button
@@ -390,6 +450,23 @@ export function ShipmentDetailSheet() {
         order={order}
         orderItems={orderItems}
         preselectedItemIds={returnSheetPreselected ?? undefined}
+      />
+      <AttachmentUploadSheet
+        open={Boolean(uploadPresetTag)}
+        onClose={() => setUploadPresetTag(null)}
+        order={order}
+        shipments={orderShipments}
+        returns={orderReturns}
+        initialTag={uploadPresetTag ?? 'shipment_proof'}
+        initialTargetType="shipment"
+        initialTargetId={shipment.shipment_id}
+      />
+      <AttachmentLightbox
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachmentId(null)}
+        canEdit={canEdit}
+        workspaceMode={activeWorkspace.mode}
+        targetLabel={fmt(dict.attachments.scopeParcel, { seq })}
       />
     </>
   );

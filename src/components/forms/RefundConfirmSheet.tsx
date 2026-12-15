@@ -5,6 +5,11 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import {
+  stagedDraftsToUploadItems,
+  useStagedAttachments,
+} from '../attachments/useStagedAttachments';
 
 interface RefundConfirmSheetProps {
   open: boolean;
@@ -21,30 +26,67 @@ export function RefundConfirmSheet({
   ret,
   orderTitle,
 }: RefundConfirmSheetProps) {
-  const { dict } = useI18n();
-  const { busyMessage, updateReturnStatus } = useAppStore();
+  const { dict, fmt } = useI18n();
+  const { busyMessage, updateReturnStatus, uploadAttachments } = useAppStore();
   const [actualAmount, setActualAmount] = useState('');
   const [refundedDate, setRefundedDate] = useState(todayDateString());
+  const [statusCommitted, setStatusCommitted] = useState(false);
+  const staged = useStagedAttachments();
 
   useEffect(() => {
-    if (!open || !ret) return;
+    staged.reset();
+    setStatusCommitted(false);
+    if (!open || !ret) {
+      return;
+    }
     setActualAmount(ret.refund_amount !== null ? String(ret.refund_amount) : '');
     setRefundedDate(ret.refunded_date || todayDateString());
-  }, [open, ret]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, ret?.return_id]);
 
   if (!order || !ret) return null;
   const f = dict.forms.refundConfirm;
+  const { drafts, hasCompressingDrafts } = staged;
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = actualAmount.replace(/[$,\s]/g, '');
-    const parsed = cleaned ? Number(cleaned) : null;
-    const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+    if (hasCompressingDrafts) return;
 
-    await updateReturnStatus(ret.return_id, 'refunded', {
-      date: refundedDate,
-      refundAmount: validAmount,
-    });
+    staged.setUploadError(null);
+    if (!statusCommitted) {
+      const cleaned = actualAmount.replace(/[$,\s]/g, '');
+      const parsed = cleaned ? Number(cleaned) : null;
+      const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+
+      const ok = await updateReturnStatus(ret.return_id, 'refunded', {
+        date: refundedDate,
+        refundAmount: validAmount,
+      });
+      if (!ok) return;
+      setStatusCommitted(true);
+    }
+
+    if (drafts.length > 0) {
+      const res = await uploadAttachments(
+        order.order_id,
+        stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
+          dateStr: refundedDate || todayDateString(),
+        }),
+        { silentSuccessToast: true },
+      );
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
+      if (res.failed.length > 0) {
+        staged.setUploadError(
+          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
+            .map((item) => `${item.fileName}: ${item.reason}`)
+            .join(' · ')})`,
+        );
+        return;
+      }
+      staged.reset();
+    }
     onClose();
   };
 
@@ -61,16 +103,20 @@ export function RefundConfirmSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            {dict.app.cancel}
+            {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="refund-confirm-form"
-            disabled={Boolean(busyMessage)}
+            disabled={Boolean(busyMessage) || hasCompressingDrafts}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#34C759] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm hover:bg-[#2DB84E] disabled:opacity-40 sm:flex-none"
           >
             <CheckCircle2 className="h-4.5 w-4.5" />
-            {f.submit}
+            {statusCommitted
+              ? drafts.length > 0
+                ? fmt(dict.attachments.retryUploadSubmit, { count: drafts.length })
+                : dict.app.close
+              : f.submit}
           </button>
         </div>
       }
@@ -83,7 +129,10 @@ export function RefundConfirmSheet({
           </span>
         </div>
 
-        <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+        <fieldset
+          disabled={statusCommitted}
+          className={statusCommitted ? 'ios-card divide-y divide-black/[0.07] overflow-hidden opacity-60' : 'ios-card divide-y divide-black/[0.07] overflow-hidden'}
+        >
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">{f.amountLabel}</label>
             <div className="mt-1 flex items-center gap-1">
@@ -108,7 +157,16 @@ export function RefundConfirmSheet({
               className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
             />
           </div>
-        </div>
+        </fieldset>
+
+        <ContextualAttachmentDropzone
+          active={open}
+          controller={staged}
+          primaryTag="bank_refund"
+          allowPdf
+          disabled={Boolean(busyMessage)}
+          testId="refund-confirm-attachments"
+        />
       </form>
     </SheetModal>
   );

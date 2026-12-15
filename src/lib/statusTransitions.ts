@@ -18,8 +18,10 @@ export function getShipmentNextAction(status: ShipmentStatus): ShipmentNextActio
 
 export type ReturnTransitionDialogKind =
   | 'none'
+  | 'requested'
   | 'shipped'
   | 'delivered'
+  | 'return_completed'
   | 'in_store_completed'
   | 'refunded';
 
@@ -66,7 +68,7 @@ export function getReturnNextAction(
       return {
         nextStatus: 'requested',
         labelKey: 'markRequested',
-        dialog: 'none',
+        dialog: 'requested',
         recordDate: false,
       };
     case 'requested':
@@ -94,7 +96,7 @@ export function getReturnNextAction(
       return {
         nextStatus: 'return_completed',
         labelKey: 'markCompleted',
-        dialog: 'none',
+        dialog: 'return_completed',
         recordDate: false,
       };
     case 'return_completed':

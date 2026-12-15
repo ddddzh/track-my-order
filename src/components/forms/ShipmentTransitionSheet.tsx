@@ -1,11 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Truck } from 'lucide-react';
-import type { ShipmentRecord, ShipmentStatus } from '../../types/domain';
+import type {
+  CanonicalAttachmentTag,
+  ShipmentRecord,
+  ShipmentStatus,
+} from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import {
+  stagedDraftsToUploadItems,
+  useStagedAttachments,
+} from '../attachments/useStagedAttachments';
 
 interface ShipmentTransitionSheetProps {
   open: boolean;
@@ -22,15 +31,23 @@ export function ShipmentTransitionSheet({
   targetStatus,
   orderTitle,
 }: ShipmentTransitionSheetProps) {
-  const { dict } = useI18n();
-  const { busyMessage, updateShipmentStatus } = useAppStore();
+  const { dict, fmt } = useI18n();
+  const { busyMessage, updateShipmentStatus, uploadAttachments } = useAppStore();
 
   const [date, setDate] = useState(todayDateString());
   const [trackingNumber, setTrackingNumber] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
+  const [deliveredTagMode, setDeliveredTagMode] = useState<CanonicalAttachmentTag>('delivery_proof');
+  const [statusCommitted, setStatusCommitted] = useState(false);
+  const staged = useStagedAttachments();
 
   useEffect(() => {
-    if (!open || !shipment || !targetStatus) return;
+    staged.reset();
+    setStatusCommitted(false);
+    if (!open || !shipment || !targetStatus) {
+      return;
+    }
+    setDeliveredTagMode('delivery_proof');
     if (targetStatus === 'shipped') {
       setDate(shipment.ship_date || todayDateString());
       setTrackingNumber(shipment.tracking_number);
@@ -40,7 +57,8 @@ export function ShipmentTransitionSheet({
       setTrackingNumber(shipment.tracking_number);
       setTrackingUrl(shipment.tracking_url);
     }
-  }, [open, shipment, targetStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, shipment?.shipment_id, targetStatus]);
 
   const detectedCarrier = useMemo(
     () => detectCarrier(trackingNumber, trackingUrl) || shipment?.carrier || '',
@@ -51,16 +69,43 @@ export function ShipmentTransitionSheet({
 
   const t = dict.transitions.shipment;
   const isDelivered = targetStatus === 'delivered';
+  const { drafts, hasCompressingDrafts } = staged;
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!date) return;
-    await updateShipmentStatus(shipment.shipment_id, targetStatus, {
-      date,
-      ...(targetStatus === 'shipped'
-        ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
-        : {}),
-    });
+    if ((!statusCommitted && !date) || hasCompressingDrafts) return;
+
+    staged.setUploadError(null);
+    if (!statusCommitted) {
+      const ok = await updateShipmentStatus(shipment.shipment_id, targetStatus, {
+        date,
+        ...(targetStatus === 'shipped'
+          ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
+          : {}),
+      });
+      if (!ok) return;
+      setStatusCommitted(true);
+    }
+
+    if (drafts.length > 0) {
+      const res = await uploadAttachments(
+        shipment.order_id,
+        stagedDraftsToUploadItems(drafts, 'shipment', shipment.shipment_id, { dateStr: date }),
+        { silentSuccessToast: true },
+      );
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
+      if (res.failed.length > 0) {
+        staged.setUploadError(
+          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
+            .map((f) => `${f.fileName}: ${f.reason}`)
+            .join(' · ')})`,
+        );
+        return;
+      }
+      staged.reset();
+    }
     onClose();
   };
 
@@ -77,12 +122,12 @@ export function ShipmentTransitionSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
           >
-            {dict.app.cancel}
+            {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="shipment-transition-form"
-            disabled={!date || Boolean(busyMessage)}
+            disabled={(!statusCommitted && !date) || Boolean(busyMessage) || hasCompressingDrafts}
             className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition disabled:opacity-40 sm:flex-none ${
               isDelivered
                 ? 'bg-[#34C759] hover:bg-[#2DB84E]'
@@ -94,7 +139,13 @@ export function ShipmentTransitionSheet({
             ) : (
               <Truck className="h-4.5 w-4.5" />
             )}
-            {isDelivered ? t.deliveredSubmit : t.shippedSubmit}
+            {statusCommitted
+              ? drafts.length > 0
+                ? fmt(dict.attachments.retryUploadSubmit, { count: drafts.length })
+                : dict.app.close
+              : isDelivered
+                ? t.deliveredSubmit
+                : t.shippedSubmit}
           </button>
         </div>
       }
@@ -114,7 +165,10 @@ export function ShipmentTransitionSheet({
           </div>
         </div>
 
-        <div className="ios-card divide-y divide-black/[0.07] overflow-hidden">
+        <fieldset
+          disabled={statusCommitted}
+          className={statusCommitted ? 'ios-card divide-y divide-black/[0.07] overflow-hidden opacity-60' : 'ios-card divide-y divide-black/[0.07] overflow-hidden'}
+        >
           <div className="p-3.5">
             <label className="block text-[12px] font-medium text-[#8E8E93]">
               {isDelivered ? t.deliverDateLabel : t.shipDateLabel}
@@ -164,7 +218,19 @@ export function ShipmentTransitionSheet({
               </div>
             </>
           )}
-        </div>
+        </fieldset>
+
+        <ContextualAttachmentDropzone
+          active={open}
+          controller={staged}
+          primaryTag={isDelivered ? 'delivery_proof' : 'shipment_proof'}
+          quickTagOptions={isDelivered ? ['delivery_proof', 'received_photo'] : undefined}
+          selectedQuickTag={isDelivered ? deliveredTagMode : undefined}
+          onSelectQuickTag={isDelivered ? setDeliveredTagMode : undefined}
+          allowPdf
+          disabled={Boolean(busyMessage)}
+          testId="shipment-transition-attachments"
+        />
       </form>
     </SheetModal>
   );

@@ -6,9 +6,7 @@ import {
   Clock,
   Copy,
   CreditCard,
-  ExternalLink,
   Package,
-  Paperclip,
   Pencil,
   Plus,
   RotateCcw,
@@ -18,6 +16,9 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AttachmentRecord,
+  AttachmentTargetType,
+  CanonicalAttachmentTag,
   ItemRecord,
   ReturnRecord,
   ShipmentRecord,
@@ -45,7 +46,6 @@ import {
   UNSHIPPED_THEME,
   ZONE_RAILS,
 } from '../../lib/stageStyles';
-import { getDrivePreviewUrl } from '../../lib/google/driveClient';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
@@ -65,6 +65,13 @@ import { ReturnFormSheet } from '../forms/ReturnFormSheet';
 import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
 import { ShipmentTransitionSheet } from '../forms/ShipmentTransitionSheet';
 import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
+import { AttachmentLightbox } from '../attachments/AttachmentLightbox';
+import { AttachmentUploadSheet } from '../attachments/AttachmentUploadSheet';
+import {
+  AttachmentListSection,
+  ReturnProofStrip,
+  ShipmentProofStrip,
+} from '../attachments/AttachmentListSection';
 
 const HAIRLINE_CARD_SHADOW =
   '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
@@ -231,7 +238,6 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     deleteShipment,
     updateReturnStatus,
     deleteReturn,
-    uploadAttachment,
   } = useAppStore();
 
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
@@ -269,8 +275,14 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'>;
   } | null>(null);
   const [refundConfirmTarget, setRefundConfirmTarget] = useState<ReturnRecord | null>(null);
+  const [uploadSheetState, setUploadSheetState] = useState<{
+    open: boolean;
+    initialTag?: CanonicalAttachmentTag;
+    initialTargetType?: AttachmentTargetType;
+    initialTargetId?: string;
+  }>({ open: false });
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const data = useMemo(() => {
@@ -308,6 +320,8 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     setShipmentTransition(null);
     setReturnTransition(null);
     setRefundConfirmTarget(null);
+    setUploadSheetState({ open: false });
+    setPreviewAttachmentId(null);
   }, [selectedOrderId]);
 
   // Partition into 3 macro zones:
@@ -415,16 +429,38 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    await uploadAttachment(order.order_id, {
-      file,
-      targetType: 'order',
-      targetId: order.order_id,
-      category: file.type.includes('pdf') ? 'return_label' : 'photo',
+  const openAttachmentUpload = (opts?: {
+    initialTag?: CanonicalAttachmentTag;
+    initialTargetType?: AttachmentTargetType;
+    initialTargetId?: string;
+  }) => {
+    setUploadSheetState({
+      open: true,
+      initialTag: opts?.initialTag ?? 'order_screenshot',
+      initialTargetType: opts?.initialTargetType ?? 'order',
+      initialTargetId: opts?.initialTargetId ?? order.order_id,
     });
+  };
+
+  const previewAttachment = previewAttachmentId
+    ? attachments.find((a) => a.attachment_id === previewAttachmentId) ?? null
+    : null;
+
+  const resolveAttachmentTargetLabel = (att: AttachmentRecord | null): string | undefined => {
+    if (!att) return undefined;
+    if (att.target_type === 'shipment') {
+      const idx = shipments.findIndex((s) => s.shipment_id === att.target_id);
+      return idx >= 0 ? fmt(dict.attachments.scopeParcel, { seq: idx + 1 }) : undefined;
+    }
+    if (att.target_type === 'return') {
+      const idx = returns.findIndex((r) => r.return_id === att.target_id);
+      return idx >= 0 ? fmt(dict.attachments.scopeReturn, { seq: idx + 1 }) : undefined;
+    }
+    if (att.target_type === 'item') {
+      const found = items.find((i) => i.item_id === att.target_id);
+      return found ? `${dict.attachments.scopeItem} · ${found.name}` : dict.attachments.scopeItem;
+    }
+    return dict.attachments.scopeOrder;
   };
 
   const triggerReturnNextAction = (ret: ReturnRecord) => {
@@ -634,6 +670,12 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
               )}
             </div>
           </div>
+          <ShipmentProofStrip
+            attachments={attachments.filter(
+              (a) => a.target_type === 'shipment' && a.target_id === shipment.shipment_id,
+            )}
+            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+          />
         </div>
 
         {groupItems.length > 0 && (
@@ -752,21 +794,33 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
         {/* Expanded body: ship/deliver dates tucked cleanly inside + items list */}
         {expanded && (
           <div className="divide-y divide-black/[0.05] border-t border-black/[0.05] bg-white/75">
-            {(shipment.ship_date || shipment.deliver_date) && (
+            {(shipment.ship_date ||
+              shipment.deliver_date ||
+              attachments.some(
+                (a) => a.target_type === 'shipment' && a.target_id === shipment.shipment_id,
+              )) && (
               <div className="bg-[#FAFAFC]/80 px-3.5 py-2 text-[11px]">
-                <HairlineStrip
-                  items={[
-                    shipment.ship_date && (
-                      <span className="tabular-nums text-[#52525B]">
-                        {fmt(d.shipDateShort, { date: shipment.ship_date })}
-                      </span>
-                    ),
-                    shipment.deliver_date && (
-                      <span className="tabular-nums text-[#1C1C1E]">
-                        {fmt(d.deliverDateShort, { date: shipment.deliver_date })}
-                      </span>
-                    ),
-                  ]}
+                {(shipment.ship_date || shipment.deliver_date) && (
+                  <HairlineStrip
+                    items={[
+                      shipment.ship_date && (
+                        <span className="tabular-nums text-[#52525B]">
+                          {fmt(d.shipDateShort, { date: shipment.ship_date })}
+                        </span>
+                      ),
+                      shipment.deliver_date && (
+                        <span className="tabular-nums text-[#1C1C1E]">
+                          {fmt(d.deliverDateShort, { date: shipment.deliver_date })}
+                        </span>
+                      ),
+                    ]}
+                  />
+                )}
+                <ShipmentProofStrip
+                  attachments={attachments.filter(
+                    (a) => a.target_type === 'shipment' && a.target_id === shipment.shipment_id,
+                  )}
+                  onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
                 />
               </div>
             )}
@@ -891,6 +945,22 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
               </HairlineBox>
             </div>
           )}
+
+          <ReturnProofStrip
+            ret={ret}
+            attachments={attachments.filter(
+              (a) => a.target_type === 'return' && a.target_id === ret.return_id,
+            )}
+            canEdit={canEdit}
+            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+            onQuickUpload={(presetTag) =>
+              openAttachmentUpload({
+                initialTag: presetTag,
+                initialTargetType: 'return',
+                initialTargetId: ret.return_id,
+              })
+            }
+          />
         </div>
 
         {boundItems.length > 0 && (
@@ -1219,19 +1289,12 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
               </button>
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => openAttachmentUpload()}
                 className="ios-card flex items-center justify-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold text-[#3A3A3C] active:scale-[0.98]"
               >
                 <Upload className="h-4 w-4" />
                 {d.uploadFile}
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,application/pdf,*/*"
-                onChange={handleFileChange}
-                className="hidden"
-              />
             </div>
           )}
 
@@ -1571,64 +1634,22 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
           )}
 
           {/* Section: Attachments */}
-          <section>
-            <div className="mb-2 flex items-center justify-between px-1">
-              <h3 className="text-[13px] font-semibold text-[#6E6E73]">
-                {fmt(d.attachmentsTitle, { count: attachments.length })}
-              </h3>
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="text-[13px] font-semibold text-[#007AFF]"
-                >
-                  {d.uploadBtn}
-                </button>
-              )}
-            </div>
-            {attachments.length === 0 ? (
-              <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">
-                {d.attachmentsEmpty}
-              </div>
-            ) : (
-              <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-                {attachments.map((att) => {
-                  const previewHref =
-                    att.web_view_link ||
-                    (activeWorkspace.mode === 'google'
-                      ? getDrivePreviewUrl(att.drive_file_id)
-                      : '');
-                  return (
-                    <div
-                      key={att.attachment_id}
-                      className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Paperclip className="h-4 w-4 shrink-0 text-[#8E8E93]" />
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-[#1C1C1E]">{att.file_name}</div>
-                          <div className="text-[11px] text-[#8E8E93]">
-                            {att.category} · {(att.file_size / 1024).toFixed(0)} KB
-                          </div>
-                        </div>
-                      </div>
-                      {previewHref && (
-                        <a
-                          href={previewHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#007AFF]/10 px-2.5 py-1 text-[12px] font-semibold text-[#007AFF]"
-                        >
-                          {d.viewAttachment}
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <AttachmentListSection
+            title={fmt(d.attachmentsTitle, { count: attachments.length })}
+            emptyText={d.attachmentsEmpty}
+            attachments={attachments}
+            workspaceMode={activeWorkspace.mode}
+            canEdit={canEdit}
+            shipments={shipments}
+            returns={returns}
+            items={items}
+            orderFolderId={order.attachments_folder_id}
+            showFilters
+            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+            onOpenUpload={(presetTag) =>
+              openAttachmentUpload(presetTag ? { initialTag: presetTag } : undefined)
+            }
+          />
 
           {/* Delete Order */}
           {canEdit && (
@@ -1719,6 +1740,23 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
         order={order}
         ret={refundConfirmTarget}
         orderTitle={displayTitle}
+      />
+      <AttachmentUploadSheet
+        open={uploadSheetState.open}
+        onClose={() => setUploadSheetState({ open: false })}
+        order={order}
+        shipments={shipments}
+        returns={returns}
+        initialTag={uploadSheetState.initialTag}
+        initialTargetType={uploadSheetState.initialTargetType}
+        initialTargetId={uploadSheetState.initialTargetId}
+      />
+      <AttachmentLightbox
+        attachment={previewAttachment}
+        onClose={() => setPreviewAttachmentId(null)}
+        canEdit={canEdit}
+        workspaceMode={activeWorkspace.mode}
+        targetLabel={resolveAttachmentTargetLabel(previewAttachment)}
       />
     </>
   );
