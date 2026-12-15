@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   AttachmentCategory,
+  AttachmentRecord,
   AttachmentTargetType,
   DatabaseSnapshot,
   EntityCandidate,
@@ -66,6 +67,11 @@ import {
   type WorkspaceLinkParams,
 } from '../lib/workspaceUrl';
 import {
+  clearAllAttachmentPreviewCaches,
+  clearNegativeAttachmentPreviewCache,
+} from '../lib/attachmentPreview';
+import {
+  clearWorkspaceFolderCaches,
   createGoogleWorkspace,
   listGoogleAppWorkspaces,
   loadRecentWorkspaces,
@@ -76,6 +82,7 @@ import {
   persistCreateEntity,
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
+  persistDeleteAttachment,
   persistDeleteItems,
   persistDeleteOrderCascade,
   persistDeleteReturn,
@@ -85,6 +92,7 @@ import {
   persistMergeEntities,
   persistNewOrder,
   persistRenameEntity,
+  persistReparentAttachmentsToOrder,
   persistResolveMismatchAdopt,
   persistResolveMismatchRevert,
   persistResolveUnlinkedCreate,
@@ -93,21 +101,25 @@ import {
   persistReturnStatusChangeWithEntities,
   persistShipmentStatusChangeWithEntities,
   persistUnlinkAndRemoveEntity,
+  persistUpdateAttachment,
   persistUpdateItem,
   persistUpdateOrder,
   persistUpdateReturnWithEntities,
   persistUpdateShipment,
   persistUploadItemImage,
   persistUploadOrderAttachment,
+  persistUploadOrderAttachments,
   removeRecentWorkspace,
   renameGoogleWorkspace,
   trashGoogleWorkspace,
   WorkspaceAccessError,
+  type AttachmentUpdatePatch,
   type NewItemInput,
   type NewOrderInput,
   type ReturnStatusTransitionOptions,
   type ReturnUpdatePatch,
   type ShipmentStatusTransitionOptions,
+  type UploadAttachmentItemInput,
 } from '../services/workspaceService';
 import { fmt, getDict } from '../i18n';
 
@@ -323,7 +335,10 @@ interface AppState {
   closeWorkspace: () => void;
 
   // Full Phase 2 CRUD actions
-  addOrder: (input: NewOrderInput) => Promise<string | null>;
+  addOrder: (
+    input: NewOrderInput,
+    options?: { keepSheetOpen?: boolean },
+  ) => Promise<string | null>;
   updateOrder: (
     orderId: string,
     patch: Parameters<typeof persistUpdateOrder>[3],
@@ -344,7 +359,7 @@ interface AppState {
     orderId: string,
     input: Parameters<typeof persistCreateShipmentWithBinding>[2],
     bindings: Array<{ item: ItemRecord; bindQty: number }>,
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   updateShipment: (
     shipmentId: string,
     patch: Parameters<typeof persistUpdateShipment>[2],
@@ -354,32 +369,48 @@ interface AppState {
     shipmentId: string,
     status: ShipmentStatus,
     dateOrOptions?: string | ShipmentStatusTransitionOptions,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   deleteShipment: (shipmentId: string) => Promise<void>;
 
   createReturnForOrder: (
     orderId: string,
     input: Parameters<typeof persistCreateReturnWithBinding>[2],
     bindings: Array<{ item: ItemRecord; bindQty: number }>,
-  ) => Promise<void>;
+  ) => Promise<string | null>;
   updateReturn: (returnId: string, patch: ReturnUpdatePatch) => Promise<void>;
   updateReturnStatus: (
     returnId: string,
     status: ReturnStatus,
     options?: ReturnStatusTransitionOptions,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   deleteReturn: (returnId: string) => Promise<void>;
 
   uploadAttachment: (
     orderId: string,
     options: {
       file: File;
+      precompressedFile?: File;
       targetType: AttachmentTargetType;
       targetId: string;
       category: AttachmentCategory;
       notes?: string;
+      dateStr?: string;
     },
-  ) => Promise<void>;
+  ) => Promise<AttachmentRecord | null>;
+  uploadAttachments: (
+    orderId: string,
+    items: readonly UploadAttachmentItemInput[],
+    options?: { silentSuccessToast?: boolean },
+  ) => Promise<{
+    uploaded: AttachmentRecord[];
+    uploadedDraftIds: string[];
+    failed: Array<{ fileName: string; reason: string; clientDraftId?: string }>;
+  }>;
+  updateAttachment: (
+    attachmentId: string,
+    patch: AttachmentUpdatePatch,
+  ) => Promise<AttachmentRecord | null>;
+  deleteAttachment: (attachmentId: string) => Promise<boolean>;
 
   // Group 5: Entity Catalog CRUD
   createEntity: (input: {
@@ -651,7 +682,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         preferRedirect,
         switchAccount,
       });
+      const prevEmail = get().userProfile?.email;
       const email = profile?.email;
+      if (switchAccount || (prevEmail && email && prevEmail !== email)) {
+        clearAllAttachmentPreviewCaches();
+        clearWorkspaceFolderCaches();
+      } else {
+        clearNegativeAttachmentPreviewCache();
+      }
       set({
         isAuthenticated: true,
         userProfile: profile,
@@ -700,6 +738,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         hint,
       });
       const nextProfile = profile ?? get().userProfile;
+      clearNegativeAttachmentPreviewCache();
       set({
         isAuthenticated: true,
         userProfile: nextProfile,
@@ -767,6 +806,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (!state.isAuthenticated && !state.rememberedAccount) return;
+    clearAllAttachmentPreviewCaches();
+    clearWorkspaceFolderCaches();
     savePendingWorkspaceLink(null);
     setBrowserHash('');
     set({
@@ -791,6 +832,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   signOut: () => {
     const email = get().userProfile?.email || get().rememberedAccount?.email;
+    clearAllAttachmentPreviewCaches();
+    clearWorkspaceFolderCaches();
     signOutGoogle();
     savePendingWorkspaceLink(null);
     saveLastWorkspaceLink(null, email);
@@ -892,6 +935,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...options,
         accountEmail: email,
       });
+      clearAllAttachmentPreviewCaches();
+      clearWorkspaceFolderCaches();
       const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
       setBrowserHash(buildWorkspaceHash(linkParams));
       if (get().staySignedIn) {
@@ -959,7 +1004,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     try {
       const email = get().userProfile?.email;
+      const prevWorkspaceId = get().activeWorkspace?.id;
       const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link, email);
+      if (prevWorkspaceId && prevWorkspaceId !== workspace.id) {
+        clearAllAttachmentPreviewCaches();
+        clearWorkspaceFolderCaches(prevWorkspaceId);
+      } else {
+        clearNegativeAttachmentPreviewCache();
+      }
       const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
       savePendingWorkspaceLink(null);
       if (get().staySignedIn) {
@@ -1029,6 +1081,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const picked = await pickSpecificDriveFiles(ids);
       if (picked && picked.length > 0) {
+        clearNegativeAttachmentPreviewCache();
         await get().openGoogleWorkspaceByLink(blocked.link);
         const stillBlocked = get().accessBlocked;
         if (stillBlocked) {
@@ -1156,6 +1209,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const email = get().userProfile?.email;
       const isCurrent = get().activeWorkspace?.id === ws.id;
       if (isCurrent) {
+        clearAllAttachmentPreviewCaches();
+        clearWorkspaceFolderCaches(ws.id);
         setBrowserHash('');
       }
       if (isCurrent || getLastWorkspaceLink(email)?.sheetId === ws.id) {
@@ -1200,6 +1255,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   closeWorkspace: () => {
+    const wsId = get().activeWorkspace?.id;
+    clearAllAttachmentPreviewCaches();
+    clearWorkspaceFolderCaches(wsId);
     saveLastWorkspaceLink(null, get().userProfile?.email);
     setBrowserHash('');
     set({
@@ -1214,7 +1272,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  addOrder: async (input) => {
+  addOrder: async (input, options) => {
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     set({ busyMessage: getDict().messages.savingOrder, errorMessage: null });
@@ -1233,8 +1291,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
       set({
         ...buildSnapshotStatePatch(nextSnapshot),
-        selectedOrderId: order.order_id,
-        newOrderSheetOpen: false,
+        ...(options?.keepSheetOpen
+          ? {}
+          : { selectedOrderId: order.order_id, newOrderSheetOpen: false }),
         toastMessage: fmt(getDict().messages.createdOrder, { merchant: order.merchant }),
       });
       return order.order_id;
@@ -1381,31 +1440,46 @@ export const useAppStore = create<AppState>((set, get) => ({
         file,
         order,
       );
+      const latestSnapshot = get().snapshot;
+      const latestWorkspace = get().activeWorkspace;
+      if (!latestSnapshot || !latestWorkspace || latestWorkspace.id !== activeWorkspace.id) {
+        return null;
+      }
       if (updatedOrder || updatedMeta) {
         const nextSnapshot: DatabaseSnapshot = {
-          ...snapshot,
-          meta: updatedMeta ?? snapshot.meta,
+          ...latestSnapshot,
+          meta: updatedMeta ?? latestSnapshot.meta,
           orders: updatedOrder
-            ? snapshot.orders.map((o) => (o.order_id === updatedOrder.order_id ? updatedOrder : o))
-            : snapshot.orders,
+            ? latestSnapshot.orders.map((o) =>
+                o.order_id === updatedOrder.order_id
+                  ? {
+                      ...o,
+                      attachments_folder_id: updatedOrder.attachments_folder_id,
+                      updated_at: updatedOrder.updated_at,
+                    }
+                  : o,
+              )
+            : latestSnapshot.orders,
         };
 
-        let nextWorkspace = activeWorkspace;
+        let nextWorkspace = latestWorkspace;
         if (
           updatedMeta &&
-          (updatedMeta.images_folder_id !== activeWorkspace.imagesFolderId ||
-            updatedMeta.attachments_folder_id !== activeWorkspace.attachmentsFolderId)
+          (updatedMeta.images_folder_id !== latestWorkspace.imagesFolderId ||
+            updatedMeta.attachments_folder_id !== latestWorkspace.attachmentsFolderId)
         ) {
           nextWorkspace = {
-            ...activeWorkspace,
-            imagesFolderId: updatedMeta.images_folder_id || activeWorkspace.imagesFolderId,
+            ...latestWorkspace,
+            imagesFolderId: updatedMeta.images_folder_id || latestWorkspace.imagesFolderId,
             attachmentsFolderId:
-              updatedMeta.attachments_folder_id || activeWorkspace.attachmentsFolderId,
+              updatedMeta.attachments_folder_id || latestWorkspace.attachmentsFolderId,
           };
           if (nextWorkspace.mode === 'google') {
-            setBrowserHash(
-              buildWorkspaceHash(buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta)),
-            );
+            const linkParams = buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta);
+            setBrowserHash(buildWorkspaceHash(linkParams));
+            if (get().staySignedIn) {
+              saveLastWorkspaceLink(linkParams, get().userProfile?.email);
+            }
           }
         }
 
@@ -1414,6 +1488,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ toastMessage: getDict().messages.imageReady });
       return imageUrl;
     } catch (err) {
+      if (get().activeWorkspace?.id !== activeWorkspace.id) return null;
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
       return null;
@@ -1426,12 +1501,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || itemIds.length === 0) return;
     const idSet = new Set(itemIds);
+    const boundAttachments = snapshot.attachments.filter(
+      (a) => a.target_type === 'item' && idSet.has(a.target_id),
+    );
     set({ busyMessage: getDict().messages.deletingItems, errorMessage: null });
     try {
+      const reparented = await persistReparentAttachmentsToOrder(activeWorkspace, boundAttachments);
+      const reparentedById = new Map(reparented.map((a) => [a.attachment_id, a]));
       await persistDeleteItems(activeWorkspace, itemIds);
+      const latestSnapshot = get().snapshot ?? snapshot;
       const nextSnapshot: DatabaseSnapshot = {
-        ...snapshot,
-        items: snapshot.items.filter((i) => !idSet.has(i.item_id)),
+        ...latestSnapshot,
+        items: latestSnapshot.items.filter((i) => !idSet.has(i.item_id)),
+        attachments: latestSnapshot.attachments.map(
+          (a) => reparentedById.get(a.attachment_id) ?? a,
+        ),
       };
       set({
         ...buildSnapshotStatePatch(nextSnapshot),
@@ -1474,7 +1558,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createShipmentForOrder: async (orderId, input, bindings) => {
     const { activeWorkspace, snapshot } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     set({ busyMessage: getDict().messages.creatingShipment, errorMessage: null });
     try {
       const { shipment, updatedItems, splitNewItems, createdEntities } =
@@ -1499,9 +1583,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? fmt(getDict().messages.createdShipmentSplit, { count: splitNewItems.length })
             : getDict().messages.createdShipment,
       });
+      return shipment.shipment_id;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
     } finally {
       set({ busyMessage: null });
     }
@@ -1541,9 +1627,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateShipmentStatus: async (shipmentId, status, dateOrOptions) => {
     const { activeWorkspace, snapshot } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
     const target = snapshot.shipments.find((s) => s.shipment_id === shipmentId);
-    if (!target) return;
+    if (!target) return false;
 
     set({ busyMessage: getDict().messages.updatingShipmentStatus, errorMessage: null });
     try {
@@ -1571,9 +1657,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? getDict().messages.markedDelivered
             : getDict().messages.updatedShipmentStatus,
       });
+      return true;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
     } finally {
       set({ busyMessage: null });
     }
@@ -1583,15 +1671,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const boundItems = snapshot.items.filter((i) => i.shipment_id === shipmentId);
+    const boundAttachments = snapshot.attachments.filter(
+      (a) => a.target_type === 'shipment' && a.target_id === shipmentId,
+    );
 
     set({ busyMessage: getDict().messages.deletingShipment, errorMessage: null });
     try {
       const unbound = await persistDeleteShipment(activeWorkspace, shipmentId, boundItems);
+      const reparented = await persistReparentAttachmentsToOrder(activeWorkspace, boundAttachments);
       const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
+      const reparentedMap = new Map(reparented.map((a) => [a.attachment_id, a]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         shipments: snapshot.shipments.filter((s) => s.shipment_id !== shipmentId),
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
+        attachments: snapshot.attachments.map((a) => reparentedMap.get(a.attachment_id) ?? a),
       };
       set({
         ...buildSnapshotStatePatch(nextSnapshot),
@@ -1608,7 +1702,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createReturnForOrder: async (orderId, input, bindings) => {
     const { activeWorkspace, snapshot } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     set({ busyMessage: getDict().messages.creatingReturn, errorMessage: null });
     try {
       const { ret, updatedItems, splitNewItems, createdEntities } =
@@ -1627,9 +1721,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? fmt(getDict().messages.createdReturnSplit, { count: splitNewItems.length })
             : getDict().messages.createdReturn,
       });
+      return ret.return_id;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
     } finally {
       set({ busyMessage: null });
     }
@@ -1668,9 +1764,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateReturnStatus: async (returnId, status, options) => {
     const { activeWorkspace, snapshot } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
     const target = snapshot.returns.find((r) => r.return_id === returnId);
-    if (!target) return;
+    if (!target) return false;
 
     set({ busyMessage: getDict().messages.updatingReturnStatus, errorMessage: null });
     try {
@@ -1698,9 +1794,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? getDict().messages.markedRefunded
             : getDict().messages.updatedReturnStatus,
       });
+      return true;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
     } finally {
       set({ busyMessage: null });
     }
@@ -1710,15 +1808,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { activeWorkspace, snapshot } = get();
     if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
     const boundItems = snapshot.items.filter((i) => i.return_id === returnId);
+    const boundAttachments = snapshot.attachments.filter(
+      (a) => a.target_type === 'return' && a.target_id === returnId,
+    );
 
     set({ busyMessage: getDict().messages.deletingReturn, errorMessage: null });
     try {
       const unbound = await persistDeleteReturn(activeWorkspace, returnId, boundItems);
+      const reparented = await persistReparentAttachmentsToOrder(activeWorkspace, boundAttachments);
       const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
+      const reparentedMap = new Map(reparented.map((a) => [a.attachment_id, a]));
       const nextSnapshot: DatabaseSnapshot = {
         ...snapshot,
         returns: snapshot.returns.filter((r) => r.return_id !== returnId),
         items: snapshot.items.map((i) => unboundMap.get(i.item_id) ?? i),
+        attachments: snapshot.attachments.map((a) => reparentedMap.get(a.attachment_id) ?? a),
       };
       set({
         ...buildSnapshotStatePatch(nextSnapshot),
@@ -1735,9 +1839,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   uploadAttachment: async (orderId, options) => {
     const { activeWorkspace, snapshot, userProfile } = get();
-    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return;
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
     const order = snapshot.orders.find((o) => o.order_id === orderId);
-    if (!order) return;
+    if (!order) return null;
 
     set({
       busyMessage: fmt(getDict().messages.uploadingAttachment, { name: options.file.name }),
@@ -1751,23 +1855,239 @@ export const useAppStore = create<AppState>((set, get) => ({
         {
           ...options,
           uploadedBy: userProfile?.email || 'demo@local',
+          snapshot,
         },
       );
+      const latestSnapshot = get().snapshot;
+      const latestWorkspace = get().activeWorkspace;
+      if (!latestSnapshot || !latestWorkspace || latestWorkspace.id !== activeWorkspace.id) {
+        return null;
+      }
       const nextSnapshot: DatabaseSnapshot = {
-        ...snapshot,
-        meta: updatedMeta ?? snapshot.meta,
+        ...latestSnapshot,
+        meta: updatedMeta ?? latestSnapshot.meta,
         orders: updatedOrder
-          ? snapshot.orders.map((o) => (o.order_id === orderId ? updatedOrder : o))
-          : snapshot.orders,
-        attachments: [...snapshot.attachments, attachment],
+          ? latestSnapshot.orders.map((o) =>
+              o.order_id === orderId
+                ? {
+                    ...o,
+                    attachments_folder_id: updatedOrder.attachments_folder_id,
+                    updated_at: updatedOrder.updated_at,
+                  }
+                : o,
+            )
+          : latestSnapshot.orders,
+        attachments: [...latestSnapshot.attachments, attachment],
       };
+      const metaChanged =
+        Boolean(updatedMeta) &&
+        updatedMeta!.attachments_folder_id !== latestWorkspace.attachmentsFolderId;
+      const nextWorkspace = metaChanged
+        ? {
+            ...latestWorkspace,
+            attachmentsFolderId:
+              updatedMeta!.attachments_folder_id || latestWorkspace.attachmentsFolderId,
+          }
+        : latestWorkspace;
+      if (metaChanged && nextWorkspace.mode === 'google') {
+        const linkParams = buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta);
+        setBrowserHash(buildWorkspaceHash(linkParams));
+        if (get().staySignedIn) {
+          saveLastWorkspaceLink(linkParams, get().userProfile?.email);
+        }
+      }
       set({
+        activeWorkspace: nextWorkspace,
         ...buildSnapshotStatePatch(nextSnapshot),
         toastMessage: fmt(getDict().messages.uploadedAttachment, { name: attachment.file_name }),
       });
+      return attachment;
+    } catch (err) {
+      if (get().activeWorkspace?.id !== activeWorkspace.id) return null;
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  uploadAttachments: async (orderId, items, options) => {
+    const { activeWorkspace, snapshot, userProfile } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit || items.length === 0) {
+      return { uploaded: [], uploadedDraftIds: [], failed: [] };
+    }
+    const order = snapshot.orders.find((o) => o.order_id === orderId);
+    if (!order) return { uploaded: [], uploadedDraftIds: [], failed: [] };
+
+    set({
+      busyMessage:
+        items.length === 1
+          ? fmt(getDict().messages.uploadingAttachment, { name: items[0].file.name })
+          : fmt(getDict().messages.uploadingAttachments, { count: items.length }),
+      errorMessage: null,
+    });
+    try {
+      const { uploaded, uploadedDraftIds, failed, updatedOrder, updatedMeta } =
+        await persistUploadOrderAttachments(activeWorkspace, snapshot.meta, order, items, {
+          uploadedBy: userProfile?.email || 'demo@local',
+          snapshot,
+        });
+      const latestSnapshot = get().snapshot;
+      const latestWorkspace = get().activeWorkspace;
+      if (!latestSnapshot || !latestWorkspace || latestWorkspace.id !== activeWorkspace.id) {
+        return { uploaded: [], uploadedDraftIds: [], failed: [] };
+      }
+      const nextSnapshot: DatabaseSnapshot = {
+        ...latestSnapshot,
+        meta: updatedMeta ?? latestSnapshot.meta,
+        orders: updatedOrder
+          ? latestSnapshot.orders.map((o) =>
+              o.order_id === orderId
+                ? {
+                    ...o,
+                    attachments_folder_id: updatedOrder.attachments_folder_id,
+                    updated_at: updatedOrder.updated_at,
+                  }
+                : o,
+            )
+          : latestSnapshot.orders,
+        attachments: [...latestSnapshot.attachments, ...uploaded],
+      };
+      const metaChanged =
+        Boolean(updatedMeta) &&
+        updatedMeta!.attachments_folder_id !== latestWorkspace.attachmentsFolderId;
+      const nextWorkspace = metaChanged
+        ? {
+            ...latestWorkspace,
+            attachmentsFolderId:
+              updatedMeta!.attachments_folder_id || latestWorkspace.attachmentsFolderId,
+          }
+        : latestWorkspace;
+      if (metaChanged && nextWorkspace.mode === 'google') {
+        const linkParams = buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta);
+        setBrowserHash(buildWorkspaceHash(linkParams));
+        if (get().staySignedIn) {
+          saveLastWorkspaceLink(linkParams, get().userProfile?.email);
+        }
+      }
+
+      let toastMessage: string | null = get().toastMessage;
+      let errorMessage: string | null = null;
+      const failureDetail = failed.map((f) => `${f.fileName}: ${f.reason}`).join(' · ');
+
+      if (failed.length > 0) {
+        if (options?.silentSuccessToast) {
+          // Never leave a green status-success toast masking attachment upload failures
+          toastMessage = null;
+          const prefix = fmt(getDict().messages.statusUpdatedAttachmentFailed, {
+            failed: failed.length,
+          });
+          errorMessage = failureDetail ? `${prefix} (${failureDetail})` : prefix;
+        } else if (uploaded.length > 0) {
+          toastMessage = fmt(getDict().messages.partialUploadAttachments, {
+            uploaded: uploaded.length,
+            failed: failed.length,
+          });
+          errorMessage = failureDetail;
+        } else {
+          toastMessage = null;
+          errorMessage = failureDetail;
+        }
+      } else if (uploaded.length > 0 && !options?.silentSuccessToast) {
+        toastMessage =
+          uploaded.length === 1
+            ? fmt(getDict().messages.uploadedAttachment, { name: uploaded[0].file_name })
+            : fmt(getDict().messages.uploadedAttachments, { count: uploaded.length });
+      }
+
+      set({
+        activeWorkspace: nextWorkspace,
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage,
+        ...(errorMessage ? { errorMessage } : {}),
+      });
+      return { uploaded, uploadedDraftIds, failed };
+    } catch (err) {
+      if (get().activeWorkspace?.id !== activeWorkspace.id) {
+        return { uploaded: [], uploadedDraftIds: [], failed: [] };
+      }
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      const errorMessage = options?.silentSuccessToast
+        ? `${fmt(getDict().messages.statusUpdatedAttachmentFailed, { failed: items.length })} (${message})`
+        : message;
+      set({
+        errorMessage,
+        sessionExpired: isSessionExpired,
+        ...(options?.silentSuccessToast ? { toastMessage: null } : {}),
+      });
+      return {
+        uploaded: [],
+        uploadedDraftIds: [],
+        failed: items.map((item) => ({
+          fileName: item.file.name,
+          reason: message,
+          clientDraftId: item.clientDraftId,
+        })),
+      };
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  updateAttachment: async (attachmentId, patch) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+    const existing = snapshot.attachments.find((a) => a.attachment_id === attachmentId);
+    if (!existing) return null;
+
+    set({ busyMessage: getDict().messages.updatingAttachment, errorMessage: null });
+    try {
+      const updated = await persistUpdateAttachment(activeWorkspace, existing, patch, snapshot);
+      const latestSnapshot = get().snapshot ?? snapshot;
+      const nextSnapshot: DatabaseSnapshot = {
+        ...latestSnapshot,
+        attachments: latestSnapshot.attachments.map((a) =>
+          a.attachment_id === attachmentId ? updated : a,
+        ),
+      };
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.updatedAttachment,
+      });
+      return updated;
     } catch (err) {
       const { message, isSessionExpired } = handleErrorMessage(err);
       set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return null;
+    } finally {
+      set({ busyMessage: null });
+    }
+  },
+
+  deleteAttachment: async (attachmentId) => {
+    const { activeWorkspace, snapshot } = get();
+    if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return false;
+    const existing = snapshot.attachments.find((a) => a.attachment_id === attachmentId);
+    if (!existing) return false;
+
+    set({ busyMessage: getDict().messages.deletingAttachment, errorMessage: null });
+    try {
+      await persistDeleteAttachment(activeWorkspace, existing);
+      const latestSnapshot = get().snapshot ?? snapshot;
+      const nextSnapshot: DatabaseSnapshot = {
+        ...latestSnapshot,
+        attachments: latestSnapshot.attachments.filter((a) => a.attachment_id !== attachmentId),
+      };
+      set({
+        ...buildSnapshotStatePatch(nextSnapshot),
+        toastMessage: getDict().messages.deletedAttachment,
+      });
+      return true;
+    } catch (err) {
+      const { message, isSessionExpired } = handleErrorMessage(err);
+      set({ errorMessage: message, sessionExpired: isSessionExpired });
+      return false;
     } finally {
       set({ busyMessage: null });
     }

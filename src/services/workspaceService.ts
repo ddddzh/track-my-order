@@ -24,6 +24,15 @@ import type {
 import { createId, nowIso, todayDateString } from '../lib/id';
 import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
 import { compressImageToDataUrl, compressImageToFile } from '../lib/itemImage';
+import { compressAttachmentFile } from '../lib/attachmentCompression';
+import {
+  buildAttachmentFileName,
+  buildOrderAttachmentsFolderName,
+} from '../lib/attachmentNaming';
+import {
+  clearAttachmentPreviewCache,
+  setLocalAttachmentPreviewUrl,
+} from '../lib/attachmentPreview';
 import {
   buildWorkspaceAppUrl,
   buildWorkspaceReadmeContent,
@@ -37,6 +46,8 @@ import {
   DriveApiError,
   ensureApplicationsFolder,
   findApplicationsFolder,
+  findOrderAttachmentsSubfolder,
+  findSubfolderByRole,
   getDriveFileMetadata,
   getDriveFolderUrl,
   getDrivePreviewUrl,
@@ -72,6 +83,7 @@ import {
   orderRecordToMap,
   planEntityRowDeduplication,
   recordMatchesEntity,
+  resolveOrderMerchant,
   returnRecordToMap,
   SCHEMA_VERSION,
   shipmentRecordToMap,
@@ -184,6 +196,290 @@ const inFlightImagesFolderCreates = new Map<
   Promise<{ folderId: string; updatedMeta?: DatabaseMeta }>
 >();
 const cachedImagesFolderByWorkspace = new Map<string, string>();
+
+// Deduplicates concurrent lazy `attachments/` root folder creations per workspace.
+const inFlightAttachmentsRootCreates = new Map<
+  string,
+  Promise<{ attachmentsRootId: string; updatedMeta?: DatabaseMeta }>
+>();
+const cachedAttachmentsRootByWorkspace = new Map<string, string>();
+
+// Deduplicates concurrent lazy per-order attachment folder creations (prevents duplicate Drive folders
+// when uploading multiple screenshots/photos to a brand-new order at once).
+const inFlightOrderFolderCreates = new Map<
+  string,
+  Promise<{ folderId: string; updatedOrder?: OrderRecord; updatedMeta?: DatabaseMeta }>
+>();
+const cachedOrderFolderByKey = new Map<string, string>();
+// Tracks Drive order folders already verified as non-trashed during this session.
+const verifiedOrderFolderIds = new Set<string>();
+
+function orderFolderCacheKey(workspaceId: string, orderId: string): string {
+  return `${workspaceId}\u0000${orderId}`;
+}
+
+/**
+ * Clears session-scoped Drive folder lookup caches (invoked on sign-out, cross-tab sign-out,
+ * workspace close, and tests to prevent stale IDs or cross-account bleed).
+ */
+export function clearWorkspaceFolderCaches(workspaceId?: string): void {
+  if (!workspaceId) {
+    cachedImagesFolderByWorkspace.clear();
+    cachedAttachmentsRootByWorkspace.clear();
+    cachedOrderFolderByKey.clear();
+    verifiedOrderFolderIds.clear();
+    return;
+  }
+  cachedImagesFolderByWorkspace.delete(workspaceId);
+  cachedAttachmentsRootByWorkspace.delete(workspaceId);
+  const prefix = `${workspaceId}\u0000`;
+  for (const [key, folderId] of cachedOrderFolderByKey.entries()) {
+    if (key.startsWith(prefix)) {
+      cachedOrderFolderByKey.delete(key);
+      verifiedOrderFolderIds.delete(folderId);
+    }
+  }
+}
+
+function resolveCanonicalMerchantForFolder(
+  order: OrderRecord,
+  entities?: readonly EntityRecord[],
+): string {
+  if (!entities || entities.length === 0) return order.merchant;
+  const resolved = resolveOrderMerchant(order, entities, '');
+  return resolved.displayName || order.merchant;
+}
+
+/**
+ * Best-effort syncs Google Drive per-order attachment folder names when canonical Merchant
+ * entities are renamed, merged, or reconciled. Runs with bounded concurrency and silently
+ * ignores collaborator 403/404 permission errors under `drive.file`.
+ */
+async function syncOrderAttachmentFolderNames(
+  workspace: WorkspaceDescriptor,
+  previousOrders: readonly OrderRecord[],
+  updatedOrders: readonly OrderRecord[],
+  prevEntities: readonly EntityRecord[] | undefined,
+  nextEntities: readonly EntityRecord[] | undefined,
+): Promise<void> {
+  if (workspace.mode !== 'google' || updatedOrders.length === 0) return;
+
+  const prevById = new Map(previousOrders.map((o) => [o.order_id, o]));
+  const tasks: Array<{ folderId: string; newName: string }> = [];
+
+  for (const nextOrder of updatedOrders) {
+    if (!nextOrder.attachments_folder_id) continue;
+    const prevOrder = prevById.get(nextOrder.order_id) ?? nextOrder;
+    const oldMerchant = resolveCanonicalMerchantForFolder(prevOrder, prevEntities);
+    const newMerchant = resolveCanonicalMerchantForFolder(nextOrder, nextEntities);
+    const oldName = buildOrderAttachmentsFolderName(prevOrder, oldMerchant);
+    const newName = buildOrderAttachmentsFolderName(nextOrder, newMerchant);
+    if (newName !== oldName) {
+      tasks.push({ folderId: nextOrder.attachments_folder_id, newName });
+    }
+  }
+
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
+    const batch = tasks.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ({ folderId, newName }) => {
+        try {
+          await renameDriveFile(folderId, newName);
+        } catch {
+          // Best-effort: collaborators under drive.file may lack rename permission
+        }
+      }),
+    );
+  }
+}
+
+async function ensureAttachmentsRootFolder(
+  workspace: WorkspaceDescriptor,
+  meta: DatabaseMeta,
+  now: string,
+  overrideAttachmentsRootId?: string,
+): Promise<{ attachmentsRootId: string; updatedMeta?: DatabaseMeta }> {
+  const existing =
+    overrideAttachmentsRootId ||
+    meta.attachments_folder_id ||
+    workspace.attachmentsFolderId ||
+    cachedAttachmentsRootByWorkspace.get(workspace.id) ||
+    '';
+  if (existing) {
+    cachedAttachmentsRootByWorkspace.set(workspace.id, existing);
+    const updatedMeta =
+      !meta.attachments_folder_id
+        ? { ...meta, attachments_folder_id: existing, updated_at: now }
+        : undefined;
+    return { attachmentsRootId: existing, updatedMeta };
+  }
+
+  const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
+  if (!rootFolderId) {
+    throw new Error('NEED_ATTACHMENTS_FOLDER: Attachments folder is not configured yet.');
+  }
+
+  let pending = inFlightAttachmentsRootCreates.get(workspace.id);
+  if (!pending) {
+    pending = (async () => {
+      let found: DriveFileMeta | null = null;
+      try {
+        found = await findSubfolderByRole(rootFolderId, APP_ROLE_ATTACHMENTS_ROOT);
+      } catch {
+        found = null;
+      }
+
+      let folderId = found && !found.trashed ? found.id : '';
+      if (!folderId) {
+        const createdRoot = await createSubfolder(
+          rootFolderId,
+          'attachments',
+          APP_ROLE_ATTACHMENTS_ROOT,
+        );
+        folderId = createdRoot.id;
+      }
+
+      cachedAttachmentsRootByWorkspace.set(workspace.id, folderId);
+
+      const updatedMeta: DatabaseMeta = {
+        ...meta,
+        attachments_folder_id: folderId,
+        updated_at: now,
+      };
+      try {
+        await patchMetaKeysRaw(workspace.id, {
+          attachments_folder_id: folderId,
+          updated_at: now,
+        });
+      } catch {
+        // Keep using discovered/created folder ID even if `_Meta` patch fails transiently
+      }
+      return { attachmentsRootId: folderId, updatedMeta };
+    })().finally(() => {
+      inFlightAttachmentsRootCreates.delete(workspace.id);
+    });
+    inFlightAttachmentsRootCreates.set(workspace.id, pending);
+  }
+
+  return pending;
+}
+
+/**
+ * Resolves (or lazily creates) the single deterministic Google Drive subfolder for an order:
+ * 1. Reuses `order.attachments_folder_id` (unless `forceRecover` is true after a 404/trashed upload).
+ * 2. Deduplicates concurrent creates per `(workspaceId, orderId)` via `inFlightOrderFolderCreates`.
+ * 3. Self-heals via `findOrderAttachmentsSubfolder(attachmentsRootId, order.order_id)` using
+ *    `appProperties.order_id` before creating a new folder, ensuring 1 order = 1 folder across devices.
+ * 4. Names the folder deterministically via `buildOrderAttachmentsFolderName`.
+ */
+async function ensureOrderAttachmentsFolder(
+  workspace: WorkspaceDescriptor,
+  meta: DatabaseMeta,
+  order: OrderRecord,
+  options?: {
+    overrideAttachmentsRootId?: string;
+    entities?: readonly EntityRecord[];
+    forceRecover?: boolean;
+  },
+): Promise<{
+  folderId: string;
+  updatedOrder?: OrderRecord;
+  updatedMeta?: DatabaseMeta;
+}> {
+  const cacheKey = orderFolderCacheKey(workspace.id, order.order_id);
+
+  if (options?.forceRecover) {
+    const staleId = order.attachments_folder_id || cachedOrderFolderByKey.get(cacheKey);
+    if (staleId) verifiedOrderFolderIds.delete(staleId);
+    cachedOrderFolderByKey.delete(cacheKey);
+  } else {
+    const existingId = order.attachments_folder_id || cachedOrderFolderByKey.get(cacheKey) || '';
+    if (existingId) {
+      cachedOrderFolderByKey.set(cacheKey, existingId);
+      const now = nowIso();
+      const updatedOrder = !order.attachments_folder_id
+        ? { ...order, attachments_folder_id: existingId, updated_at: now }
+        : undefined;
+      const cachedRootId = cachedAttachmentsRootByWorkspace.get(workspace.id);
+      const updatedMeta =
+        !meta.attachments_folder_id && cachedRootId
+          ? { ...meta, attachments_folder_id: cachedRootId, updated_at: now }
+          : undefined;
+      return { folderId: existingId, updatedOrder, updatedMeta };
+    }
+  }
+
+  let pending = inFlightOrderFolderCreates.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      const now = nowIso();
+      const { attachmentsRootId, updatedMeta } = await ensureAttachmentsRootFolder(
+        workspace,
+        meta,
+        now,
+        options?.overrideAttachmentsRootId,
+      );
+
+      const canonicalMerchant = resolveCanonicalMerchantForFolder(order, options?.entities);
+      const deterministicName = buildOrderAttachmentsFolderName(order, canonicalMerchant);
+
+      let found: DriveFileMeta | null = null;
+      try {
+        found = await findOrderAttachmentsSubfolder(attachmentsRootId, order.order_id);
+      } catch {
+        found = null;
+      }
+
+      let folderId = found && !found.trashed ? found.id : '';
+      if (folderId && found && found.name !== deterministicName) {
+        // Best-effort align discovered folder name to latest canonical metadata
+        try {
+          await renameDriveFile(folderId, deterministicName);
+        } catch {
+          // Ignore 403/404 for collaborators under drive.file
+        }
+      }
+
+      if (!folderId) {
+        const createdOrderFolder = await createSubfolder(
+          attachmentsRootId,
+          deterministicName,
+          APP_ROLE_ORDER_ATTACHMENTS,
+          { order_id: order.order_id },
+        );
+        folderId = createdOrderFolder.id;
+      }
+
+      cachedOrderFolderByKey.set(cacheKey, folderId);
+      verifiedOrderFolderIds.add(folderId);
+
+      const updatedOrder: OrderRecord = {
+        ...order,
+        attachments_folder_id: folderId,
+        updated_at: now,
+      };
+      try {
+        await updateCellsByIdRaw(workspace.id, [
+          {
+            tab: 'Orders',
+            id: updatedOrder.order_id,
+            cells: { attachments_folder_id: folderId, updated_at: now },
+          },
+        ]);
+      } catch {
+        // Keep using the created/discovered folder ID even if writing Orders fails transiently
+      }
+
+      return { folderId, updatedOrder, updatedMeta };
+    })().finally(() => {
+      inFlightOrderFolderCreates.delete(cacheKey);
+    });
+    inFlightOrderFolderCreates.set(cacheKey, pending);
+  }
+
+  return pending;
+}
 
 export async function listGoogleAppWorkspaces(
   accountEmail?: string | null,
@@ -1595,6 +1891,26 @@ export async function persistUpdateOrder(
     if (Object.keys(metaPatch).length > 0) {
       await patchMetaKeysRaw(workspace.id, metaPatch);
     }
+
+    // Best-effort keep the Drive attachments subfolder name deterministically synced
+    // whenever merchant, order_number, or order_date changes on an order that already has a folder.
+    if (order.attachments_folder_id) {
+      const oldMerchant = resolveCanonicalMerchantForFolder(existing, currentSnapshot.entities);
+      const nextEntitiesPool =
+        createdEntities.length > 0
+          ? [...(currentSnapshot.entities ?? []), ...createdEntities]
+          : currentSnapshot.entities;
+      const newMerchant = resolveCanonicalMerchantForFolder(order, nextEntitiesPool);
+      const oldFolderName = buildOrderAttachmentsFolderName(existing, oldMerchant);
+      const newFolderName = buildOrderAttachmentsFolderName(order, newMerchant);
+      if (newFolderName !== oldFolderName) {
+        try {
+          await renameDriveFile(order.attachments_folder_id, newFolderName);
+        } catch {
+          // Best-effort: collaborators under drive.file may lack rename permission on owner-created folders
+        }
+      }
+    }
   }
 
   return { order, nextMeta, createdEntities };
@@ -1815,60 +2131,18 @@ export async function persistUploadItemImage(
   }
 
   // Graceful fallback to existing attachments/ folder path
-  let attachmentsRootId = meta.attachments_folder_id || workspace.attachmentsFolderId || '';
-
-  if (!attachmentsRootId) {
-    const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
-    if (!rootFolderId) {
-      throw new Error('Attachments folder is not linked yet. Unable to upload product image.');
-    }
-    const createdRoot = await createSubfolder(
-      rootFolderId,
-      'attachments',
-      APP_ROLE_ATTACHMENTS_ROOT,
-    );
-    attachmentsRootId = createdRoot.id;
-    updatedMeta = { ...meta, attachments_folder_id: attachmentsRootId, updated_at: now };
-    await patchMetaKeysRaw(workspace.id, {
-      attachments_folder_id: attachmentsRootId,
-      updated_at: now,
-    });
-  }
-
-  let targetFolderId = attachmentsRootId;
+  let targetFolderId = '';
   let updatedOrder: OrderRecord | undefined;
 
   if (order) {
-    if (order.attachments_folder_id) {
-      targetFolderId = order.attachments_folder_id;
-    } else {
-      const safeName = [
-        order.order_date || 'undated',
-        order.merchant || 'order',
-        order.order_number || order.order_id,
-      ]
-        .join('_')
-        .replace(/[^\w.-]+/g, '_')
-        .slice(0, 80);
-      const createdOrderFolder = await createSubfolder(
-        attachmentsRootId,
-        safeName,
-        APP_ROLE_ORDER_ATTACHMENTS,
-      );
-      targetFolderId = createdOrderFolder.id;
-      updatedOrder = {
-        ...order,
-        attachments_folder_id: targetFolderId,
-        updated_at: now,
-      };
-      await updateCellsByIdRaw(workspace.id, [
-        {
-          tab: 'Orders',
-          id: updatedOrder.order_id,
-          cells: { attachments_folder_id: targetFolderId, updated_at: now },
-        },
-      ]);
-    }
+    const resolvedFolder = await ensureOrderAttachmentsFolder(workspace, meta, order);
+    targetFolderId = resolvedFolder.folderId;
+    updatedOrder = resolvedFolder.updatedOrder;
+    updatedMeta = resolvedFolder.updatedMeta ?? updatedMeta;
+  } else {
+    const rootRes = await ensureAttachmentsRootFolder(workspace, meta, now);
+    targetFolderId = rootRes.attachmentsRootId;
+    updatedMeta = rootRes.updatedMeta ?? updatedMeta;
   }
 
   const uploaded = await uploadFileToFolder(targetFolderId, compressedFile, fileName);
@@ -3035,124 +3309,537 @@ export async function persistCreateReturnWithBinding(
   return { ret, updatedItems, splitNewItems, createdEntities };
 }
 
+export interface UploadAttachmentItemInput {
+  /** Optional client-side draft ID for idempotent partial-failure pruning on retry. */
+  clientDraftId?: string;
+  file: File;
+  /** Optional already-compressed file (from UI pre-compression) to avoid double Canvas encoding. */
+  precompressedFile?: File;
+  targetType: AttachmentTargetType;
+  targetId: string;
+  category: AttachmentCategory;
+  notes?: string;
+  dateStr?: string;
+}
+
+export interface BatchAttachmentUploadResult {
+  uploaded: AttachmentRecord[];
+  uploadedDraftIds: string[];
+  failed: Array<{ fileName: string; reason: string; clientDraftId?: string }>;
+  updatedOrder?: OrderRecord;
+  updatedMeta?: DatabaseMeta;
+}
+
+function resolveTargetSequenceNumber(
+  targetType: AttachmentTargetType,
+  targetId: string,
+  orderId: string,
+  snapshot?: DatabaseSnapshot,
+): number | undefined {
+  if (!snapshot || !targetId) return undefined;
+  if (targetType === 'shipment') {
+    const orderShipments = snapshot.shipments.filter((s) => s.order_id === orderId);
+    const idx = orderShipments.findIndex((s) => s.shipment_id === targetId);
+    return idx >= 0 ? idx + 1 : undefined;
+  }
+  if (targetType === 'return') {
+    const orderReturns = snapshot.returns.filter((r) => r.order_id === orderId);
+    const idx = orderReturns.findIndex((r) => r.return_id === targetId);
+    return idx >= 0 ? idx + 1 : undefined;
+  }
+  if (targetType === 'item') {
+    const orderItems = snapshot.items.filter((i) => i.order_id === orderId);
+    const idx = orderItems.findIndex((i) => i.item_id === targetId);
+    return idx >= 0 ? idx + 1 : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Compresses and uploads one or more attachments to an order's deterministic Google Drive folder,
+ * naming each file by lifecycle stage + tag + target scope + date + short ID, and writing all
+ * new `Attachments` rows in a single batched Sheets API append.
+ */
+export async function persistUploadOrderAttachments(
+  workspace: WorkspaceDescriptor,
+  meta: DatabaseMeta,
+  order: OrderRecord,
+  items: readonly UploadAttachmentItemInput[],
+  options: {
+    uploadedBy: string;
+    overrideAttachmentsRootId?: string;
+    snapshot?: DatabaseSnapshot;
+  },
+): Promise<BatchAttachmentUploadResult> {
+  if (items.length === 0) {
+    return { uploaded: [], uploadedDraftIds: [], failed: [] };
+  }
+
+  const now = nowIso();
+  const uploaded: AttachmentRecord[] = [];
+  const uploadedDraftIds: string[] = [];
+  const failed: Array<{ fileName: string; reason: string; clientDraftId?: string }> = [];
+
+  if (workspace.mode !== 'google') {
+    for (const item of items) {
+      const attachmentId = createId('att');
+      const finalFile =
+        item.precompressedFile ?? (await compressAttachmentFile(item.file, item.category)).file;
+      const targetSeq = resolveTargetSequenceNumber(
+        item.targetType,
+        item.targetId,
+        order.order_id,
+        options.snapshot,
+      );
+      const deterministicFileName = buildAttachmentFileName({
+        category: item.category,
+        targetType: item.targetType,
+        targetSeq,
+        attachmentId,
+        dateStr: item.dateStr,
+        originalFileName: finalFile.name,
+        mimeType: finalFile.type,
+      });
+      const driveFileId = `mem_${attachmentId}`;
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          setLocalAttachmentPreviewUrl(driveFileId, URL.createObjectURL(finalFile));
+        } catch {
+          // ignore in non-browser test runtimes
+        }
+      }
+      uploaded.push({
+        attachment_id: attachmentId,
+        order_id: order.order_id,
+        target_type: item.targetType,
+        target_id: item.targetId,
+        category: item.category,
+        file_name: deterministicFileName,
+        mime_type: finalFile.type || 'application/octet-stream',
+        file_size: finalFile.size,
+        drive_file_id: driveFileId,
+        web_view_link: '',
+        uploaded_by: options.uploadedBy || 'user@local',
+        created_at: now,
+        notes: (item.notes ?? '').trim(),
+      });
+      if (item.clientDraftId) {
+        uploadedDraftIds.push(item.clientDraftId);
+      }
+    }
+    return { uploaded, uploadedDraftIds, failed };
+  }
+
+  const resolvedFolder = await ensureOrderAttachmentsFolder(workspace, meta, order, {
+    overrideAttachmentsRootId: options.overrideAttachmentsRootId,
+    entities: options.snapshot?.entities,
+  });
+
+  let orderFolderId = resolvedFolder.folderId;
+  let updatedOrder = resolvedFolder.updatedOrder;
+  let updatedMeta = resolvedFolder.updatedMeta;
+  let activeOrder = updatedOrder ?? order;
+  let activeMeta = updatedMeta ?? meta;
+
+  // Guard against uploading into a manually trashed Drive order folder (Drive API v3 often accepts
+  // child uploads into trashed parents with HTTP 200 rather than 404). Verify once per session.
+  let folderConfirmedTrashed = false;
+  if (orderFolderId && !verifiedOrderFolderIds.has(orderFolderId)) {
+    const folderMeta = await tryGetDriveFileMetadata(orderFolderId);
+    if (folderMeta?.trashed) {
+      folderConfirmedTrashed = true;
+      const recovered = await ensureOrderAttachmentsFolder(workspace, activeMeta, activeOrder, {
+        overrideAttachmentsRootId: options.overrideAttachmentsRootId,
+        entities: options.snapshot?.entities,
+        forceRecover: true,
+      });
+      orderFolderId = recovered.folderId;
+      updatedOrder = recovered.updatedOrder ?? updatedOrder;
+      updatedMeta = recovered.updatedMeta ?? updatedMeta;
+      activeOrder = updatedOrder ?? activeOrder;
+      activeMeta = updatedMeta ?? activeMeta;
+    } else if (folderMeta && !folderMeta.trashed) {
+      verifiedOrderFolderIds.add(orderFolderId);
+    }
+  }
+
+  let uploadTargetFolderId = orderFolderId;
+
+  for (const item of items) {
+    const attachmentId = createId('att');
+    try {
+      const finalFile =
+        item.precompressedFile ?? (await compressAttachmentFile(item.file, item.category)).file;
+      const targetSeq = resolveTargetSequenceNumber(
+        item.targetType,
+        item.targetId,
+        order.order_id,
+        options.snapshot,
+      );
+      const deterministicFileName = buildAttachmentFileName({
+        category: item.category,
+        targetType: item.targetType,
+        targetSeq,
+        attachmentId,
+        dateStr: item.dateStr,
+        originalFileName: finalFile.name,
+        mimeType: finalFile.type,
+      });
+
+      const appProps = {
+        order_id: order.order_id,
+        attachment_id: attachmentId,
+        attachment_tag: item.category,
+      };
+
+      let driveMeta: DriveFileMeta;
+      try {
+        driveMeta = await uploadFileToFolder(
+          uploadTargetFolderId,
+          finalFile,
+          deterministicFileName,
+          appProps,
+        );
+      } catch (uploadErr) {
+        if (uploadErr instanceof DriveApiError && uploadErr.status === 404) {
+          // Under per-user `drive.file` grants, a collaborator (`workspace.isOwner === false`)
+          // can receive 404 on an owner-created per-order subfolder that wasn't individually opened
+          // in Picker. Do NOT create a duplicate subfolder or overwrite `Orders.attachments_folder_id`;
+          // fall back to uploading into the shared `attachments/` root folder instead.
+          if (
+            activeOrder.attachments_folder_id &&
+            workspace.isOwner === false &&
+            !folderConfirmedTrashed
+          ) {
+            const rootResolved = await ensureAttachmentsRootFolder(
+              workspace,
+              activeMeta,
+              now,
+              options.overrideAttachmentsRootId,
+            );
+            updatedMeta = rootResolved.updatedMeta ?? updatedMeta;
+            activeMeta = updatedMeta ?? activeMeta;
+            uploadTargetFolderId = rootResolved.attachmentsRootId;
+            driveMeta = await uploadFileToFolder(
+              uploadTargetFolderId,
+              finalFile,
+              deterministicFileName,
+              appProps,
+            );
+          } else {
+            // Owner (or confirmed trashed folder): self-heal by recovering/recreating order folder
+            const recovered = await ensureOrderAttachmentsFolder(workspace, activeMeta, activeOrder, {
+              overrideAttachmentsRootId: options.overrideAttachmentsRootId,
+              entities: options.snapshot?.entities,
+              forceRecover: true,
+            });
+            orderFolderId = recovered.folderId;
+            uploadTargetFolderId = orderFolderId;
+            updatedOrder = recovered.updatedOrder ?? updatedOrder;
+            updatedMeta = recovered.updatedMeta ?? updatedMeta;
+            activeOrder = updatedOrder ?? activeOrder;
+            activeMeta = updatedMeta ?? activeMeta;
+            driveMeta = await uploadFileToFolder(
+              uploadTargetFolderId,
+              finalFile,
+              deterministicFileName,
+              appProps,
+            );
+          }
+        } else {
+          throw uploadErr;
+        }
+      }
+
+      if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        try {
+          setLocalAttachmentPreviewUrl(driveMeta.id, URL.createObjectURL(finalFile));
+        } catch {
+          // ignore
+        }
+      }
+
+      uploaded.push({
+        attachment_id: attachmentId,
+        order_id: order.order_id,
+        target_type: item.targetType,
+        target_id: item.targetId,
+        category: item.category,
+        file_name: driveMeta.name || deterministicFileName,
+        mime_type: driveMeta.mimeType || finalFile.type || 'application/octet-stream',
+        file_size: Number(driveMeta.size ?? finalFile.size) || 0,
+        drive_file_id: driveMeta.id,
+        web_view_link: driveMeta.webViewLink || getDrivePreviewUrl(driveMeta.id),
+        uploaded_by: options.uploadedBy,
+        created_at: now,
+        notes: (item.notes ?? '').trim(),
+      });
+      if (item.clientDraftId) {
+        uploadedDraftIds.push(item.clientDraftId);
+      }
+    } catch (err) {
+      failed.push({
+        fileName: item.file.name,
+        reason: err instanceof Error ? err.message : String(err),
+        clientDraftId: item.clientDraftId,
+      });
+    }
+  }
+
+  if (uploaded.length > 0) {
+    try {
+      await appendRecordsRaw(
+        workspace.id,
+        'Attachments',
+        uploaded.map(attachmentRecordToMap),
+      );
+    } catch (sheetErr) {
+      // Roll back uncommitted Drive uploads & local preview ObjectURLs so failed Sheet writes
+      // do not leave untracked orphaned files in Drive or leak blob: URLs.
+      await Promise.all(
+        uploaded.map(async (att) => {
+          clearAttachmentPreviewCache(att.drive_file_id);
+          if (att.drive_file_id && !att.drive_file_id.startsWith('mem_')) {
+            try {
+              await trashDriveFile(att.drive_file_id);
+            } catch {
+              // best-effort rollback
+            }
+          }
+        }),
+      );
+      throw sheetErr;
+    }
+  }
+
+  return { uploaded, uploadedDraftIds, failed, updatedOrder, updatedMeta };
+}
+
 export async function persistUploadOrderAttachment(
   workspace: WorkspaceDescriptor,
   meta: DatabaseMeta,
   order: OrderRecord,
   options: {
     file: File;
+    precompressedFile?: File;
     targetType: AttachmentTargetType;
     targetId: string;
     category: AttachmentCategory;
     uploadedBy: string;
     notes?: string;
+    dateStr?: string;
     overrideAttachmentsRootId?: string;
+    snapshot?: DatabaseSnapshot;
   },
 ): Promise<{
   attachment: AttachmentRecord;
   updatedOrder?: OrderRecord;
   updatedMeta?: DatabaseMeta;
 }> {
-  const now = nowIso();
-  const attachmentId = createId('att');
+  const res = await persistUploadOrderAttachments(
+    workspace,
+    meta,
+    order,
+    [
+      {
+        file: options.file,
+        precompressedFile: options.precompressedFile,
+        targetType: options.targetType,
+        targetId: options.targetId,
+        category: options.category,
+        notes: options.notes,
+        dateStr: options.dateStr,
+      },
+    ],
+    {
+      uploadedBy: options.uploadedBy,
+      overrideAttachmentsRootId: options.overrideAttachmentsRootId,
+      snapshot: options.snapshot,
+    },
+  );
 
-  if (workspace.mode !== 'google') {
-    const attachment: AttachmentRecord = {
-      attachment_id: attachmentId,
-      order_id: order.order_id,
-      target_type: options.targetType,
-      target_id: options.targetId,
-      category: options.category,
-      file_name: options.file.name,
-      mime_type: options.file.type || 'application/octet-stream',
-      file_size: options.file.size,
-      drive_file_id: `mem_${attachmentId}`,
-      web_view_link: '',
-      uploaded_by: options.uploadedBy || 'user@local',
-      created_at: now,
-      notes: (options.notes ?? '').trim(),
-    };
-    return { attachment };
+  if (res.uploaded.length === 0) {
+    throw new Error(res.failed[0]?.reason || 'Failed to upload attachment.');
   }
 
-  let updatedMeta: DatabaseMeta | undefined;
-  let attachmentsRootId =
-    options.overrideAttachmentsRootId ||
-    meta.attachments_folder_id ||
-    workspace.attachmentsFolderId ||
-    '';
+  return {
+    attachment: res.uploaded[0],
+    updatedOrder: res.updatedOrder,
+    updatedMeta: res.updatedMeta,
+  };
+}
 
-  if (!attachmentsRootId) {
-    const rootFolderId = meta.root_folder_id || workspace.rootFolderId;
-    if (!rootFolderId) {
-      throw new Error(
-        'NEED_ATTACHMENTS_FOLDER: Attachments folder is not configured yet.',
-      );
-    }
-    const createdRoot = await createSubfolder(
-      rootFolderId,
-      'attachments',
-      APP_ROLE_ATTACHMENTS_ROOT,
+export interface AttachmentUpdatePatch {
+  category?: AttachmentCategory;
+  target_type?: AttachmentTargetType;
+  target_id?: string;
+  notes?: string;
+}
+
+/**
+ * Updates an attachment's tag, target scope, or notes in `Attachments`, and best-effort
+ * renames the underlying Google Drive file to keep its deterministic lifecycle name synced.
+ */
+export async function persistUpdateAttachment(
+  workspace: WorkspaceDescriptor,
+  existing: AttachmentRecord,
+  patch: AttachmentUpdatePatch,
+  snapshot?: DatabaseSnapshot,
+): Promise<AttachmentRecord> {
+  const nextCategory = patch.category ?? existing.category;
+  const nextTargetType = patch.target_type ?? existing.target_type;
+  const nextTargetId = patch.target_id !== undefined ? patch.target_id.trim() : existing.target_id;
+  const nextNotes = patch.notes !== undefined ? patch.notes.trim() : existing.notes;
+
+  const semanticChanged =
+    nextCategory !== existing.category ||
+    nextTargetType !== existing.target_type ||
+    nextTargetId !== existing.target_id;
+
+  let nextFileName = existing.file_name;
+  if (semanticChanged) {
+    const targetSeq = resolveTargetSequenceNumber(
+      nextTargetType,
+      nextTargetId,
+      existing.order_id,
+      snapshot,
     );
-    attachmentsRootId = createdRoot.id;
-    updatedMeta = { ...meta, attachments_folder_id: attachmentsRootId, updated_at: now };
-    await patchMetaKeysRaw(workspace.id, {
-      attachments_folder_id: attachmentsRootId,
-      updated_at: now,
+    nextFileName = buildAttachmentFileName({
+      category: nextCategory,
+      targetType: nextTargetType,
+      targetSeq,
+      attachmentId: existing.attachment_id,
+      dateStr: existing.created_at,
+      originalFileName: existing.file_name,
+      mimeType: existing.mime_type,
     });
   }
 
-  let orderFolderId = order.attachments_folder_id;
-  let updatedOrder: OrderRecord | undefined;
-
-  if (!orderFolderId) {
-    const safeName = [
-      order.order_date || 'undated',
-      order.merchant || 'order',
-      order.order_number || order.order_id,
-    ]
-      .join('_')
-      .replace(/[^\w.-]+/g, '_')
-      .slice(0, 80);
-    const createdOrderFolder = await createSubfolder(
-      attachmentsRootId,
-      safeName,
-      APP_ROLE_ORDER_ATTACHMENTS,
-    );
-    orderFolderId = createdOrderFolder.id;
-    updatedOrder = {
-      ...order,
-      attachments_folder_id: orderFolderId,
-      updated_at: now,
-    };
-    await updateCellsByIdRaw(workspace.id, [
-      {
-        tab: 'Orders',
-        id: updatedOrder.order_id,
-        cells: { attachments_folder_id: orderFolderId, updated_at: now },
-      },
-    ]);
-  }
-
-  const uploaded = await uploadFileToFolder(orderFolderId, options.file);
-  const attachment: AttachmentRecord = {
-    attachment_id: attachmentId,
-    order_id: order.order_id,
-    target_type: options.targetType,
-    target_id: options.targetId,
-    category: options.category,
-    file_name: uploaded.name || options.file.name,
-    mime_type: uploaded.mimeType || options.file.type || 'application/octet-stream',
-    file_size: Number(uploaded.size ?? options.file.size) || 0,
-    drive_file_id: uploaded.id,
-    web_view_link: uploaded.webViewLink || getDrivePreviewUrl(uploaded.id),
-    uploaded_by: options.uploadedBy,
-    created_at: now,
-    notes: (options.notes ?? '').trim(),
+  const updated: AttachmentRecord = {
+    ...existing,
+    category: nextCategory,
+    target_type: nextTargetType,
+    target_id: nextTargetId,
+    file_name: nextFileName,
+    notes: nextNotes,
   };
 
-  await appendRecordsRaw(workspace.id, 'Attachments', [attachmentRecordToMap(attachment)]);
-  return { attachment, updatedOrder, updatedMeta };
+  if (workspace.mode === 'google') {
+    if (semanticChanged && existing.drive_file_id && nextFileName !== existing.file_name) {
+      try {
+        await renameDriveFile(existing.drive_file_id, nextFileName);
+      } catch {
+        // Best-effort: collaborators may lack rename permission on files uploaded by another user
+      }
+    }
+
+    const cells: Record<string, SheetCellValue> = {};
+    if (patch.category !== undefined) cells.category = updated.category;
+    if (patch.target_type !== undefined) cells.target_type = updated.target_type;
+    if (patch.target_id !== undefined) cells.target_id = updated.target_id;
+    if (patch.notes !== undefined) cells.notes = updated.notes;
+    if (nextFileName !== existing.file_name) cells.file_name = nextFileName;
+
+    if (Object.keys(cells).length > 0) {
+      await updateCellsByIdRaw(workspace.id, [
+        { tab: 'Attachments', id: existing.attachment_id, cells },
+      ]);
+    }
+  }
+
+  return updated;
+}
+
+/**
+ * Deletes an attachment row from `Attachments` and best-effort moves the corresponding
+ * Google Drive file to Drive Trash (recoverable for 30 days, per Decision 5-A).
+ */
+export async function persistDeleteAttachment(
+  workspace: WorkspaceDescriptor,
+  attachment: AttachmentRecord,
+): Promise<{ trashedInDrive: boolean }> {
+  let trashedInDrive = false;
+
+  if (workspace.mode === 'google') {
+    await deleteRowsById(workspace.id, 'Attachments', [attachment.attachment_id]);
+    if (attachment.drive_file_id && !attachment.drive_file_id.startsWith('mem_')) {
+      try {
+        await trashDriveFile(attachment.drive_file_id);
+        trashedInDrive = true;
+      } catch {
+        // Best-effort: ignore 403/404 if file already trashed or uploaded by another collaborator
+        trashedInDrive = false;
+      }
+    }
+  }
+
+  clearAttachmentPreviewCache(attachment.drive_file_id);
+  return { trashedInDrive };
+}
+
+/**
+ * Safely re-parents attachments bound to a deleted Shipment, Return, or Item back to their parent
+ * Order so proofs (receipts, photos, QR codes) are preserved instead of becoming orphaned,
+ * stripping stale `_P1_`/`_R1_`/`_I1_` scope tokens from filenames (and best-effort renaming in Drive).
+ */
+export async function persistReparentAttachmentsToOrder(
+  workspace: WorkspaceDescriptor,
+  attachments: readonly AttachmentRecord[],
+): Promise<AttachmentRecord[]> {
+  if (attachments.length === 0) return [];
+  const reparented = attachments.map((att) => {
+    const nextFileName = buildAttachmentFileName({
+      category: att.category,
+      targetType: 'order',
+      targetSeq: undefined,
+      attachmentId: att.attachment_id,
+      dateStr: att.created_at,
+      originalFileName: att.file_name,
+      mimeType: att.mime_type,
+    });
+    return {
+      ...att,
+      target_type: 'order' as const,
+      target_id: att.order_id,
+      file_name: nextFileName,
+    };
+  });
+
+  if (workspace.mode === 'google') {
+    await Promise.all(
+      reparented.map(async (att, idx) => {
+        const prev = attachments[idx];
+        if (att.drive_file_id && !att.drive_file_id.startsWith('mem_') && att.file_name !== prev.file_name) {
+          try {
+            await renameDriveFile(att.drive_file_id, att.file_name);
+          } catch {
+            // Best-effort: collaborators under drive.file may lack rename permission
+          }
+        }
+      }),
+    );
+
+    await updateCellsByIdRaw(
+      workspace.id,
+      reparented.map((att, idx) => {
+        const prev = attachments[idx];
+        const cells: Record<string, SheetCellValue> = {
+          target_type: 'order',
+          target_id: att.order_id,
+        };
+        if (att.file_name !== prev.file_name) {
+          cells.file_name = att.file_name;
+        }
+        return {
+          tab: 'Attachments' as const,
+          id: att.attachment_id,
+          cells,
+        };
+      }),
+    );
+  }
+
+  return reparented;
 }
 
 export async function persistDeleteOrderCascade(
@@ -3160,6 +3847,21 @@ export async function persistDeleteOrderCascade(
   snapshot: DatabaseSnapshot,
   orderId: string,
 ): Promise<void> {
+  const targetOrder = snapshot.orders.find((o) => o.order_id === orderId);
+  const orderAttachments = snapshot.attachments.filter((a) => a.order_id === orderId);
+
+  // Clear local preview ObjectURLs and folder caches regardless of workspace mode
+  for (const att of orderAttachments) {
+    clearAttachmentPreviewCache(att.drive_file_id);
+  }
+  const cacheKey = orderFolderCacheKey(workspace.id, orderId);
+  const cachedFolderId = cachedOrderFolderByKey.get(cacheKey);
+  cachedOrderFolderByKey.delete(cacheKey);
+  if (cachedFolderId) verifiedOrderFolderIds.delete(cachedFolderId);
+  if (targetOrder?.attachments_folder_id) {
+    verifiedOrderFolderIds.delete(targetOrder.attachments_folder_id);
+  }
+
   if (workspace.mode !== 'google') return;
 
   const itemIds = snapshot.items.filter((i) => i.order_id === orderId).map((i) => i.item_id);
@@ -3169,9 +3871,7 @@ export async function persistDeleteOrderCascade(
   const returnIds = snapshot.returns
     .filter((r) => r.order_id === orderId)
     .map((r) => r.return_id);
-  const attIds = snapshot.attachments
-    .filter((a) => a.order_id === orderId)
-    .map((a) => a.attachment_id);
+  const attIds = orderAttachments.map((a) => a.attachment_id);
 
   await Promise.all([
     deleteRowsById(workspace.id, 'Items', itemIds),
@@ -3180,6 +3880,33 @@ export async function persistDeleteOrderCascade(
     deleteRowsById(workspace.id, 'Attachments', attIds),
     deleteRowsById(workspace.id, 'Orders', [orderId]),
   ]);
+
+  // Best-effort move the order's Drive attachments folder to Drive Trash; if folder trash is
+  // skipped or fails (e.g. collaborator lacks `canTrash` on an owner-created folder), still
+  // best-effort trash individual attachment files the caller has permission to trash.
+  const folderToTrash = targetOrder?.attachments_folder_id || cachedFolderId || '';
+  let folderTrashed = false;
+  if (folderToTrash) {
+    try {
+      await trashDriveFile(folderToTrash);
+      folderTrashed = true;
+    } catch {
+      // Best-effort: ignore 403/404 for collaborators or already-trashed folders
+      folderTrashed = false;
+    }
+  }
+  if (!folderTrashed && orderAttachments.length > 0) {
+    await Promise.all(
+      orderAttachments.map(async (att) => {
+        if (!att.drive_file_id || att.drive_file_id.startsWith('mem_')) return;
+        try {
+          await trashDriveFile(att.drive_file_id);
+        } catch {
+          // Best-effort
+        }
+      }),
+    );
+  }
 }
 
 // ============================================================================
@@ -3441,13 +4168,24 @@ export async function persistRenameEntity(
     await updateCellsByIdRaw(workspace.id, cellUpdates, { strictColumns: true });
   }
 
+  const nextEntities = existingEntities.map((e) => (e.entity_id === entityId ? updatedEntity : e));
   const nextSnapshot: DatabaseSnapshot = {
     ...snapshot,
     orders: nextOrders,
     shipments: nextShipments,
     returns: nextReturns,
-    entities: existingEntities.map((e) => (e.entity_id === entityId ? updatedEntity : e)),
+    entities: nextEntities,
   };
+
+  if (updatedEntity.entity_type === 'merchant' && updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      updatedOrders,
+      existingEntities,
+      nextEntities,
+    );
+  }
 
   return {
     entity: updatedEntity,
@@ -3618,13 +4356,24 @@ export async function persistMergeEntities(
     await deleteRowsById(workspace.id, 'Entities', [source.entity_id]);
   }
 
+  const nextEntities = existingEntities.filter((e) => e.entity_id !== source.entity_id);
   const nextSnapshot: DatabaseSnapshot = {
     ...snapshot,
     orders: nextOrders,
     shipments: nextShipments,
     returns: nextReturns,
-    entities: existingEntities.filter((e) => e.entity_id !== source.entity_id),
+    entities: nextEntities,
   };
+
+  if (target.entity_type === 'merchant' && updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      updatedOrders,
+      existingEntities,
+      nextEntities,
+    );
+  }
 
   return {
     target,
@@ -3877,14 +4626,25 @@ export async function persistUnlinkAndRemoveEntity(
     });
   }
 
+  const nextEntities = existingEntities.filter((e) => e.entity_id !== target.entity_id);
   const nextSnapshot: DatabaseSnapshot = {
     ...snapshot,
     meta: nextMeta,
     orders: nextOrders,
     shipments: nextShipments,
     returns: nextReturns,
-    entities: existingEntities.filter((e) => e.entity_id !== target.entity_id),
+    entities: nextEntities,
   };
+
+  if (target.entity_type === 'merchant' && updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      updatedOrders,
+      existingEntities,
+      nextEntities,
+    );
+  }
 
   return {
     deletedEntityId: target.entity_id,
@@ -4095,6 +4855,16 @@ export async function persistResolveUnlinkedMerge(
     await updateCellsByIdRaw(workspace.id, applied.cellUpdates, { strictColumns: true });
   }
 
+  if (target.entity_type === 'merchant' && applied.updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      applied.updatedOrders,
+      snapshot.entities,
+      snapshot.entities,
+    );
+  }
+
   return {
     target,
     updatedOrders: applied.updatedOrders,
@@ -4199,6 +4969,16 @@ export async function persistResolveUnlinkedCreate(
     }
   }
 
+  if (entity.entity_type === 'merchant' && applied.updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      applied.updatedOrders,
+      existingEntities,
+      nextEntities,
+    );
+  }
+
   return {
     entity,
     created,
@@ -4264,6 +5044,15 @@ export async function persistResolveMismatchAdopt(
     if (workspace.mode === 'google' && applied.cellUpdates.length > 0) {
       await updateCellsByIdRaw(workspace.id, applied.cellUpdates, { strictColumns: true });
     }
+    if (existingOther.entity_type === 'merchant' && applied.updatedOrders.length > 0) {
+      await syncOrderAttachmentFolderNames(
+        workspace,
+        snapshot.orders,
+        applied.updatedOrders,
+        existingEntities,
+        existingEntities,
+      );
+    }
     return {
       mode: 'relinked_existing',
       entity: existingOther,
@@ -4327,6 +5116,7 @@ export async function persistResolveMismatchAdopt(
     },
   ];
   const updatedOrders: OrderRecord[] = [];
+  const canonicalFolderSyncOrders: OrderRecord[] = [];
   const updatedShipments: ShipmentRecord[] = [];
   const updatedReturns: ReturnRecord[] = [];
 
@@ -4359,7 +5149,9 @@ export async function persistResolveMismatchAdopt(
       }
       if (decision.updateCanonicalOnly) {
         // Keep its distinct sheet `merchant_raw` untouched so its separate mismatch card remains in NEEDS REVIEW
-        return { ...order, merchant: cleanText };
+        const canonicalNext = { ...order, merchant: cleanText };
+        canonicalFolderSyncOrders.push(canonicalNext);
+        return canonicalNext;
       }
     }
 
@@ -4467,6 +5259,20 @@ export async function persistResolveMismatchAdopt(
     await updateCellsByIdRaw(workspace.id, cellUpdates, { strictColumns: true });
   }
 
+  const nextEntities = existingEntities.map((e) =>
+    e.entity_id === updatedEntity.entity_id ? updatedEntity : e,
+  );
+  const folderSyncTargets = [...updatedOrders, ...canonicalFolderSyncOrders];
+  if (updatedEntity.entity_type === 'merchant' && folderSyncTargets.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      folderSyncTargets,
+      existingEntities,
+      nextEntities,
+    );
+  }
+
   return {
     mode: 'renamed_entity',
     entity: updatedEntity,
@@ -4478,9 +5284,7 @@ export async function persistResolveMismatchAdopt(
       orders: nextOrders,
       shipments: nextShipments,
       returns: nextReturns,
-      entities: existingEntities.map((e) =>
-        e.entity_id === updatedEntity.entity_id ? updatedEntity : e,
-      ),
+      entities: nextEntities,
     },
   };
 }
@@ -4513,6 +5317,16 @@ export async function persistResolveMismatchRevert(
 
   if (workspace.mode === 'google' && applied.cellUpdates.length > 0) {
     await updateCellsByIdRaw(workspace.id, applied.cellUpdates, { strictColumns: true });
+  }
+
+  if (target.entity_type === 'merchant' && applied.updatedOrders.length > 0) {
+    await syncOrderAttachmentFolderNames(
+      workspace,
+      snapshot.orders,
+      applied.updatedOrders,
+      snapshot.entities,
+      snapshot.entities,
+    );
   }
 
   return {
