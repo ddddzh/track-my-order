@@ -170,9 +170,10 @@ export async function createSubfolder(
     | typeof APP_ROLE_WORKSPACE_ROOT
     | typeof APP_ROLE_IMAGES_ROOT
     | typeof APP_ROLE_APPLICATIONS_ROOT = APP_ROLE_ATTACHMENTS_ROOT,
+  extraAppProperties?: Record<string, string>,
 ): Promise<DriveFileMeta> {
   return driveFetch<DriveFileMeta>(
-    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents`,
+    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents,appProperties`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -181,12 +182,74 @@ export async function createSubfolder(
         mimeType: FOLDER_MIME_TYPE,
         parents: [parentFolderId],
         appProperties: {
+          ...(extraAppProperties ?? {}),
           [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
           [APP_ROLE_KEY]: role,
         },
       }),
     },
   );
+}
+
+function escapeDriveQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+export async function findSubfolderByRole(
+  parentFolderId: string,
+  role: string,
+): Promise<DriveFileMeta | null> {
+  if (!parentFolderId || !role) return null;
+  const q = [
+    `'${escapeDriveQueryLiteral(parentFolderId)}' in parents`,
+    `mimeType='${FOLDER_MIME_TYPE}'`,
+    `trashed=false`,
+    `appProperties has { key='${APP_PROPERTY_KEY}' and value='${APP_PROPERTY_VALUE}' }`,
+    `appProperties has { key='${APP_ROLE_KEY}' and value='${escapeDriveQueryLiteral(role)}' }`,
+  ].join(' and ');
+
+  const params = new URLSearchParams({
+    q,
+    orderBy: 'createdTime asc',
+    pageSize: '5',
+    fields: 'files(id,name,mimeType,webViewLink,parents,trashed,appProperties)',
+  });
+
+  const data = await driveFetch<{ files?: DriveFileMeta[] }>(
+    `${DRIVE_API_BASE}/files?${params.toString()}`,
+  );
+  return data.files?.[0] ?? null;
+}
+
+/**
+ * Looks up an existing non-trashed per-order attachment subfolder inside `attachmentsRootId`
+ * tagged with `appProperties.order_id = orderId` so concurrent devices or interrupted Sheet
+ * writes reuse the exact same folder instead of creating duplicates.
+ */
+export async function findOrderAttachmentsSubfolder(
+  attachmentsRootId: string,
+  orderId: string,
+): Promise<DriveFileMeta | null> {
+  if (!attachmentsRootId || !orderId) return null;
+  const q = [
+    `'${escapeDriveQueryLiteral(attachmentsRootId)}' in parents`,
+    `mimeType='${FOLDER_MIME_TYPE}'`,
+    `trashed=false`,
+    `appProperties has { key='${APP_ROLE_KEY}' and value='${APP_ROLE_ORDER_ATTACHMENTS}' }`,
+    `appProperties has { key='order_id' and value='${escapeDriveQueryLiteral(orderId)}' }`,
+  ].join(' and ');
+
+  const params = new URLSearchParams({
+    q,
+    orderBy: 'createdTime asc',
+    pageSize: '5',
+    fields: 'files(id,name,mimeType,webViewLink,parents,trashed,appProperties)',
+  });
+
+  const data = await driveFetch<{ files?: DriveFileMeta[] }>(
+    `${DRIVE_API_BASE}/files?${params.toString()}`,
+  );
+  return data.files?.[0] ?? null;
 }
 
 /**
@@ -611,11 +674,13 @@ export async function uploadFileToFolder(
   folderId: string,
   file: File,
   customFileName?: string,
+  extraAppProperties?: Record<string, string>,
 ): Promise<DriveFileMeta> {
   const metadata = {
     name: customFileName || file.name,
     parents: [folderId],
     appProperties: {
+      ...(extraAppProperties ?? {}),
       [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
       [APP_ROLE_KEY]: 'attachment_file',
     },
@@ -637,23 +702,46 @@ export async function uploadFileToFolder(
   );
 }
 
+export interface DriveMediaFetchResult {
+  objectUrl: string | null;
+  status?: number;
+}
+
 /**
- * Attempts to fetch raw media bytes for inline thumbnail rendering (works for files uploaded by current user).
- * Returns null on 403/404 so UI gracefully falls back to `getDrivePreviewUrl(fileId)` (inherits shared folder ACL!).
+ * Attempts to fetch raw media bytes for inline thumbnail/lightbox rendering (works for files
+ * accessible under `drive.file`). Retries once on HTTP 401 after invalidating the cached OAuth
+ * token, and returns status metadata so callers can negatively cache collaborator 403/404s.
  */
-export async function tryFetchDriveMediaObjectUrl(fileId: string): Promise<string | null> {
+export async function tryFetchDriveMediaObjectUrlWithStatus(
+  fileId: string,
+  retryOn401 = true,
+): Promise<DriveMediaFetchResult> {
+  if (!fileId) return { objectUrl: null };
   try {
     const token = await getValidAccessToken();
     const res = await fetch(
       `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
-    if (!res.ok) return null;
+    if (res.status === 401 && retryOn401) {
+      invalidateCachedToken();
+      return tryFetchDriveMediaObjectUrlWithStatus(fileId, false);
+    }
+    if (!res.ok) return { objectUrl: null, status: res.status };
     const blob = await res.blob();
-    return URL.createObjectURL(blob);
+    return { objectUrl: URL.createObjectURL(blob), status: res.status };
   } catch {
-    return null;
+    return { objectUrl: null };
   }
+}
+
+/**
+ * Attempts to fetch raw media bytes for inline thumbnail rendering (works for files uploaded by current user).
+ * Returns null on 403/404 so UI gracefully falls back to `getDrivePreviewUrl(fileId)` (inherits shared folder ACL!).
+ */
+export async function tryFetchDriveMediaObjectUrl(fileId: string): Promise<string | null> {
+  const result = await tryFetchDriveMediaObjectUrlWithStatus(fileId);
+  return result.objectUrl;
 }
 
 export function getDrivePreviewUrl(fileId: string): string {

@@ -19,13 +19,23 @@ export type ReturnWindowAnchor = '' | 'order' | 'shipment' | 'delivery';
 
 export type AttachmentTargetType = 'order' | 'shipment' | 'return' | 'item';
 
-export type AttachmentCategory =
-  | 'invoice'
-  | 'receipt'
+export type CanonicalAttachmentTag =
+  | 'order_screenshot'
+  | 'shipment_proof'
+  | 'delivery_proof'
+  | 'received_photo'
+  | 'return_qr'
   | 'return_label'
-  | 'qr_code'
-  | 'photo'
+  | 'return_carrier_receipt'
+  | 'return_store_receipt'
+  | 'return_delivery_proof'
+  | 'return_completed'
+  | 'bank_refund'
   | 'other';
+
+export type LegacyAttachmentCategory = 'invoice' | 'receipt' | 'qr_code' | 'photo';
+
+export type AttachmentCategory = CanonicalAttachmentTag | LegacyAttachmentCategory;
 
 export type EntityType = 'merchant' | 'carrier' | 'payment_card';
 
