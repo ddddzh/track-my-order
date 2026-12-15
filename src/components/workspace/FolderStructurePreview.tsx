@@ -196,7 +196,7 @@ export function FolderStructurePreview({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Folder className="h-3 w-3 shrink-0 text-[#FF9500]" />
                       <code className="break-all font-mono text-[11px] font-medium text-[#1C1C1E]">
-                        2026-11-26_nike.com_C01630469625/
+                        2026-11-26_nike.com_C01630469625__7a9f2c/
                       </code>
                     </div>
                     <p className="mt-0.5 pl-4 text-[11px] leading-snug text-[#8E8E93]">
@@ -208,7 +208,7 @@ export function FolderStructurePreview({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <FileText className="h-3 w-3 shrink-0 text-[#FF3B30]" />
                           <code className="break-all font-mono text-[11px] text-[#1C1C1E]">
-                            return-label.pdf
+                            05_return-label_R1_20261203_a1b2c3.pdf
                           </code>
                         </div>
                         <p className="mt-0.5 pl-4 text-[11px] leading-snug text-[#8E8E93]">
@@ -220,7 +220,7 @@ export function FolderStructurePreview({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Image className="h-3 w-3 shrink-0 text-[#34C759]" />
                           <code className="break-all font-mono text-[11px] text-[#1C1C1E]">
-                            dropoff-receipt.jpg
+                            06_return-carrier-receipt_R1_20261204_d4e5f6.webp
                           </code>
                         </div>
                         <p className="mt-0.5 pl-4 text-[11px] leading-snug text-[#8E8E93]">

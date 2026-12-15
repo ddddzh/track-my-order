@@ -8,14 +8,21 @@ import type {
   ReturnStatus,
 } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { getDefaultTagForReturnForm } from '../../lib/attachmentTags';
 import { getEntityCandidates, resolveReturnCarrier } from '../../lib/google/schema';
 import { getReturnSteps } from '../../lib/statusEngine';
 import { computeRefundSuggestions } from '../../lib/refundEstimator';
 import { resolveItemImageUrl } from '../../lib/itemImage';
+import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
+import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import {
+  stagedDraftsToUploadItems,
+  useStagedAttachments,
+} from '../attachments/useStagedAttachments';
 import {
   applyManualCarrierChange,
   applyTrackingCarrierAutoDetect,
@@ -42,8 +49,14 @@ export function ReturnFormSheet({
   preselectedItemIds,
 }: ReturnFormSheetProps) {
   const { locale, dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, createReturnForOrder, updateReturn } =
-    useAppStore();
+  const {
+    activeWorkspace,
+    snapshot,
+    busyMessage,
+    createReturnForOrder,
+    updateReturn,
+    uploadAttachments,
+  } = useAppStore();
   const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const f = dict.forms.ret;
 
@@ -86,6 +99,8 @@ export function ReturnFormSheet({
   const [refundedDate, setRefundedDate] = useState(() => editingReturn?.refunded_date ?? '');
 
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
+  const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
+  const staged = useStagedAttachments();
 
   const eligibleItems = useMemo(
     () => orderItems.filter((i) => !i.return_id && i.decision !== 'cancelled'),
@@ -93,7 +108,11 @@ export function ReturnFormSheet({
   );
 
   useEffect(() => {
-    if (!open) return;
+    staged.reset();
+    setCommittedReturnId(null);
+    if (!open) {
+      return;
+    }
     if (editingReturn) {
       const resolvedCarrier = resolveReturnCarrier(editingReturn, snapshot?.entities ?? []);
       setReturnMethod(editingReturn.return_method);
@@ -220,9 +239,24 @@ export function ReturnFormSheet({
     });
   };
 
+  const { drafts: attachmentDrafts, hasCompressingDrafts } = staged;
+  const isDropoffCodeStage =
+    status === 'pending' || status === 'requested' || status === 'packed';
+  const primaryAttachmentTag = getDefaultTagForReturnForm(returnMethod, status);
+
+  const syncStagedTagsForReturnContext = (
+    nextMethod: ReturnMethod,
+    nextStatus: ReturnStatus,
+  ) => {
+    if (editingReturn) return;
+    staged.retagDrafts((draft) =>
+      getDefaultTagForReturnForm(nextMethod, nextStatus, draft.originalFile),
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEdit || hasCompressingDrafts) return;
     const cleanedRefund = refundAmount.replace(/[$,\s]/g, '');
     const parsedRefund = cleanedRefund ? Number(cleanedRefund) : null;
     const validRefund =
@@ -254,21 +288,50 @@ export function ReturnFormSheet({
       return;
     }
 
-    await createReturnForOrder(
-      order.order_id,
-      {
-        return_method: returnMethod,
-        rma_number: rmaNumber,
-        carrier: submitCarrier,
-        carrier_id: submitCarrierId,
-        tracking_number: trackingNumber,
-        tracking_url: trackingUrl,
-        status: validStatus,
-        refund_amount: validRefund,
-        notes,
-      },
-      selectedBindings,
-    );
+    staged.setUploadError(null);
+    let targetReturnId = committedReturnId;
+    if (!targetReturnId) {
+      const createdId = await createReturnForOrder(
+        order.order_id,
+        {
+          return_method: returnMethod,
+          rma_number: rmaNumber,
+          carrier: submitCarrier,
+          carrier_id: submitCarrierId,
+          tracking_number: trackingNumber,
+          tracking_url: trackingUrl,
+          status: validStatus,
+          refund_amount: validRefund,
+          notes,
+        },
+        selectedBindings,
+      );
+      if (!createdId) return;
+      targetReturnId = createdId;
+      setCommittedReturnId(createdId);
+    }
+
+    if (attachmentDrafts.length > 0) {
+      const res = await uploadAttachments(
+        order.order_id,
+        stagedDraftsToUploadItems(attachmentDrafts, 'return', targetReturnId, {
+          dateStr: todayDateString(),
+        }),
+        { silentSuccessToast: true },
+      );
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
+      if (res.failed.length > 0) {
+        staged.setUploadError(
+          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
+            .map((item) => `${item.fileName}: ${item.reason}`)
+            .join(' · ')})`,
+        );
+        return;
+      }
+      staged.reset();
+    }
     onClose();
   };
 
@@ -287,28 +350,39 @@ export function ReturnFormSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            {dict.app.cancel}
+            {committedReturnId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="return-form"
-            disabled={!canEdit || Boolean(busyMessage)}
+            disabled={!canEdit || Boolean(busyMessage) || hasCompressingDrafts}
             className="flex-1 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
-            {editingReturn
-              ? dict.app.saveChanges
-              : fmt(f.createSubmit, {
-                  units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
-                })}
+            {committedReturnId
+              ? attachmentDrafts.length > 0
+                ? fmt(dict.attachments.retryUploadSubmit, { count: attachmentDrafts.length })
+                : dict.app.close
+              : editingReturn
+                ? dict.app.saveChanges
+                : fmt(f.createSubmit, {
+                    units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
+                  })}
           </button>
         </div>
       }
     >
       <form id="return-form" onSubmit={handleSubmit} className="space-y-5">
+        <fieldset
+          disabled={Boolean(committedReturnId)}
+          className={committedReturnId ? 'space-y-5 opacity-60' : 'space-y-5'}
+        >
         <div className="grid grid-cols-2 rounded-[12px] bg-[#E5E5EA]/80 p-1 text-[14px] font-medium">
           <button
             type="button"
-            onClick={() => setReturnMethod('mail')}
+            onClick={() => {
+              setReturnMethod('mail');
+              syncStagedTagsForReturnContext('mail', status);
+            }}
             className={`flex items-center justify-center gap-1.5 rounded-[9px] py-2 transition ${
               returnMethod === 'mail'
                 ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
@@ -321,10 +395,14 @@ export function ReturnFormSheet({
           <button
             type="button"
             onClick={() => {
+              const nextStatus = ['pending', 'return_completed', 'refunded'].includes(status)
+                ? status
+                : 'pending';
               setReturnMethod('in_store');
-              if (!['pending', 'return_completed', 'refunded'].includes(status)) {
-                setStatus('pending');
+              if (nextStatus !== status) {
+                setStatus(nextStatus);
               }
+              syncStagedTagsForReturnContext('in_store', nextStatus);
             }}
             className={`flex items-center justify-center gap-1.5 rounded-[9px] py-2 transition ${
               returnMethod === 'in_store'
@@ -431,7 +509,10 @@ export function ReturnFormSheet({
                 <button
                   key={step}
                   type="button"
-                  onClick={() => setStatus(step)}
+                  onClick={() => {
+                    setStatus(step);
+                    syncStagedTagsForReturnContext(returnMethod, step);
+                  }}
                   className={`rounded-full px-3 py-1.5 text-[12px] font-semibold transition ${
                     status === step
                       ? step === 'refunded'
@@ -564,6 +645,21 @@ export function ReturnFormSheet({
             />
           </div>
         </section>
+        </fieldset>
+
+        {/* Optional Auto-Tagged Return Proof / Drop-off QR Code (Create mode) */}
+        {!editingReturn && (
+          <ContextualAttachmentDropzone
+            active={open}
+            controller={staged}
+            primaryTag={primaryAttachmentTag}
+            resolveTagForFile={(file) => getDefaultTagForReturnForm(returnMethod, status, file)}
+            allowPdf
+            pdfAutoNote={isDropoffCodeStage}
+            disabled={!canEdit || Boolean(busyMessage)}
+            testId="return-form-attachments"
+          />
+        )}
 
         {editingReturn && (
           <section>

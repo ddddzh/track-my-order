@@ -22,11 +22,12 @@ Track My Order is a **static SPA + Google Drive Workspace (Google Sheets + `imag
 └── 📁 Track-My-Order/                         ← Self-contained DB root folder (shareable via Google Drive ACL)
     ├── 📊 Track-My-Order (DB).gsheet          ← 6-tab relational database (created via Drive API v3)
     ├── 📁 images/                             ← Client-compressed tiny product thumbnails (<=400px, ~10–25 KB)
-    ├── 📁 attachments/                        ← Auto-created original attachments root
-    │   ├── 📁 2026-11-26_nike.com_C01630469625/ ← Lazily created on first attachment upload
-    │   │   └── return-label.pdf
-    │   └── 📁 2026-08-07_soccer.com_0438256363/
-    │       └── dropoff-receipt.jpg
+    ├── 📁 attachments/                        ← Auto-created compressed & tagged attachments root
+    │   ├── 📁 2026-11-26_nike.com_C01630469625__7a9f2c/ ← Deterministic per-order folder (`YYYY-MM-DD_merchant_order#__shortId`)
+    │   │   ├── 01_order-screenshot_20261126_a1b2c3.webp
+    │   │   └── 05_return-label_R1_20261203_d4e5f6.pdf
+    │   └── 📁 2026-08-07_soccer.com_0438256363__9c2d4m/
+    │       └── 06_return-carrier-receipt_R1_20260828_g7h8i9.webp
     └── 📄 README.txt                          ← Folder guide + direct Track My Order App URL
 ```
 

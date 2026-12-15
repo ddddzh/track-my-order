@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Minus, Plus, RotateCcw, Truck } from 'lucide-react';
-import type { ItemRecord, ShipmentRecord, ShipmentStatus } from '../../types/domain';
+import type {
+  CanonicalAttachmentTag,
+  ItemRecord,
+  ShipmentRecord,
+  ShipmentStatus,
+} from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { getDefaultTagForShipmentStatus } from '../../lib/attachmentTags';
 import { getEntityCandidates, resolveShipmentCarrier } from '../../lib/google/schema';
 import { getCustomShipmentLabel } from '../../lib/stageStyles';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import {
+  stagedDraftsToUploadItems,
+  useStagedAttachments,
+} from '../attachments/useStagedAttachments';
 import {
   applyManualCarrierChange,
   applyTrackingCarrierAutoDetect,
@@ -35,8 +46,14 @@ export function ShipmentFormSheet({
   preselectedItemIds,
 }: ShipmentFormSheetProps) {
   const { dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, createShipmentForOrder, updateShipment } =
-    useAppStore();
+  const {
+    activeWorkspace,
+    snapshot,
+    busyMessage,
+    createShipmentForOrder,
+    updateShipment,
+    uploadAttachments,
+  } = useAppStore();
   const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
   const f = dict.forms.shipment;
 
@@ -72,6 +89,9 @@ export function ShipmentFormSheet({
   const [notes, setNotes] = useState(() => editingShipment?.notes ?? '');
   /** Map of item_id -> quantity to bind (0 or absent = unselected) */
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
+  const [deliveredTagMode, setDeliveredTagMode] = useState<CanonicalAttachmentTag>('delivery_proof');
+  const [committedShipmentId, setCommittedShipmentId] = useState<string | null>(null);
+  const staged = useStagedAttachments();
 
   const currentlyBoundItems = useMemo(
     () =>
@@ -92,7 +112,12 @@ export function ShipmentFormSheet({
   );
 
   useEffect(() => {
-    if (!open) return;
+    staged.reset();
+    setCommittedShipmentId(null);
+    if (!open) {
+      return;
+    }
+    setDeliveredTagMode('delivery_proof');
     if (editingShipment) {
       const resolvedCarrier = resolveShipmentCarrier(editingShipment, snapshot?.entities ?? []);
       setLabel(getCustomShipmentLabel(editingShipment));
@@ -206,9 +231,11 @@ export function ShipmentFormSheet({
     });
   };
 
+  const { drafts: attachmentDrafts, hasCompressingDrafts } = staged;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEdit || hasCompressingDrafts) return;
     if (editingShipment) {
       await updateShipment(
         editingShipment.shipment_id,
@@ -229,21 +256,50 @@ export function ShipmentFormSheet({
       return;
     }
 
-    await createShipmentForOrder(
-      orderId,
-      {
-        label,
-        carrier: carrierState.carrier,
-        carrier_id: carrierState.carrierId,
-        tracking_number: trackingNumber,
-        tracking_url: trackingUrl,
-        status,
-        ship_date: shipDate,
-        deliver_date: deliverDate,
-        notes,
-      },
-      selectedBindings,
-    );
+    staged.setUploadError(null);
+    let targetShipmentId = committedShipmentId;
+    if (!targetShipmentId) {
+      const createdId = await createShipmentForOrder(
+        orderId,
+        {
+          label,
+          carrier: carrierState.carrier,
+          carrier_id: carrierState.carrierId,
+          tracking_number: trackingNumber,
+          tracking_url: trackingUrl,
+          status,
+          ship_date: shipDate,
+          deliver_date: deliverDate,
+          notes,
+        },
+        selectedBindings,
+      );
+      if (!createdId) return;
+      targetShipmentId = createdId;
+      setCommittedShipmentId(createdId);
+    }
+
+    if (attachmentDrafts.length > 0) {
+      const res = await uploadAttachments(
+        orderId,
+        stagedDraftsToUploadItems(attachmentDrafts, 'shipment', targetShipmentId, {
+          dateStr: (status === 'delivered' ? deliverDate : shipDate) || todayDateString(),
+        }),
+        { silentSuccessToast: true },
+      );
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
+      if (res.failed.length > 0) {
+        staged.setUploadError(
+          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
+            .map((item) => `${item.fileName}: ${item.reason}`)
+            .join(' · ')})`,
+        );
+        return;
+      }
+      staged.reset();
+    }
     onClose();
   };
 
@@ -334,22 +390,30 @@ export function ShipmentFormSheet({
             onClick={onClose}
             className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
           >
-            {dict.app.cancel}
+            {committedShipmentId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="shipment-form"
-            disabled={!canEdit || Boolean(busyMessage)}
+            disabled={!canEdit || Boolean(busyMessage) || hasCompressingDrafts}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
-            {editingShipment
-              ? fmt(f.saveEditSubmit, { units: selectedUnitsCount })
-              : fmt(f.createSubmit, { units: selectedUnitsCount })}
+            {committedShipmentId
+              ? attachmentDrafts.length > 0
+                ? fmt(dict.attachments.retryUploadSubmit, { count: attachmentDrafts.length })
+                : dict.app.close
+              : editingShipment
+                ? fmt(f.saveEditSubmit, { units: selectedUnitsCount })
+                : fmt(f.createSubmit, { units: selectedUnitsCount })}
           </button>
         </div>
       }
     >
       <form id="shipment-form" onSubmit={handleSubmit} className="space-y-5">
+        <fieldset
+          disabled={Boolean(committedShipmentId)}
+          className={committedShipmentId ? 'space-y-5 opacity-60' : 'space-y-5'}
+        >
         {/* Tracking info */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
@@ -441,6 +505,13 @@ export function ShipmentFormSheet({
                     onClick={() => {
                       setStatus(step);
                       if (step === 'delivered' && !deliverDate) setDeliverDate(todayDateString());
+                      if (!editingShipment) {
+                        const nextTag =
+                          step === 'delivered'
+                            ? deliveredTagMode
+                            : getDefaultTagForShipmentStatus(step);
+                        staged.retagDrafts(() => nextTag, { respectPinned: step === 'delivered' });
+                      }
                     }}
                     className={`rounded-[8px] py-1.5 transition ${
                       status === step
@@ -490,8 +561,28 @@ export function ShipmentFormSheet({
             </div>
           </div>
         </section>
+        </fieldset>
+
+        {/* Optional Auto-Tagged Attachment (Create mode) */}
+        {!editingShipment && (
+          <ContextualAttachmentDropzone
+            active={open}
+            controller={staged}
+            primaryTag={getDefaultTagForShipmentStatus(status)}
+            quickTagOptions={status === 'delivered' ? ['delivery_proof', 'received_photo'] : undefined}
+            selectedQuickTag={status === 'delivered' ? deliveredTagMode : undefined}
+            onSelectQuickTag={status === 'delivered' ? setDeliveredTagMode : undefined}
+            allowPdf
+            disabled={!canEdit || Boolean(busyMessage)}
+            testId="shipment-form-attachments"
+          />
+        )}
 
         {/* Item pool picker */}
+        <fieldset
+          disabled={Boolean(committedShipmentId)}
+          className={committedShipmentId ? 'space-y-5 opacity-60' : 'space-y-5'}
+        >
         {editingShipment ? (
           <>
             {/* Group 1: Items currently inside this shipment */}
@@ -578,6 +669,7 @@ export function ShipmentFormSheet({
             )}
           </section>
         )}
+        </fieldset>
       </form>
     </SheetModal>
   );

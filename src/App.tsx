@@ -5,6 +5,7 @@ import {
   subscribeAuthStorageChanges,
 } from './lib/google/auth';
 import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
+import { useI18n } from './i18n';
 import { useAppStore } from './store/useAppStore';
 import { AppShell } from './components/layout/AppShell';
 import { ConnectScreen } from './components/workspace/ConnectScreen';
@@ -19,6 +20,7 @@ import { ReturnDetailSheet } from './components/orders/ReturnDetailSheet';
 import { OrderFormSheet } from './components/forms/OrderFormSheet';
 
 export default function App() {
+  const { dict } = useI18n();
   const {
     activeTab,
     activeWorkspace,
@@ -119,31 +121,13 @@ export default function App() {
 
   return (
     <AppShell>
-      {/* Inline Status / Error Banners */}
-      {(busyMessage || errorMessage) && (
-        <div className="mb-4 space-y-2">
-          {busyMessage && (
-            <div className="flex items-center gap-2.5 rounded-2xl bg-[#007AFF]/10 px-4 py-2.5 text-[13px] font-medium text-[#007AFF]">
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-              <span>{busyMessage}</span>
-            </div>
-          )}
-
-          {errorMessage && (
-            <div className="flex items-start justify-between gap-3 rounded-2xl bg-[#FF3B30]/10 px-4 py-3 text-[13px] text-[#D70015]">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{errorMessage}</span>
-              </div>
-              <button
-                type="button"
-                onClick={clearError}
-                className="rounded-full p-0.5 hover:bg-[#FF3B30]/15"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+      {/* Inline Busy Banner */}
+      {busyMessage && (
+        <div className="mb-4">
+          <div className="flex items-center gap-2.5 rounded-2xl bg-[#007AFF]/10 px-4 py-2.5 text-[13px] font-medium text-[#007AFF]">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            <span>{busyMessage}</span>
+          </div>
         </div>
       )}
 
@@ -180,9 +164,30 @@ export default function App() {
       {/* Global Share Database Modal */}
       <ShareWorkspaceModal />
 
+      {/* Global Floating Error Banner (above z-50 drawers so drawer/upload failures are never hidden) */}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="fixed top-3 left-1/2 z-[70] flex w-[min(92vw,32rem)] -translate-x-1/2 items-start justify-between gap-3 rounded-2xl border border-[#FF3B30]/25 bg-[#FFF2F1]/95 px-4 py-3 text-[13px] text-[#B91C1C] shadow-xl backdrop-blur"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF3B30]" />
+            <span className="break-words">{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={clearError}
+            aria-label={dict.app.close}
+            className="rounded-full p-0.5 text-[#B91C1C] hover:bg-[#FF3B30]/15"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* iOS Pill Toast */}
       {toastMessage && (
-        <div className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#1C1C1E]/92 px-4 py-2 text-[13px] font-medium text-white shadow-xl backdrop-blur lg:bottom-6">
+        <div className="fixed bottom-20 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#1C1C1E]/92 px-4 py-2 text-[13px] font-medium text-white shadow-xl backdrop-blur lg:bottom-6">
           <CheckCircle2 className="h-4 w-4 text-[#34C759]" />
           <span className="whitespace-nowrap">{toastMessage}</span>
         </div>

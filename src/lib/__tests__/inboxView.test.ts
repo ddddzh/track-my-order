@@ -1703,7 +1703,7 @@ describe('InboxView: Quick Action Resolution & Domain Transition Dispatch Wiring
       expect.objectContaining({ dialogKind: 'shipped' }),
     );
 
-    // 4. Return Drop-off: mail pending -> direct updateReturnStatus('requested'), mail requested -> direct ('packed'), in-store pending -> ReturnTransitionSheet('in_store_completed'), unbound -> ReturnFormSheet
+    // 4. Return Drop-off: mail pending -> ReturnTransitionSheet('requested'), mail requested -> direct ('packed'), in-store pending -> ReturnTransitionSheet('in_store_completed'), unbound -> ReturnFormSheet
     const dropPending = inbox.sections.return_dropoff.find((e) => e.id === 'ret_step_pending')!;
     const dropPendingAct = resolveReturnDropoffQuickAction(
       dropPending,
@@ -1715,9 +1715,9 @@ describe('InboxView: Quick Action Resolution & Domain Transition Dispatch Wiring
     expect(dropPendingAct.tone).toBe('purple');
     expect(dropPendingAct.label).toBe('Requested');
     dispatchInboxActionEffect(dropPendingAct.effect, handlers, editable);
-    expect(handlers.updateReturnStatus).toHaveBeenCalledWith('ret_step_pending', 'requested', {
-      recordDate: false,
-    });
+    expect(handlers.openReturnTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ dialogKind: 'requested' }),
+    );
 
     const dropReq = inbox.sections.return_dropoff.find((e) => e.id === 'ret_step_requested')!;
     const dropReqAct = resolveReturnDropoffQuickAction(
@@ -1815,7 +1815,7 @@ describe('InboxView: Quick Action Resolution & Domain Transition Dispatch Wiring
       expect.objectContaining({ targetStatus: 'delivered' }),
     );
 
-    // 7. Return Processing: shipped -> ReturnTransitionSheet('delivered'), delivered -> direct('return_completed'), return_completed -> RefundConfirmSheet (all indigo!)
+    // 7. Return Processing: shipped -> ReturnTransitionSheet('delivered'), delivered -> ReturnTransitionSheet('return_completed'), return_completed -> RefundConfirmSheet (all indigo!)
     const procShipped = inbox.returnProcessingEntries.find(
       (e) => e.ret.return_id === 'ret_proc_mail',
     )!;
@@ -1834,9 +1834,9 @@ describe('InboxView: Quick Action Resolution & Domain Transition Dispatch Wiring
     expect(procDeliveredAct.tone).toBe('indigo');
     expect(procDeliveredAct.label).toBe('Processed');
     dispatchInboxActionEffect(procDeliveredAct.effect, handlers, editable);
-    expect(handlers.updateReturnStatus).toHaveBeenCalledWith('ret_proc_unknown', 'return_completed', {
-      recordDate: false,
-    });
+    expect(handlers.openReturnTransition).toHaveBeenCalledWith(
+      expect.objectContaining({ dialogKind: 'return_completed' }),
+    );
 
     const procCompleted = inbox.returnProcessingEntries.find(
       (e) => e.ret.return_id === 'ret_step_completed',

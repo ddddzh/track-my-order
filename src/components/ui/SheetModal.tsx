@@ -19,7 +19,7 @@ function handleGlobalKeyDown(e: KeyboardEvent) {
   }
 }
 
-function registerOpenModal(entry: OpenModalEntry) {
+export function registerOpenModal(entry: OpenModalEntry) {
   if (openModalStack.length === 0) {
     savedBodyOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -28,7 +28,7 @@ function registerOpenModal(entry: OpenModalEntry) {
   openModalStack.push(entry);
 }
 
-function unregisterOpenModal(id: symbol) {
+export function unregisterOpenModal(id: symbol) {
   const idx = openModalStack.findIndex((entry) => entry.id === id);
   if (idx !== -1) {
     openModalStack.splice(idx, 1);
@@ -38,6 +38,27 @@ function unregisterOpenModal(id: symbol) {
     savedBodyOverflow = null;
     window.removeEventListener('keydown', handleGlobalKeyDown);
   }
+}
+
+/**
+ * Registers an overlay (SheetModal, Lightbox, etc.) on the shared LIFO modal stack so pressing
+ * Escape closes only the topmost overlay and body scroll-lock stays consistent across layers.
+ */
+export function useModalStackRegistration(open: boolean, onClose: () => void): void {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const id = Symbol('modal-stack-entry');
+    registerOpenModal({
+      id,
+      getOnClose: () => onCloseRef.current,
+    });
+    return () => {
+      unregisterOpenModal(id);
+    };
+  }, [open]);
 }
 
 interface SheetModalProps {
@@ -64,20 +85,7 @@ export function SheetModal({
   children,
 }: SheetModalProps) {
   const { dict } = useI18n();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!open) return;
-    const id = Symbol('sheet-modal');
-    registerOpenModal({
-      id,
-      getOnClose: () => onCloseRef.current,
-    });
-    return () => {
-      unregisterOpenModal(id);
-    };
-  }, [open]);
+  useModalStackRegistration(open, onClose);
 
   if (!open) return null;
 

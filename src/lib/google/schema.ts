@@ -29,6 +29,8 @@ import type {
   UnlinkedReconciliationIssue,
 } from '../../types/domain';
 import { nowIso } from '../id';
+import { ALL_ATTACHMENT_CATEGORIES } from '../attachmentTags';
+import { sanitizeExternalHttpUrl } from '../attachmentPreview';
 
 export const SCHEMA_VERSION = '1.5';
 
@@ -807,14 +809,7 @@ const VALID_RETURN_STATUS = new Set<ReturnStatus>([
   'refunded',
 ]);
 const VALID_TARGET_TYPES = new Set<AttachmentTargetType>(['order', 'shipment', 'return', 'item']);
-const VALID_ATT_CATEGORIES = new Set<AttachmentCategory>([
-  'invoice',
-  'receipt',
-  'return_label',
-  'qr_code',
-  'photo',
-  'other',
-]);
+const VALID_ATT_CATEGORIES = new Set<AttachmentCategory>(ALL_ATTACHMENT_CATEGORIES);
 const VALID_ENTITY_TYPES = new Set<EntityType>(['merchant', 'carrier', 'payment_card']);
 const VALID_ENTITY_STATUS = new Set<EntityStatus>(['active', 'archived']);
 
@@ -1205,7 +1200,7 @@ export function parseFullDatabaseRanges(
       mime_type: str(readCol(row, attHeader, 'mime_type')).trim(),
       file_size: Number(nullableNumber(readCol(row, attHeader, 'file_size')) ?? 0),
       drive_file_id: str(readCol(row, attHeader, 'drive_file_id')).trim(),
-      web_view_link: str(readCol(row, attHeader, 'web_view_link')).trim(),
+      web_view_link: sanitizeExternalHttpUrl(str(readCol(row, attHeader, 'web_view_link'))),
       uploaded_by: str(readCol(row, attHeader, 'uploaded_by')).trim(),
       created_at: str(readCol(row, attHeader, 'created_at')),
       notes: str(readCol(row, attHeader, 'notes')),
