@@ -30,6 +30,18 @@ const BUDGETS = {
   legacyNetGrowthLimit: 50,
 };
 
+/**
+ * Explicit whitelist of static declarative dictionaries & demo seed fixtures exempted from
+ * procedural logic-file LOC budgets:
+ * - `src/i18n/en.ts` & `src/i18n/zh.ts`: bilingual translation tables enforced by 100% key/placeholder parity.
+ * - `src/lib/demoData.ts`: static real-world fixture dataset used exclusively for deterministic test/demo seeding.
+ */
+const STATIC_DATA_SIZE_EXEMPT_FILES = new Set([
+  'src/i18n/en.ts',
+  'src/i18n/zh.ts',
+  'src/lib/demoData.ts',
+]);
+
 function runBin(binRel, binArgs, opts = {}) {
   const fullBin = path.join(ROOT, binRel);
   const cmd = fs.existsSync(fullBin) ? fullBin : binRel;
@@ -288,9 +300,10 @@ async function runReviewGate() {
     const currentContent = fs.readFileSync(absPath, 'utf8');
     const currentLoc = countLines(currentContent);
     const budget = getLineBudget(relPath);
+    const isStaticExempt = STATIC_DATA_SIZE_EXEMPT_FILES.has(relPath);
 
     if (newFiles.has(relPath)) {
-      if (currentLoc > budget) {
+      if (!isStaticExempt && currentLoc > budget) {
         budgetFailures.push(
           `New file ${relPath} is ${currentLoc} lines (hard budget: <= ${budget} lines). Split into focused modules.`,
         );
@@ -306,11 +319,12 @@ async function runReviewGate() {
       const headLoc = headContent !== null ? countLines(headContent) : 0;
       const netDelta = currentLoc - headLoc;
 
-      if (headLoc <= budget && currentLoc > budget) {
+      if (!isStaticExempt && headLoc <= budget && currentLoc > budget) {
         budgetFailures.push(
           `${relPath} crossed size budget: ${headLoc} -> ${currentLoc} lines (budget: <= ${budget}).`,
         );
       } else if (
+        !isStaticExempt &&
         headLoc > budget &&
         netDelta > BUDGETS.legacyNetGrowthLimit &&
         !ALLOW_LEGACY_GROWTH
@@ -476,6 +490,7 @@ async function runDebtReport() {
     const content = fs.readFileSync(path.join(ROOT, f), 'utf8');
     const loc = countLines(content);
     totalProdLoc += loc;
+    if (STATIC_DATA_SIZE_EXEMPT_FILES.has(f)) continue;
     const budget = getLineBudget(f);
     if (loc > budget) {
       oversized.push({ file: f, loc, budget, excess: loc - budget });
@@ -535,11 +550,18 @@ async function runDebtReport() {
   );
 
   console.log('## 1. Oversized "God Files" (Ranked by Excess LOC)\n');
-  console.log('| File | Current LOC | Budget | Excess LOC | Share of Prod LOC |');
-  console.log('| :--- | ---: | ---: | ---: | ---: |');
-  for (const item of oversized) {
-    const share = ((item.loc / Math.max(1, totalProdLoc)) * 100).toFixed(1);
-    console.log(`| \`${item.file}\` | ${item.loc} | ${item.budget} | +${item.excess} | ${share}% |`);
+  if (oversized.length === 0) {
+    const exemptList = Array.from(STATIC_DATA_SIZE_EXEMPT_FILES)
+      .map((f) => `\`${f}\``)
+      .join(', ');
+    console.log(`- None! (Static dictionary/seed files explicitly exempted: ${exemptList})`);
+  } else {
+    console.log('| File | Current LOC | Budget | Excess LOC | Share of Prod LOC |');
+    console.log('| :--- | ---: | ---: | ---: | ---: |');
+    for (const item of oversized) {
+      const share = ((item.loc / Math.max(1, totalProdLoc)) * 100).toFixed(1);
+      console.log(`| \`${item.file}\` | ${item.loc} | ${item.budget} | +${item.excess} | ${share}% |`);
+    }
   }
 
   console.log('\n## 2. Top 15 Cyclomatic Complexity Hotspots\n');

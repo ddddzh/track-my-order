@@ -7,13 +7,7 @@ import { getTotalCachedUnsyncedCountForAccount } from '../../lib/snapshotCache';
 import { buildWorkspaceLinkParams } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
-import { AccessBlockedView } from './AccessBlockedView';
-import {
-  WorkspaceDeleteModal,
-  WorkspaceMoveModal,
-  WorkspaceRenameModal,
-} from './WorkspaceActionModals';
-import { WorkspaceInfoModal } from './WorkspaceInfoModal';
+import { lazyComponent } from '../ui/LazyBoundary';
 import {
   ConnectBrandHeader,
   ConnectOpeningDirectDbCard,
@@ -21,7 +15,25 @@ import {
   ConnectUnauthSection,
 } from './connect/ConnectAuthSection';
 import { ConnectExistingDbsView } from './connect/ConnectExistingDbsView';
-import { ConnectCreateDbView } from './connect/ConnectCreateDbView';
+
+const AccessBlockedView = lazyComponent(() =>
+  import('./AccessBlockedView').then((m) => m.AccessBlockedView),
+);
+const ConnectCreateDbView = lazyComponent(() =>
+  import('./connect/ConnectCreateDbView').then((m) => m.ConnectCreateDbView),
+);
+const WorkspaceInfoModal = lazyComponent(() =>
+  import('./WorkspaceInfoModal').then((m) => m.WorkspaceInfoModal),
+);
+const WorkspaceRenameModal = lazyComponent(() =>
+  import('./WorkspaceActionModals').then((m) => m.WorkspaceRenameModal),
+);
+const WorkspaceMoveModal = lazyComponent(() =>
+  import('./WorkspaceActionModals').then((m) => m.WorkspaceMoveModal),
+);
+const WorkspaceDeleteModal = lazyComponent(() =>
+  import('./WorkspaceActionModals').then((m) => m.WorkspaceDeleteModal),
+);
 
 function mergeDiscoveredAndRecentWorkspaces(
   discovered: readonly WorkspaceDescriptor[],
@@ -65,24 +77,32 @@ function ConnectWorkspaceModals({
 }) {
   return (
     <>
-      <WorkspaceInfoModal
-        workspace={modals.infoWorkspace}
-        onClose={() => modals.setInfoWorkspace(null)}
-        onOpenWorkspace={onOpenWorkspace}
-      />
-      <WorkspaceRenameModal
-        workspace={modals.renamingWorkspace}
-        onClose={() => modals.setRenamingWorkspace(null)}
-      />
-      <WorkspaceMoveModal
-        workspace={modals.movingWorkspace}
-        onClose={() => modals.setMovingWorkspace(null)}
-      />
-      <WorkspaceDeleteModal
-        workspace={modals.deletingState?.workspace ?? null}
-        mode={modals.deletingState?.mode ?? 'trash'}
-        onClose={() => modals.setDeletingState(null)}
-      />
+      {modals.infoWorkspace && (
+        <WorkspaceInfoModal
+          workspace={modals.infoWorkspace}
+          onClose={() => modals.setInfoWorkspace(null)}
+          onOpenWorkspace={onOpenWorkspace}
+        />
+      )}
+      {modals.renamingWorkspace && (
+        <WorkspaceRenameModal
+          workspace={modals.renamingWorkspace}
+          onClose={() => modals.setRenamingWorkspace(null)}
+        />
+      )}
+      {modals.movingWorkspace && (
+        <WorkspaceMoveModal
+          workspace={modals.movingWorkspace}
+          onClose={() => modals.setMovingWorkspace(null)}
+        />
+      )}
+      {modals.deletingState && (
+        <WorkspaceDeleteModal
+          workspace={modals.deletingState.workspace}
+          mode={modals.deletingState.mode}
+          onClose={() => modals.setDeletingState(null)}
+        />
+      )}
     </>
   );
 }

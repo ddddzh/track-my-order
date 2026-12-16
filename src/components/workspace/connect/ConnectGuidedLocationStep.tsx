@@ -9,8 +9,12 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import { PickerFolderGuideSvg } from '../OnboardingSvgGuides';
+import { lazyComponent } from '../../ui/LazyBoundary';
 import type { ConnectCreateFormProps } from './ConnectGuidedCreateCard';
+
+const PickerFolderGuideSvg = lazyComponent(() =>
+  import('../OnboardingSvgGuides').then((m) => m.PickerFolderGuideSvg),
+);
 
 function GuidedLocationDetails(props: ConnectCreateFormProps) {
   const { dict, fmt } = useI18n();

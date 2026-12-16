@@ -61,6 +61,34 @@ export default tseslint.config(
       ],
     },
   },
+  // Architectural Layer 0: src/types/** & src/i18n/** must never depend upward on lib, services, store, or components
+  {
+    files: ['src/types/**/*.{ts,tsx}', 'src/i18n/**/*.{ts,tsx}'],
+    ignores: ['src/i18n/__tests__/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/lib/*',
+                '**/lib/**',
+                '**/services/*',
+                '**/services/**',
+                '**/store/*',
+                '**/store/**',
+                '**/components/*',
+                '**/components/**',
+              ],
+              message:
+                'Layer violation: src/types/ and src/i18n/ are foundational contracts/dictionaries and must never import from upper layers.',
+            },
+          ],
+        },
+      ],
+    },
+  },
   // Architectural Layer 1: src/lib/** must never depend upward on services, store, or React components
   {
     files: ['src/lib/**/*.{ts,tsx}'],
@@ -71,7 +99,14 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/store/*', '**/services/*', '**/components/*'],
+              group: [
+                '**/store/*',
+                '**/store/**',
+                '**/services/*',
+                '**/services/**',
+                '**/components/*',
+                '**/components/**',
+              ],
               message:
                 'Layer violation: src/lib/ must remain pure domain/infrastructure and never import from store, services, or components.',
             },
@@ -89,7 +124,7 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/store/*', '**/components/*'],
+              group: ['**/store/*', '**/store/**', '**/components/*', '**/components/**'],
               message:
                 'Layer violation: src/services/ must never import from store or UI components.',
             },
@@ -98,50 +133,68 @@ export default tseslint.config(
       ],
     },
   },
-  // Architectural Layer 3: src/store/** should orchestrate via services and never import UI components
+  // Architectural Layer 3: src/store/** must orchestrate via services and never import UI components or low-level Sheets/Drive clients
   {
     files: ['src/store/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
-        'warn',
+        'error',
         {
           patterns: [
             {
-              group: ['**/components/*'],
+              group: ['**/components/*', '**/components/**'],
               message:
                 'Layer violation: src/store/ must not import React UI components. Move shared caches/helpers to src/lib/.',
             },
             {
-              group: ['**/lib/google/sheetsClient', '**/lib/google/driveClient'],
+              group: [
+                '**/lib/google/sheetsClient',
+                '**/lib/google/sheets/*',
+                '**/lib/google/driveClient',
+                '**/lib/google/drive/*',
+              ],
               message:
-                'Layer bypass: src/store/ should delegate Google Sheets/Drive I/O to src/services/ rather than calling low-level API clients directly.',
+                'Layer bypass: src/store/ must delegate Google Sheets/Drive I/O to src/services/ rather than calling low-level API clients directly.',
             },
           ],
         },
       ],
     },
   },
-  // Architectural Layer 4: src/components/** must never mutate Sheets directly and should avoid direct auth/drive coupling
+  // Architectural Layer 4: src/components/** must never import Google Sheets, Drive, or Auth clients directly
   {
     files: ['src/components/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-imports': [
-        'warn',
+        'error',
         {
           patterns: [
             {
-              group: ['**/lib/google/sheetsClient'],
+              group: ['**/lib/google/sheetsClient', '**/lib/google/sheets/*'],
               message:
                 'Layer violation: UI components must never import sheetsClient directly; dispatch actions via useAppStore.',
             },
             {
-              group: ['**/lib/google/auth', '**/lib/google/driveClient'],
+              group: [
+                '**/lib/google/auth',
+                '**/lib/google/authSessionStore',
+                '**/lib/google/driveClient',
+                '**/lib/google/drive/*',
+              ],
               message:
-                'Layer coupling: UI components should read session/sync state via useAppStore or pure URL helpers instead of importing Google auth/drive clients directly.',
+                'Layer violation: UI components must read session/sync state via useAppStore or pure helpers in src/lib/ instead of importing Google auth/drive clients directly.',
             },
           ],
         },
       ],
+    },
+  },
+  // Static bilingual dictionaries and declarative seed fixture data are exempt from logic-file line limits
+  {
+    files: ['src/i18n/en.ts', 'src/i18n/zh.ts', 'src/lib/demoData.ts'],
+    rules: {
+      'max-lines': 'off',
+      'max-lines-per-function': 'off',
     },
   },
   // Relax structural size/complexity budgets on unit & integration test suites

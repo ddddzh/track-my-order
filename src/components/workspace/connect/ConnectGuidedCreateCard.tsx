@@ -1,8 +1,12 @@
 import { ArrowLeft, ArrowRight, Check, FolderPlus } from 'lucide-react';
 import { DEFAULT_DB_FOLDER_NAME } from '../../../lib/google/config';
 import { useI18n } from '../../../i18n';
-import { FolderBundlePreviewSvg } from '../OnboardingSvgGuides';
+import { lazyComponent } from '../../ui/LazyBoundary';
 import { GuidedStep2Location } from './ConnectGuidedLocationStep';
+
+const FolderBundlePreviewSvg = lazyComponent(() =>
+  import('../OnboardingSvgGuides').then((m) => m.FolderBundlePreviewSvg),
+);
 
 export interface ConnectCreateFormProps {
   guidedStep: 1 | 2 | 3;

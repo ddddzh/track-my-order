@@ -11,13 +11,25 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { buildCanonicalOrderTitle } from './OrdersView';
+import { lazyComponent } from '../ui/LazyBoundary';
 import { SectionHeaderA3 } from '../ui/SectionHeaderA3';
-import { RefundConfirmSheet } from '../forms/RefundConfirmSheet';
-import { ShipmentTransitionSheet } from '../forms/ShipmentTransitionSheet';
-import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
-import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
-import { ReturnFormSheet } from '../forms/ReturnFormSheet';
 import { InboxSectionBody } from './inbox/InboxSectionCards';
+
+const RefundConfirmSheet = lazyComponent(() =>
+  import('../forms/RefundConfirmSheet').then((m) => m.RefundConfirmSheet),
+);
+const ShipmentTransitionSheet = lazyComponent(() =>
+  import('../forms/ShipmentTransitionSheet').then((m) => m.ShipmentTransitionSheet),
+);
+const ReturnTransitionSheet = lazyComponent(() =>
+  import('../forms/ReturnTransitionSheet').then((m) => m.ReturnTransitionSheet),
+);
+const ShipmentFormSheet = lazyComponent(() =>
+  import('../forms/ShipmentFormSheet').then((m) => m.ShipmentFormSheet),
+);
+const ReturnFormSheet = lazyComponent(() =>
+  import('../forms/ReturnFormSheet').then((m) => m.ReturnFormSheet),
+);
 import {
   getInboxViewSessionState,
   resetInboxViewSessionState,
@@ -134,29 +146,35 @@ function InboxTransitionModals({
 
   return (
     <>
-      <ShipmentTransitionSheet
-        open={Boolean(modals.shipmentTransition)}
-        onClose={() => modals.setShipmentTransition(null)}
-        shipment={modals.shipmentTransition?.shipment ?? null}
-        targetStatus={modals.shipmentTransition?.targetStatus ?? null}
-        orderTitle={modals.shipmentTransition?.orderTitle}
-      />
+      {modals.shipmentTransition && (
+        <ShipmentTransitionSheet
+          open={Boolean(modals.shipmentTransition)}
+          onClose={() => modals.setShipmentTransition(null)}
+          shipment={modals.shipmentTransition.shipment}
+          targetStatus={modals.shipmentTransition.targetStatus}
+          orderTitle={modals.shipmentTransition.orderTitle}
+        />
+      )}
 
-      <ReturnTransitionSheet
-        open={Boolean(modals.returnTransition)}
-        onClose={() => modals.setReturnTransition(null)}
-        ret={modals.returnTransition?.ret ?? null}
-        dialogKind={modals.returnTransition?.dialogKind ?? null}
-        orderTitle={modals.returnTransition?.orderTitle}
-      />
+      {modals.returnTransition && (
+        <ReturnTransitionSheet
+          open={Boolean(modals.returnTransition)}
+          onClose={() => modals.setReturnTransition(null)}
+          ret={modals.returnTransition.ret}
+          dialogKind={modals.returnTransition.dialogKind}
+          orderTitle={modals.returnTransition.orderTitle}
+        />
+      )}
 
-      <RefundConfirmSheet
-        open={Boolean(modals.confirmRefund)}
-        onClose={() => modals.setConfirmRefund(null)}
-        order={modals.confirmRefund?.order ?? null}
-        ret={modals.confirmRefund?.ret ?? null}
-        orderTitle={modals.confirmRefund?.orderTitle}
-      />
+      {modals.confirmRefund && (
+        <RefundConfirmSheet
+          open={Boolean(modals.confirmRefund)}
+          onClose={() => modals.setConfirmRefund(null)}
+          order={modals.confirmRefund.order}
+          ret={modals.confirmRefund.ret}
+          orderTitle={modals.confirmRefund.orderTitle}
+        />
+      )}
 
       {modals.createShipmentOrder && (
         <ShipmentFormSheet

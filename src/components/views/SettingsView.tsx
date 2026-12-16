@@ -12,18 +12,9 @@ import {
 import type { EntityType } from '../../types/domain';
 import { countReconciliationIssuesByType } from '../../lib/google/schema';
 import { isIosStandalonePwa } from '../../lib/platform';
-import { useI18n } from '../../i18n';
+import { useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
-import { DatabaseInspector } from '../workspace/DatabaseInspector';
-import { SetupGuidePanel } from '../workspace/SetupGuidePanel';
-import {
-  WorkspaceDeleteModal,
-  WorkspaceMoveModal,
-  WorkspaceRenameModal,
-} from '../workspace/WorkspaceActionModals';
-import { WorkspaceInfoModal } from '../workspace/WorkspaceInfoModal';
-import { EntitiesManagerPanel } from './EntitiesManagerPanel';
-import { StatsPanel } from './StatsPanel';
+import { lazyComponent } from '../ui/LazyBoundary';
 import {
   SettingsAccountSection,
   SettingsActiveDatabaseSection,
@@ -40,6 +31,42 @@ export {
   resetSettingsViewSessionState,
   setSettingsViewSessionState,
 };
+
+const subPageFallback = (
+  <div className="space-y-3 pt-2" aria-busy="true">
+    <div className="h-20 animate-pulse rounded-2xl bg-white/75" />
+    <div className="h-32 animate-pulse rounded-2xl bg-white/75" />
+  </div>
+);
+
+const EntitiesManagerPanel = lazyComponent(
+  () => import('./EntitiesManagerPanel').then((m) => m.EntitiesManagerPanel),
+  { fallback: subPageFallback },
+);
+const StatsPanel = lazyComponent(
+  () => import('./StatsPanel').then((m) => m.StatsPanel),
+  { fallback: subPageFallback },
+);
+const DatabaseInspector = lazyComponent(
+  () => import('../workspace/DatabaseInspector').then((m) => m.DatabaseInspector),
+  { fallback: subPageFallback },
+);
+const SetupGuidePanel = lazyComponent(
+  () => import('../workspace/SetupGuidePanel').then((m) => m.SetupGuidePanel),
+  { fallback: subPageFallback },
+);
+const WorkspaceInfoModal = lazyComponent(() =>
+  import('../workspace/WorkspaceInfoModal').then((m) => m.WorkspaceInfoModal),
+);
+const WorkspaceRenameModal = lazyComponent(() =>
+  import('../workspace/WorkspaceActionModals').then((m) => m.WorkspaceRenameModal),
+);
+const WorkspaceMoveModal = lazyComponent(() =>
+  import('../workspace/WorkspaceActionModals').then((m) => m.WorkspaceMoveModal),
+);
+const WorkspaceDeleteModal = lazyComponent(() =>
+  import('../workspace/WorkspaceActionModals').then((m) => m.WorkspaceDeleteModal),
+);
 
 interface SettingsViewProps {
   initialSubPage?: SettingsSubPage;
@@ -81,6 +108,159 @@ function SettingsSubPageView({
         <SetupGuidePanel onOpenConfig={onOpenConfig} />
       )}
     </div>
+  );
+}
+
+function SettingsLanguageToolsAndPwaSections({
+  locale,
+  totalReconcileCount,
+  iosPwa,
+  onSetLocale,
+  onOpenSubPage,
+  onOpenConfig,
+}: {
+  locale: Locale;
+  totalReconcileCount: number;
+  iosPwa: boolean;
+  onSetLocale: (next: Locale) => void;
+  onOpenSubPage: (next: Exclude<SettingsSubPage, 'main'>) => void;
+  onOpenConfig: () => void;
+}) {
+  const { dict } = useI18n();
+  return (
+    <>
+      <section>
+        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+          {dict.settings.secLanguage}
+        </h2>
+        <div className="ios-card flex items-center justify-between gap-3 px-4 py-3">
+          <span className="flex items-center gap-2.5 text-[14px] font-medium text-[#1C1C1E]">
+            <Globe className="h-4 w-4 text-[#007AFF]" />
+            <span>{dict.app.language}</span>
+          </span>
+          <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
+            <button
+              type="button"
+              onClick={() => onSetLocale('en')}
+              className={`rounded-[8px] px-3 py-1 transition ${
+                locale === 'en'
+                  ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                  : 'text-[#6E6E73]'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetLocale('zh-CN')}
+              className={`rounded-[8px] px-3 py-1 transition ${
+                locale === 'zh-CN'
+                  ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+                  : 'text-[#6E6E73]'
+              }`}
+            >
+              简体中文
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+          {dict.settings.secTools}
+        </h2>
+        <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+          <button
+            type="button"
+            data-settings-entities-entry="true"
+            onClick={() => onOpenSubPage('entities')}
+            className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <Tags className="h-4 w-4 shrink-0 text-[#007AFF]" aria-hidden="true" />
+              <span className="truncate">{dict.settings.entitiesRow}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {totalReconcileCount > 0 && (
+                <span
+                  data-settings-reconcile-badge="true"
+                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#FEF3C7] px-1.5 text-[11px] font-semibold tabular-nums text-[#B45309]"
+                >
+                  {totalReconcileCount}
+                </span>
+              )}
+              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-settings-stats-entry="true"
+            onClick={() => onOpenSubPage('stats')}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex items-center gap-2.5">
+              <BarChart3 className="h-4 w-4 text-[#5856D6]" aria-hidden="true" />
+              <span>{dict.settings.statsRow}</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenSubPage('inspector')}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex items-center gap-2.5">
+              <Table2 className="h-4 w-4 text-[#FF9500]" />
+              <span>{dict.settings.inspectorRow}</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenConfig}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex items-center gap-2.5">
+              <KeyRound className="h-4 w-4 text-[#5856D6]" />
+              <span>{dict.settings.gcpConfigRow}</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenSubPage('guide')}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
+          >
+            <span className="flex items-center gap-2.5">
+              <BookOpen className="h-4 w-4 text-[#34C759]" />
+              <span>{dict.settings.gcpGuideRow}</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
+          </button>
+        </div>
+      </section>
+
+      <section>
+        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+          {dict.settings.secPwa}
+        </h2>
+        <div className="ios-card p-4 text-[13px] leading-relaxed text-[#6E6E73]">
+          <div className="flex items-start gap-2.5">
+            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#007AFF]" />
+            <div>
+              <p className="font-semibold text-[#1C1C1E]">
+                {iosPwa ? dict.settings.pwaActive : dict.settings.pwaHintTitle}
+              </p>
+              <p className="mt-1">{dict.settings.pwaHintBody}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }
 
@@ -153,8 +333,6 @@ export function SettingsView({
     );
   }
 
-  const iosPwa = isIosStandalonePwa();
-
   return (
     <div className="space-y-6">
       <div className="hidden lg:block">
@@ -173,135 +351,14 @@ export function SettingsView({
         onOpenTrash={() => setTrashOpen(true)}
       />
 
-      <section>
-        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          {dict.settings.secLanguage}
-        </h2>
-        <div className="ios-card flex items-center justify-between gap-3 px-4 py-3">
-          <span className="flex items-center gap-2.5 text-[14px] font-medium text-[#1C1C1E]">
-            <Globe className="h-4 w-4 text-[#007AFF]" />
-            <span>{dict.app.language}</span>
-          </span>
-          <div className="grid grid-cols-2 rounded-[10px] bg-[#E5E5EA]/70 p-0.5 text-[13px] font-medium">
-            <button
-              type="button"
-              onClick={() => setLocale('en')}
-              className={`rounded-[8px] px-3 py-1 transition ${
-                locale === 'en' ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm' : 'text-[#6E6E73]'
-              }`}
-            >
-              English
-            </button>
-            <button
-              type="button"
-              onClick={() => setLocale('zh-CN')}
-              className={`rounded-[8px] px-3 py-1 transition ${
-                locale === 'zh-CN'
-                  ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
-                  : 'text-[#6E6E73]'
-              }`}
-            >
-              简体中文
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          {dict.settings.secTools}
-        </h2>
-        <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-          <button
-            type="button"
-            data-settings-entities-entry="true"
-            onClick={() => setSubPage('entities')}
-            className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <Tags className="h-4 w-4 shrink-0 text-[#007AFF]" aria-hidden="true" />
-              <span className="truncate">{dict.settings.entitiesRow}</span>
-            </span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              {totalReconcileCount > 0 && (
-                <span
-                  data-settings-reconcile-badge="true"
-                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#FEF3C7] px-1.5 text-[11px] font-semibold tabular-nums text-[#B45309]"
-                >
-                  {totalReconcileCount}
-                </span>
-              )}
-              <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-settings-stats-entry="true"
-            onClick={() => setSubPage('stats')}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <BarChart3 className="h-4 w-4 text-[#5856D6]" aria-hidden="true" />
-              <span>{dict.settings.statsRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubPage('inspector')}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <Table2 className="h-4 w-4 text-[#FF9500]" />
-              <span>{dict.settings.inspectorRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setConfigModalOpen(true)}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <KeyRound className="h-4 w-4 text-[#5856D6]" />
-              <span>{dict.settings.gcpConfigRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubPage('guide')}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <BookOpen className="h-4 w-4 text-[#34C759]" />
-              <span>{dict.settings.gcpGuideRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-          </button>
-        </div>
-      </section>
-
-      <section>
-        <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          {dict.settings.secPwa}
-        </h2>
-        <div className="ios-card p-4 text-[13px] leading-relaxed text-[#6E6E73]">
-          <div className="flex items-start gap-2.5">
-            <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#007AFF]" />
-            <div>
-              <p className="font-semibold text-[#1C1C1E]">
-                {iosPwa ? dict.settings.pwaActive : dict.settings.pwaHintTitle}
-              </p>
-              <p className="mt-1">{dict.settings.pwaHintBody}</p>
-            </div>
-          </div>
-        </div>
-      </section>
+      <SettingsLanguageToolsAndPwaSections
+        locale={locale}
+        totalReconcileCount={totalReconcileCount}
+        iosPwa={isIosStandalonePwa()}
+        onSetLocale={setLocale}
+        onOpenSubPage={setSubPage}
+        onOpenConfig={() => setConfigModalOpen(true)}
+      />
 
       {isAuthenticated && (
         <SettingsAccountSection
@@ -318,23 +375,22 @@ export function SettingsView({
         />
       )}
 
-      <WorkspaceInfoModal
-        workspace={infoOpen ? activeWorkspace : null}
-        onClose={() => setInfoOpen(false)}
-      />
-      <WorkspaceRenameModal
-        workspace={renameOpen ? activeWorkspace : null}
-        onClose={() => setRenameOpen(false)}
-      />
-      <WorkspaceMoveModal
-        workspace={moveOpen ? activeWorkspace : null}
-        onClose={() => setMoveOpen(false)}
-      />
-      <WorkspaceDeleteModal
-        workspace={trashOpen ? activeWorkspace : null}
-        mode="trash"
-        onClose={() => setTrashOpen(false)}
-      />
+      {infoOpen && (
+        <WorkspaceInfoModal workspace={activeWorkspace} onClose={() => setInfoOpen(false)} />
+      )}
+      {renameOpen && (
+        <WorkspaceRenameModal workspace={activeWorkspace} onClose={() => setRenameOpen(false)} />
+      )}
+      {moveOpen && (
+        <WorkspaceMoveModal workspace={activeWorkspace} onClose={() => setMoveOpen(false)} />
+      )}
+      {trashOpen && (
+        <WorkspaceDeleteModal
+          workspace={activeWorkspace}
+          mode="trash"
+          onClose={() => setTrashOpen(false)}
+        />
+      )}
     </div>
   );
 }

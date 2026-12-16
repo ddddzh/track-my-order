@@ -8,7 +8,11 @@ import {
   Mail,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import { SharedUnlockGuideSvg } from '../OnboardingSvgGuides';
+import { lazyComponent } from '../../ui/LazyBoundary';
+
+const SharedUnlockGuideSvg = lazyComponent(() =>
+  import('../OnboardingSvgGuides').then((m) => m.SharedUnlockGuideSvg),
+);
 
 export type AccessBlockedCopiedKey = 'email' | 'folder' | 'sheet' | 'message';
 

@@ -1,4 +1,3 @@
-/* eslint-disable no-restricted-globals */
 // Track My Order — Lightweight Atomic App-Shell Service Worker
 // Neutralizes GitHub Pages 10-minute (max-age=600) HTTP cache revalidation delay on iOS PWA cold resumes
 // while strictly bypassing all Google API / OAuth origins and preventing HTML/asset chunk skew.
@@ -21,20 +20,42 @@ function isHashedBuildAsset(pathname, scopePath) {
 
 function extractSameOriginAssetUrls(htmlText, baseUrl) {
   const urls = new Set();
-  const attrRe = /\b(?:src|href)=["']([^"']+)["']/gi;
-  let match;
-  while ((match = attrRe.exec(htmlText)) !== null) {
-    const raw = match[1];
-    if (!raw || raw.startsWith('data:')) continue;
+  const scopePath = getScopePathname();
+  const addCandidate = (raw) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || trimmed.startsWith('data:')) return;
     try {
-      const resolved = new URL(raw, baseUrl);
-      if (resolved.origin === self.location.origin && resolved.pathname.includes('/assets/')) {
+      const resolved = new URL(trimmed, baseUrl);
+      if (
+        resolved.origin === self.location.origin &&
+        isHashedBuildAsset(resolved.pathname, scopePath)
+      ) {
         urls.add(resolved.href);
       }
     } catch {
       // ignore malformed URLs
     }
+  };
+
+  const attrRe = /\b(?:src|href)=["']([^"']+)["']/gi;
+  let match;
+  while ((match = attrRe.exec(htmlText)) !== null) {
+    addCandidate(match[1]);
   }
+
+  // Also include all code-split lazy chunks declared by the Vite build precache manifest meta tag
+  const precacheMetaRe = /<meta\b[^>]*\bname=["']trackmyorder-precache-assets["'][^>]*>/gi;
+  let metaMatch;
+  while ((metaMatch = precacheMetaRe.exec(htmlText)) !== null) {
+    const contentMatch = /\bcontent=["']([^"']*)["']/i.exec(metaMatch[0]);
+    if (contentMatch && contentMatch[1]) {
+      const parts = contentMatch[1].split(',');
+      for (let i = 0; i < parts.length; i += 1) {
+        addCandidate(parts[i]);
+      }
+    }
+  }
+
   return Array.from(urls);
 }
 
@@ -234,13 +255,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);
-        const cached = await cache.match(req);
+        const cached = (await cache.match(req)) || (await cache.match(url.href));
         if (cached) return cached;
 
         try {
           const res = await fetch(req);
           if (res && res.ok) {
-            await cache.put(req, res.clone());
+            await cache.put(url.href, res.clone());
           }
           return res;
         } catch {
