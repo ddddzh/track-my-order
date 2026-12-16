@@ -27,7 +27,11 @@ export function RefundConfirmSheet({
   orderTitle,
 }: RefundConfirmSheetProps) {
   const { dict, fmt } = useI18n();
-  const { busyMessage, updateReturnStatus, uploadAttachments } = useAppStore();
+  const {
+    busyMessage,
+    updateReturnStatus,
+    uploadAttachments,
+  } = useAppStore();
   const [actualAmount, setActualAmount] = useState('');
   const [refundedDate, setRefundedDate] = useState(todayDateString());
   const [statusCommitted, setStatusCommitted] = useState(false);
@@ -58,22 +62,26 @@ export function RefundConfirmSheet({
       const parsed = cleaned ? Number(cleaned) : null;
       const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
 
-      const ok = await updateReturnStatus(ret.return_id, 'refunded', {
-        date: refundedDate,
-        refundAmount: validAmount,
-      });
+      const ok = await updateReturnStatus(
+        ret.return_id,
+        'refunded',
+        {
+          date: refundedDate,
+          refundAmount: validAmount,
+        },
+        { awaitRemotePersist: drafts.length > 0 },
+      );
       if (!ok) return;
       setStatusCommitted(true);
     }
 
     if (drafts.length > 0) {
-      const res = await uploadAttachments(
-        order.order_id,
-        stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
-          dateStr: refundedDate || todayDateString(),
-        }),
-        { silentSuccessToast: true },
-      );
+      const uploadItems = stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
+        dateStr: refundedDate || todayDateString(),
+      });
+      const res = await uploadAttachments(order.order_id, uploadItems, {
+        silentSuccessToast: true,
+      });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }

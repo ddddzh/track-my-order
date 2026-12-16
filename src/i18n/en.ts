@@ -1147,6 +1147,51 @@ export const en = {
     returnAttachmentsTitle: 'Return Proofs & Codes ({count})',
     returnAttachmentsEmpty: 'No QR codes, receipts, or screenshots attached yet',
   },
+
+  sync: {
+    cachedStatus: 'Cached',
+    cachedWithTime: 'Cached · {time}',
+    syncingStatus: 'Syncing...',
+    syncFailedStatus: 'Sync issue · Tap to retry',
+    pendingBadge: 'Pending sync',
+    cachedOfflineHint: 'Currently offline — changes are saved locally and will sync when online.',
+    permissionDeniedBanner: 'This database is currently read-only — write access is unavailable.',
+    justNow: 'just now',
+    minutesAgo: '{count}m ago',
+    hoursAgo: '{count}h ago',
+    daysAgo: '{count}d ago',
+    pendingSyncPill: 'Pending ({count}) · Tap to sync',
+    pendingSyncShort: 'Sync ({count})',
+    queuedOfflineAttachments:
+      'Saved locally · {count} {count|attachment|attachments} queued for cloud sync',
+    onlineRequiredForAction:
+      'Tap Sync to connect to Google Drive before performing this action.',
+    permissionDeniedTitle:
+      'Write access unavailable — {count} local {count|change|changes} paused',
+    permissionDeniedRetry: 'Retry Sync',
+    permissionDeniedDiscard: 'Discard Local & Load Cloud',
+    discardedLocalChanges: 'Reverted to latest cloud read-only snapshot',
+    unsyncedSignOutConfirm:
+      'You have {count} unsynced local {count|change|changes}. Sign out and discard unsynced data?',
+    unsyncedStaySignedInOffConfirm:
+      'You have {count} unsynced local {count|change|changes}. Turning off auto-reconnect clears local cache. Continue?',
+    openingDirectDb: 'Opening "{name}"...',
+    openingDirectDbUnnamed: 'Opening database...',
+    noticeNotesMerged: 'Merged cloud & local notes on "{label}"',
+    noticeStatusAdvanced:
+      '"{label}" already progressed further in cloud — merged your tracking details',
+    noticeReturnBindingPreserved:
+      '"{label}" was linked to an active return on another device',
+    noticeSplitConflictReverted:
+      'Item quantities were updated on another device — please review parcel/return bindings',
+    noticeDeleteCancelled: '"{label}" had new cloud updates and was preserved',
+    noticeRemoteDeleted: '"{label}" was deleted on another device',
+    noticeEmptyShellDropped:
+      'Skipped empty parcel/return because items were reassigned in cloud',
+    undoRestoreBtn: 'Restore',
+    restoredDeletedRecord: 'Restored record to database',
+    syncedLatestChanges: 'Synced latest cloud updates',
+  },
 };
 
 export type TranslationDict = typeof en;

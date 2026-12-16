@@ -38,6 +38,8 @@ import {
 } from '../../lib/google/config';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { pickDriveFolder } from '../../lib/google/picker';
+import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
+import { getTotalCachedUnsyncedCountForAccount } from '../../lib/snapshotCache';
 import {
   buildWorkspaceLinkParams,
   getWorkspaceDisplayName,
@@ -67,6 +69,7 @@ export function ConnectScreen() {
     applicationsFolder,
     pendingLink,
     accessBlocked,
+    unsyncedCount,
     busyMessage,
     signInWithGoogle,
     reconnectGoogle,
@@ -128,6 +131,27 @@ export function ConnectScreen() {
   const creds = getGoogleCredentials();
   const hasGoogleConfig = Boolean(creds.clientId && creds.apiKey);
   const iosPwa = isIosStandalonePwa();
+
+  useEffect(() => {
+    if (pendingLink) {
+      syncDynamicWebAppManifest(pendingLink, pendingLink.name);
+    }
+  }, [pendingLink]);
+
+  const confirmAccountDiscardIfNeeded = (): boolean => {
+    const email = userProfile?.email || rememberedAccount?.email;
+    const totalUnsynced = getTotalCachedUnsyncedCountForAccount(email, {
+      unsyncedCount,
+    });
+    if (
+      totalUnsynced > 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function'
+    ) {
+      return window.confirm(fmt(dict.sync.unsyncedSignOutConfirm, { count: totalUnsynced }));
+    }
+    return true;
+  };
 
   const discoveredIds = new Set(discoveredWorkspaces.map((ws) => ws.id));
   const mergedWorkspaces = (() => {
@@ -311,7 +335,10 @@ export function ConnectScreen() {
                 <button
                   type="button"
                   disabled={Boolean(busyMessage)}
-                  onClick={() => void signInWithGoogle({ switchAccount: true })}
+                  onClick={() => {
+                    if (!confirmAccountDiscardIfNeeded()) return;
+                    void signInWithGoogle({ switchAccount: true });
+                  }}
                   className="mt-2.5 text-[12.5px] font-medium text-[#6E6E73] transition hover:text-[#1C1C1E] disabled:opacity-50"
                 >
                   {dict.connect.useAnotherAccount}
@@ -355,14 +382,20 @@ export function ConnectScreen() {
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}
-                onClick={() => void signInWithGoogle({ switchAccount: true })}
+                onClick={() => {
+                  if (!confirmAccountDiscardIfNeeded()) return;
+                  void signInWithGoogle({ switchAccount: true });
+                }}
                 className="rounded-full bg-[#F2F2F7] px-2.5 py-1 text-[12px] font-medium text-[#3A3A3C] hover:bg-[#E5E5EA] disabled:opacity-50"
               >
                 {dict.connect.switchAccount}
               </button>
               <button
                 type="button"
-                onClick={signOut}
+                onClick={() => {
+                  if (!confirmAccountDiscardIfNeeded()) return;
+                  signOut();
+                }}
                 className="inline-flex items-center gap-1 rounded-full bg-[#FF3B30]/10 px-2.5 py-1 text-[12px] font-medium text-[#FF3B30] hover:bg-[#FF3B30]/15"
               >
                 <LogOut className="h-3 w-3" />
@@ -388,6 +421,17 @@ export function ConnectScreen() {
           {/* Dedicated No-Permission / Unlock Guided Screen */}
           {accessBlocked ? (
             <AccessBlockedView />
+          ) : pendingLink && busyMessage ? (
+            <div className="ios-card px-6 py-10 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#007AFF]/10 text-[#007AFF]">
+                <RefreshCw className="h-5 w-5 animate-spin" />
+              </div>
+              <div className="mt-3.5 text-[15px] font-semibold text-[#1C1C1E]">
+                {pendingLink.name
+                  ? fmt(dict.sync.openingDirectDb, { name: pendingLink.name })
+                  : dict.sync.openingDirectDbUnnamed}
+              </div>
+            </div>
           ) : !isShowingCreate ? (
             /* ================================================================
              * VIEW A: Existing Databases Selector (Single Clear Focus)

@@ -38,6 +38,7 @@ import {
   buildWorkspaceReadmeContent,
   type WorkspaceLinkParams,
 } from '../lib/workspaceUrl';
+import { isOfflineOrAuthDeferrableError } from '../lib/google/networkError';
 import {
   createSpreadsheetInFolder,
   createSubfolder,
@@ -216,6 +217,10 @@ const verifiedOrderFolderIds = new Set<string>();
 
 function orderFolderCacheKey(workspaceId: string, orderId: string): string {
   return `${workspaceId}\u0000${orderId}`;
+}
+
+export function getCachedImagesFolderForWorkspace(spreadsheetId: string): string | undefined {
+  return cachedImagesFolderByWorkspace.get(spreadsheetId);
 }
 
 /**
@@ -2369,6 +2374,7 @@ export async function persistUpdateShipment(
   shipment: ShipmentRecord;
   updatedItems: ItemRecord[];
   splitNewItems: ItemRecord[];
+  splitLineage: Record<string, string>;
   createdEntities: EntityRecord[];
 }> {
   const now = nowIso();
@@ -2449,6 +2455,7 @@ export async function persistUpdateShipment(
 
   const updatedItems: ItemRecord[] = [];
   const splitNewItems: ItemRecord[] = [];
+  const splitLineage: Record<string, string> = {};
   const itemCellPatches: CellPatchById[] = [];
 
   if (itemAdjustments) {
@@ -2483,9 +2490,11 @@ export async function persistUpdateShipment(
             id: item.item_id,
             cells: { quantity: desired, updated_at: now },
           });
+          const splitId = createId('itm');
+          splitLineage[splitId] = item.item_id;
           splitNewItems.push({
             ...item,
-            item_id: createId('itm'),
+            item_id: splitId,
             quantity: qty - desired,
             shipment_id: '',
             updated_at: now,
@@ -2504,9 +2513,11 @@ export async function persistUpdateShipment(
             id: item.item_id,
             cells: { quantity: desired, shipment_id: existing.shipment_id, updated_at: now },
           });
+          const splitId = createId('itm');
+          splitLineage[splitId] = item.item_id;
           splitNewItems.push({
             ...item,
-            item_id: createId('itm'),
+            item_id: splitId,
             quantity: qty - desired,
             shipment_id: '',
             updated_at: now,
@@ -2544,7 +2555,7 @@ export async function persistUpdateShipment(
     }
   }
 
-  return { shipment, updatedItems, splitNewItems, createdEntities };
+  return { shipment, updatedItems, splitNewItems, splitLineage, createdEntities };
 }
 
 export async function persistDeleteShipment(
@@ -3088,6 +3099,7 @@ export async function persistCreateShipmentWithBinding(
   shipment: ShipmentRecord;
   updatedItems: ItemRecord[];
   splitNewItems: ItemRecord[];
+  splitLineage: Record<string, string>;
   createdEntities: EntityRecord[];
 }> {
   const now = nowIso();
@@ -3125,6 +3137,7 @@ export async function persistCreateShipmentWithBinding(
 
   const updatedItems: ItemRecord[] = [];
   const splitNewItems: ItemRecord[] = [];
+  const splitLineage: Record<string, string> = {};
   const itemCellPatches: CellPatchById[] = [];
 
   for (const { item, bindQty } of bindings) {
@@ -3142,9 +3155,11 @@ export async function persistCreateShipmentWithBinding(
         id: item.item_id,
         cells: { quantity: take, shipment_id: shipmentId, updated_at: now },
       });
+      const splitId = createId('itm');
+      splitLineage[splitId] = item.item_id;
       splitNewItems.push({
         ...item,
-        item_id: createId('itm'),
+        item_id: splitId,
         quantity: qty - take,
         shipment_id: '',
         updated_at: now,
@@ -3180,7 +3195,7 @@ export async function persistCreateShipmentWithBinding(
     }
   }
 
-  return { shipment, updatedItems, splitNewItems, createdEntities };
+  return { shipment, updatedItems, splitNewItems, splitLineage, createdEntities };
 }
 
 export async function persistCreateReturnWithBinding(
@@ -3203,6 +3218,7 @@ export async function persistCreateReturnWithBinding(
   ret: ReturnRecord;
   updatedItems: ItemRecord[];
   splitNewItems: ItemRecord[];
+  splitLineage: Record<string, string>;
   createdEntities: EntityRecord[];
 }> {
   const now = nowIso();
@@ -3249,6 +3265,7 @@ export async function persistCreateReturnWithBinding(
 
   const updatedItems: ItemRecord[] = [];
   const splitNewItems: ItemRecord[] = [];
+  const splitLineage: Record<string, string> = {};
   const itemCellPatches: CellPatchById[] = [];
 
   for (const { item, bindQty } of bindings) {
@@ -3267,9 +3284,11 @@ export async function persistCreateReturnWithBinding(
         id: item.item_id,
         cells: { quantity: take, decision: 'return', return_id: returnId, updated_at: now },
       });
+      const splitId = createId('itm');
+      splitLineage[splitId] = item.item_id;
       splitNewItems.push({
         ...item,
-        item_id: createId('itm'),
+        item_id: splitId,
         quantity: qty - take,
         return_id: '',
         updated_at: now,
@@ -3306,7 +3325,7 @@ export async function persistCreateReturnWithBinding(
     }
   }
 
-  return { ret, updatedItems, splitNewItems, createdEntities };
+  return { ret, updatedItems, splitNewItems, splitLineage, createdEntities };
 }
 
 export interface UploadAttachmentItemInput {
@@ -3325,7 +3344,13 @@ export interface UploadAttachmentItemInput {
 export interface BatchAttachmentUploadResult {
   uploaded: AttachmentRecord[];
   uploadedDraftIds: string[];
-  failed: Array<{ fileName: string; reason: string; clientDraftId?: string }>;
+  queuedCount?: number;
+  failed: Array<{
+    fileName: string;
+    reason: string;
+    clientDraftId?: string;
+    deferrable?: boolean;
+  }>;
   updatedOrder?: OrderRecord;
   updatedMeta?: DatabaseMeta;
 }
@@ -3378,7 +3403,7 @@ export async function persistUploadOrderAttachments(
   const now = nowIso();
   const uploaded: AttachmentRecord[] = [];
   const uploadedDraftIds: string[] = [];
-  const failed: Array<{ fileName: string; reason: string; clientDraftId?: string }> = [];
+  const failed: BatchAttachmentUploadResult['failed'] = [];
 
   if (workspace.mode !== 'google') {
     for (const item of items) {
@@ -3582,6 +3607,7 @@ export async function persistUploadOrderAttachments(
         fileName: item.file.name,
         reason: err instanceof Error ? err.message : String(err),
         clientDraftId: item.clientDraftId,
+        deferrable: isOfflineOrAuthDeferrableError(err),
       });
     }
   }

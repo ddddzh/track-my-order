@@ -14,7 +14,9 @@ import type { AttachmentRecord, CanonicalAttachmentTag } from '../../types/domai
 import { formatFileSize } from '../../lib/attachmentCompression';
 import {
   getExternalAttachmentOpenUrl,
+  getMediaAuthEpoch,
   resolveInlineImagePreviewUrl,
+  subscribeMediaAuthEpoch,
 } from '../../lib/attachmentPreview';
 import {
   CANONICAL_ATTACHMENT_TAGS,
@@ -26,7 +28,7 @@ import {
   normalizeAttachmentCategory,
 } from '../../lib/attachmentTags';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/useAppStore';
+import { isPendingQueuedAttachment, useAppStore } from '../../store/useAppStore';
 import { useModalStackRegistration } from '../ui/SheetModal';
 
 interface AttachmentLightboxProps {
@@ -50,6 +52,11 @@ export function AttachmentLightbox({
   const [previewSrc, setPreviewSrc] = useState<string>('');
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [authEpoch, setAuthEpoch] = useState<number>(() => getMediaAuthEpoch());
+
+  useEffect(() => {
+    return subscribeMediaAuthEpoch((nextEpoch) => setAuthEpoch(nextEpoch));
+  }, []);
 
   const [editingMeta, setEditingMeta] = useState(false);
   const [draftTag, setDraftTag] = useState<CanonicalAttachmentTag>('other');
@@ -103,7 +110,7 @@ export function AttachmentLightbox({
     return () => {
       cancelled = true;
     };
-  }, [attId, driveFileId, isImage, workspaceMode, attachment]);
+  }, [attId, driveFileId, isImage, workspaceMode, attachment, authEpoch]);
 
   // Register Lightbox on the shared SheetModal LIFO stack so Escape closes only the Lightbox
   useModalStackRegistration(Boolean(attachment), onClose);
@@ -114,11 +121,14 @@ export function AttachmentLightbox({
   const tagMeta = getAttachmentTagMeta(attachment.category);
   const tagLabel = getAttachmentTagLabel(attachment.category, locale);
   const isQrMode = isImage && isReturnQrCategory(attachment.category);
-  const externalUrl = getExternalAttachmentOpenUrl(
-    attachment.drive_file_id,
-    attachment.web_view_link,
-    workspaceMode,
-  );
+  const isPendingLocal = isPendingQueuedAttachment(attachment);
+  const externalUrl = isPendingLocal
+    ? ''
+    : getExternalAttachmentOpenUrl(
+        attachment.drive_file_id,
+        attachment.web_view_link,
+        workspaceMode,
+      );
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,6 +167,11 @@ export function AttachmentLightbox({
             {tagMeta.isImportant && <Star className="h-3 w-3 fill-current" />}
             {tagLabel}
           </span>
+          {isPendingLocal && (
+            <span className="rounded-full bg-[#FF9500]/25 px-2.5 py-0.5 text-[11.5px] font-semibold text-[#FFD60A]">
+              {dict.sync.pendingBadge}
+            </span>
+          )}
           {targetLabel && (
             <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11.5px] font-medium text-white/90">
               {targetLabel}
@@ -181,21 +196,23 @@ export function AttachmentLightbox({
           )}
           {canEdit && (
             <>
-              <button
-                type="button"
-                disabled={Boolean(busyMessage)}
-                onClick={() => {
-                  setConfirmDelete(false);
-                  setEditingMeta((v) => !v);
-                }}
-                aria-label={a.lightboxEditTag}
-                title={a.lightboxEditTag}
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition ${
-                  editingMeta ? 'bg-[#007AFF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
-                }`}
-              >
-                <Pencil className="h-4 w-4" />
-              </button>
+              {!isPendingLocal && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyMessage)}
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    setEditingMeta((v) => !v);
+                  }}
+                  aria-label={a.lightboxEditTag}
+                  title={a.lightboxEditTag}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full transition ${
+                    editingMeta ? 'bg-[#007AFF] text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                >
+                  <Pencil className="h-4 w-4" />
+                </button>
+              )}
               <button
                 type="button"
                 disabled={Boolean(busyMessage)}

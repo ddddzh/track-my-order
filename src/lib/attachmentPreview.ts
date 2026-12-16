@@ -1,7 +1,19 @@
 import {
+  getActiveAccountEmailHint,
+  getAuthEpoch,
+  getCachedSession,
+  isIosStandalonePwa,
+  subscribeAuthEpoch,
+} from './google/auth';
+import {
+  fetchDriveThumbnailBytesPassively,
   getDrivePreviewUrl,
-  tryFetchDriveMediaObjectUrlWithStatus,
 } from './google/driveClient';
+import {
+  getCachedProductThumbnail,
+  normalizeCacheAccountEmail,
+  putCachedProductThumbnail,
+} from './snapshotCache';
 
 const MAX_DRIVE_BLOB_CACHE_ENTRIES = 64;
 const MAX_CONCURRENT_DRIVE_MEDIA_FETCHES = 3;
@@ -9,7 +21,7 @@ const MAX_CONCURRENT_DRIVE_MEDIA_FETCHES = 3;
 const driveAttachmentBlobCache = new Map<string, string>();
 const inFlightDriveFetches = new Map<string, Promise<string | null>>();
 const localMemoryPreviewCache = new Map<string, string>();
-/** Session-scoped negative cache for collaborator 403/404 responses on Drive `alt=media`. */
+/** Session-scoped negative cache for collaborator 403/404 responses on Drive `alt=media` (`email::fileId`). */
 const inaccessibleDriveMediaIds = new Set<string>();
 
 /** Monotonic generation counters guarding in-flight fetches against post-clear cache bleed/leaks. */
@@ -18,6 +30,14 @@ const perFileInvalidationEpoch = new Map<string, number>();
 
 let activeDriveMediaFetches = 0;
 const pendingDriveFetchQueue: Array<() => void> = [];
+
+function makeAccountFileKey(accountEmail: string | null | undefined, driveFileId: string): string {
+  return `${normalizeCacheAccountEmail(accountEmail) || '__anon__'}::${driveFileId}`;
+}
+
+function matchesFileKeySuffix(scopedKey: string, driveFileId: string): boolean {
+  return scopedKey === driveFileId || scopedKey.endsWith(`::${driveFileId}`);
+}
 
 function safeRevokeObjectUrl(url: string | undefined): void {
   if (!url) return;
@@ -49,13 +69,13 @@ function releaseDriveMediaSlot(): void {
   if (next) next();
 }
 
-function cacheDriveBlobUrl(driveFileId: string, blobUrl: string): void {
-  const prev = driveAttachmentBlobCache.get(driveFileId);
+function cacheDriveBlobUrl(scopedKey: string, blobUrl: string): void {
+  const prev = driveAttachmentBlobCache.get(scopedKey);
   if (prev && prev !== blobUrl) {
     safeRevokeObjectUrl(prev);
   }
-  driveAttachmentBlobCache.delete(driveFileId);
-  driveAttachmentBlobCache.set(driveFileId, blobUrl);
+  driveAttachmentBlobCache.delete(scopedKey);
+  driveAttachmentBlobCache.set(scopedKey, blobUrl);
 
   while (driveAttachmentBlobCache.size > MAX_DRIVE_BLOB_CACHE_ENTRIES) {
     const oldestKey = driveAttachmentBlobCache.keys().next().value;
@@ -64,6 +84,17 @@ function cacheDriveBlobUrl(driveFileId: string, blobUrl: string): void {
     driveAttachmentBlobCache.delete(oldestKey);
     safeRevokeObjectUrl(oldestUrl);
   }
+}
+
+export function getMediaAuthEpoch(): number {
+  return getAuthEpoch();
+}
+
+export function subscribeMediaAuthEpoch(listener: (epoch: number) => void): () => void {
+  return subscribeAuthEpoch((nextEpoch) => {
+    inaccessibleDriveMediaIds.clear();
+    listener(nextEpoch);
+  });
 }
 
 /**
@@ -90,7 +121,11 @@ export function setLocalAttachmentPreviewUrl(driveFileId: string, objectUrl: str
   if (previous && previous !== objectUrl) {
     safeRevokeObjectUrl(previous);
   }
-  inaccessibleDriveMediaIds.delete(driveFileId);
+  for (const key of Array.from(inaccessibleDriveMediaIds)) {
+    if (matchesFileKeySuffix(key, driveFileId)) {
+      inaccessibleDriveMediaIds.delete(key);
+    }
+  }
   localMemoryPreviewCache.set(driveFileId, objectUrl);
 }
 
@@ -101,17 +136,29 @@ export function getLocalAttachmentPreviewUrl(driveFileId: string): string | null
 export function clearAttachmentPreviewCache(driveFileId: string): void {
   if (!driveFileId) return;
   perFileInvalidationEpoch.set(driveFileId, (perFileInvalidationEpoch.get(driveFileId) ?? 0) + 1);
-  inFlightDriveFetches.delete(driveFileId);
-  inaccessibleDriveMediaIds.delete(driveFileId);
+
+  for (const key of Array.from(inFlightDriveFetches.keys())) {
+    if (matchesFileKeySuffix(key, driveFileId)) {
+      inFlightDriveFetches.delete(key);
+    }
+  }
+  for (const key of Array.from(inaccessibleDriveMediaIds)) {
+    if (matchesFileKeySuffix(key, driveFileId)) {
+      inaccessibleDriveMediaIds.delete(key);
+    }
+  }
+
   const localUrl = localMemoryPreviewCache.get(driveFileId);
   if (localUrl) {
     localMemoryPreviewCache.delete(driveFileId);
     safeRevokeObjectUrl(localUrl);
   }
-  const driveUrl = driveAttachmentBlobCache.get(driveFileId);
-  if (driveUrl) {
-    driveAttachmentBlobCache.delete(driveFileId);
-    safeRevokeObjectUrl(driveUrl);
+
+  for (const [key, driveUrl] of Array.from(driveAttachmentBlobCache.entries())) {
+    if (matchesFileKeySuffix(key, driveFileId)) {
+      driveAttachmentBlobCache.delete(key);
+      safeRevokeObjectUrl(driveUrl);
+    }
   }
 }
 
@@ -161,19 +208,96 @@ export function getExternalAttachmentOpenUrl(
 ): string {
   const safeLink = sanitizeExternalHttpUrl(webViewLink);
   if (safeLink) return safeLink;
-  if (workspaceMode === 'google' && driveFileId && !driveFileId.startsWith('mem_')) {
+  if (
+    workspaceMode === 'google' &&
+    driveFileId &&
+    !driveFileId.startsWith('mem_') &&
+    !driveFileId.startsWith('pending_blob:')
+  ) {
     return getDrivePreviewUrl(driveFileId);
   }
   return localMemoryPreviewCache.get(driveFileId) ?? '';
 }
 
+function isFilePreviewEpochValid(
+  driveFileId: string,
+  expectedGlobalEpoch: number,
+  expectedFileEpoch: number,
+): boolean {
+  return (
+    globalCacheEpoch === expectedGlobalEpoch &&
+    (perFileInvalidationEpoch.get(driveFileId) ?? 0) === expectedFileEpoch
+  );
+}
+
+function getOrStartDriveMediaFetch(
+  accountEmail: string | null,
+  driveFileId: string,
+  scopedKey: string,
+): Promise<string | null> {
+  const existing = inFlightDriveFetches.get(scopedKey);
+  if (existing) return existing;
+
+  const startGlobalEpoch = globalCacheEpoch;
+  const startFileEpoch = perFileInvalidationEpoch.get(driveFileId) ?? 0;
+
+  const basePromise: Promise<string | null> = (async () => {
+    await acquireDriveMediaSlot();
+    try {
+      if (!isFilePreviewEpochValid(driveFileId, startGlobalEpoch, startFileEpoch)) {
+        return null;
+      }
+      const fetched = await fetchDriveThumbnailBytesPassively(driveFileId);
+      const validAfterFetch = isFilePreviewEpochValid(
+        driveFileId,
+        startGlobalEpoch,
+        startFileEpoch,
+      );
+      if (
+        fetched.buffer &&
+        fetched.buffer.byteLength > 0 &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        const mime = fetched.mimeType || 'image/webp';
+        const objectUrl = URL.createObjectURL(new Blob([fetched.buffer], { type: mime }));
+        if (!validAfterFetch) {
+          safeRevokeObjectUrl(objectUrl);
+          return null;
+        }
+        if (accountEmail && fetched.buffer.byteLength <= 512 * 1024) {
+          void putCachedProductThumbnail(accountEmail, driveFileId, fetched.buffer, mime);
+        }
+        cacheDriveBlobUrl(scopedKey, objectUrl);
+        return objectUrl;
+      }
+      if (!validAfterFetch) return null;
+      if (fetched.status === 403 || fetched.status === 404) {
+        inaccessibleDriveMediaIds.add(scopedKey);
+      }
+      return null;
+    } finally {
+      releaseDriveMediaSlot();
+    }
+  })();
+
+  const fetchPromise = basePromise.finally(() => {
+    if (inFlightDriveFetches.get(scopedKey) === fetchPromise) {
+      inFlightDriveFetches.delete(scopedKey);
+    }
+  });
+
+  inFlightDriveFetches.set(scopedKey, fetchPromise);
+  return fetchPromise;
+}
+
 /**
  * Resolves a fast inline `<img>` URL for an image attachment:
  * 1. Local memory cache (Demo/Memory mode or freshly uploaded preview)
- * 2. Bounded LRU cached Drive `alt=media` Blob URL (zero round-trip for repeated opens, e.g. QR codes)
- * 3. Negative cache hit (403/404 for collaborator files) -> instant Drive thumbnail fallback
- * 4. Epoch-guarded, deduplicated, concurrency-limited Drive `alt=media` fetch (with 401 token retry) ->
- *    falls back gracefully to Google Drive thumbnail URL (inheriting shared folder ACL).
+ * 2. Account-scoped bounded LRU cached Drive `alt=media` Blob URL
+ * 3. Persistent IndexedDB cache (0ms offline Return QR access)
+ * 4. Epoch-guarded, deduplicated, single-pass Drive `alt=media` byte fetch (persisting <= 512KB
+ *    directly without re-fetching `blob:` URLs) -> falls back to Drive thumbnail URL when allowed.
  */
 export async function resolveInlineImagePreviewUrl(
   driveFileId: string,
@@ -187,69 +311,57 @@ export async function resolveInlineImagePreviewUrl(
   const localUrl = localMemoryPreviewCache.get(driveFileId);
   if (localUrl) return localUrl;
 
-  if (options?.workspaceMode === 'memory' || driveFileId.startsWith('mem_')) {
+  if (
+    options?.workspaceMode === 'memory' ||
+    driveFileId.startsWith('mem_') ||
+    driveFileId.startsWith('pending_blob:')
+  ) {
     return null;
   }
 
-  const cached = driveAttachmentBlobCache.get(driveFileId);
+  const accountEmail = getActiveAccountEmailHint();
+  const scopedKey = makeAccountFileKey(accountEmail, driveFileId);
+
+  const cached = driveAttachmentBlobCache.get(scopedKey);
   if (cached) {
-    // Refresh LRU recency
-    driveAttachmentBlobCache.delete(driveFileId);
-    driveAttachmentBlobCache.set(driveFileId, cached);
+    driveAttachmentBlobCache.delete(scopedKey);
+    driveAttachmentBlobCache.set(scopedKey, cached);
     return cached;
   }
 
-  if (inaccessibleDriveMediaIds.has(driveFileId)) {
-    return getDriveThumbnailFallbackUrl(driveFileId, options?.size ?? 'full');
+  if (inaccessibleDriveMediaIds.has(scopedKey)) {
+    return !getCachedSession() && isIosStandalonePwa()
+      ? null
+      : getDriveThumbnailFallbackUrl(driveFileId, options?.size ?? 'full');
   }
 
-  let pending = inFlightDriveFetches.get(driveFileId);
-  if (!pending) {
-    const startGlobalEpoch = globalCacheEpoch;
-    const startFileEpoch = perFileInvalidationEpoch.get(driveFileId) ?? 0;
-
-    let fetchPromise!: Promise<string | null>;
-    fetchPromise = (async () => {
-      await acquireDriveMediaSlot();
-      try {
-        // Skip network fetch if cache was cleared/invalidated while waiting in semaphore queue
-        if (
-          globalCacheEpoch !== startGlobalEpoch ||
-          (perFileInvalidationEpoch.get(driveFileId) ?? 0) !== startFileEpoch
-        ) {
-          return null;
-        }
-        const result = await tryFetchDriveMediaObjectUrlWithStatus(driveFileId);
-        const invalidated =
-          globalCacheEpoch !== startGlobalEpoch ||
-          (perFileInvalidationEpoch.get(driveFileId) ?? 0) !== startFileEpoch;
-        if (invalidated) {
-          safeRevokeObjectUrl(result.objectUrl ?? undefined);
-          return null;
-        }
-        if (result.objectUrl) {
-          cacheDriveBlobUrl(driveFileId, result.objectUrl);
-          return result.objectUrl;
-        }
-        if (result.status === 403 || result.status === 404) {
-          inaccessibleDriveMediaIds.add(driveFileId);
-        }
-        return null;
-      } finally {
-        releaseDriveMediaSlot();
-        if (inFlightDriveFetches.get(driveFileId) === fetchPromise) {
-          inFlightDriveFetches.delete(driveFileId);
-        }
-      }
-    })();
-
-    pending = fetchPromise;
-    inFlightDriveFetches.set(driveFileId, fetchPromise);
+  if (accountEmail && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const startIdbGlobalEpoch = globalCacheEpoch;
+    const startIdbFileEpoch = perFileInvalidationEpoch.get(driveFileId) ?? 0;
+    const persisted = await getCachedProductThumbnail(accountEmail, driveFileId);
+    if (!isFilePreviewEpochValid(driveFileId, startIdbGlobalEpoch, startIdbFileEpoch)) {
+      return null;
+    }
+    const afterIdbCached = driveAttachmentBlobCache.get(scopedKey);
+    if (afterIdbCached) {
+      driveAttachmentBlobCache.delete(scopedKey);
+      driveAttachmentBlobCache.set(scopedKey, afterIdbCached);
+      return afterIdbCached;
+    }
+    if (persisted) {
+      const persistedUrl = URL.createObjectURL(
+        new Blob([persisted.buffer], { type: persisted.mimeType || 'image/webp' }),
+      );
+      cacheDriveBlobUrl(scopedKey, persistedUrl);
+      return persistedUrl;
+    }
   }
 
-  const blobUrl = await pending;
-  if (blobUrl) {
-    return blobUrl;
+  const blobUrl = await getOrStartDriveMediaFetch(accountEmail, driveFileId, scopedKey);
+  if (blobUrl) return blobUrl;
+
+  if (!getCachedSession() && isIosStandalonePwa()) {
+    return null;
   }
 
   return getDriveThumbnailFallbackUrl(driveFileId, options?.size ?? 'full');
@@ -259,5 +371,12 @@ export async function resolveInlineImagePreviewUrl(
 export const __attachmentPreviewTesting = {
   MAX_DRIVE_BLOB_CACHE_ENTRIES,
   getDriveBlobCacheSize: () => driveAttachmentBlobCache.size,
-  isNegativelyCached: (fileId: string) => inaccessibleDriveMediaIds.has(fileId),
+  isNegativelyCached: (fileId: string) => {
+    const key = makeAccountFileKey(getActiveAccountEmailHint(), fileId);
+    if (inaccessibleDriveMediaIds.has(key)) return true;
+    for (const entry of inaccessibleDriveMediaIds) {
+      if (matchesFileKeySuffix(entry, fileId)) return true;
+    }
+    return false;
+  },
 };

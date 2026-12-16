@@ -38,6 +38,7 @@ export function ReturnDetailSheet() {
     snapshot,
     activeReturnId,
     busyMessage,
+    pendingAttachmentRecords,
     closeReturnDetail,
     openOrderDetail,
     updateReturnStatus,
@@ -72,12 +73,20 @@ export function ReturnDetailSheet() {
     const returnItems = orderItems.filter((i) => i.return_id === ret.return_id);
     const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
-    const returnAttachments = snapshot.attachments.filter(
-      (a) =>
-        a.order_id === order.order_id &&
-        a.target_type === 'return' &&
-        a.target_id === ret.return_id,
-    );
+    const returnAttachments = [
+      ...snapshot.attachments.filter(
+        (a) =>
+          a.order_id === order.order_id &&
+          a.target_type === 'return' &&
+          a.target_id === ret.return_id,
+      ),
+      ...(pendingAttachmentRecords ?? []).filter(
+        (a) =>
+          a.order_id === order.order_id &&
+          a.target_type === 'return' &&
+          a.target_id === ret.return_id,
+      ),
+    ];
     const seq = orderReturns.findIndex((r) => r.return_id === ret.return_id) + 1;
     const orderTitle = getOrderDisplayTitle(order, orderItems);
     return {
@@ -91,7 +100,7 @@ export function ReturnDetailSheet() {
       seq: seq > 0 ? seq : 1,
       orderTitle,
     };
-  }, [snapshot, activeReturnId]);
+  }, [snapshot, pendingAttachmentRecords, activeReturnId]);
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
@@ -107,7 +116,10 @@ export function ReturnDetailSheet() {
     orderTitle,
   } = data;
   const previewAttachment = previewAttachmentId
-    ? snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ?? null
+    ? returnAttachments.find((a) => a.attachment_id === previewAttachmentId) ??
+      snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ??
+      (pendingAttachmentRecords ?? []).find((a) => a.attachment_id === previewAttachmentId) ??
+      null
     : null;
   const quickUploadTags: CanonicalAttachmentTag[] =
     ret.return_method === 'in_store'

@@ -702,46 +702,41 @@ export async function uploadFileToFolder(
   );
 }
 
-export interface DriveMediaFetchResult {
-  objectUrl: string | null;
+export interface DriveThumbnailBytesResult {
+  buffer: ArrayBuffer | null;
+  mimeType: string;
   status?: number;
 }
 
 /**
- * Attempts to fetch raw media bytes for inline thumbnail/lightbox rendering (works for files
- * accessible under `drive.file`). Retries once on HTTP 401 after invalidating the cached OAuth
- * token, and returns status metadata so callers can negatively cache collaborator 403/404s.
+ * Passively fetches raw image bytes for persistent IndexedDB thumbnail/preview caching without
+ * triggering interactive/popup GIS token prompts when the 1-hour OAuth token is expired.
+ * Retries once on HTTP 401 after invalidating the cached OAuth token.
  */
-export async function tryFetchDriveMediaObjectUrlWithStatus(
+export async function fetchDriveThumbnailBytesPassively(
   fileId: string,
   retryOn401 = true,
-): Promise<DriveMediaFetchResult> {
-  if (!fileId) return { objectUrl: null };
+): Promise<DriveThumbnailBytesResult> {
+  if (!fileId) return { buffer: null, mimeType: '' };
   try {
-    const token = await getValidAccessToken();
+    const token = await getValidAccessToken({ passive: true });
     const res = await fetch(
       `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     if (res.status === 401 && retryOn401) {
       invalidateCachedToken();
-      return tryFetchDriveMediaObjectUrlWithStatus(fileId, false);
+      return fetchDriveThumbnailBytesPassively(fileId, false);
     }
-    if (!res.ok) return { objectUrl: null, status: res.status };
-    const blob = await res.blob();
-    return { objectUrl: URL.createObjectURL(blob), status: res.status };
+    if (!res.ok) {
+      return { buffer: null, mimeType: '', status: res.status };
+    }
+    const mimeType = res.headers.get('content-type') || 'image/jpeg';
+    const buffer = await res.arrayBuffer();
+    return { buffer, mimeType, status: res.status };
   } catch {
-    return { objectUrl: null };
+    return { buffer: null, mimeType: '' };
   }
-}
-
-/**
- * Attempts to fetch raw media bytes for inline thumbnail rendering (works for files uploaded by current user).
- * Returns null on 403/404 so UI gracefully falls back to `getDrivePreviewUrl(fileId)` (inherits shared folder ACL!).
- */
-export async function tryFetchDriveMediaObjectUrl(fileId: string): Promise<string | null> {
-  const result = await tryFetchDriveMediaObjectUrlWithStatus(fileId);
-  return result.objectUrl;
 }
 
 export function getDrivePreviewUrl(fileId: string): string {

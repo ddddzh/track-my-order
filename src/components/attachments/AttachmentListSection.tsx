@@ -16,7 +16,11 @@ import type {
   ShipmentRecord,
 } from '../../types/domain';
 import { formatFileSize } from '../../lib/attachmentCompression';
-import { resolveInlineImagePreviewUrl } from '../../lib/attachmentPreview';
+import {
+  getMediaAuthEpoch,
+  resolveInlineImagePreviewUrl,
+  subscribeMediaAuthEpoch,
+} from '../../lib/attachmentPreview';
 import {
   getAttachmentTagLabel,
   getAttachmentTagMeta,
@@ -28,6 +32,7 @@ import {
   sortAttachmentsByLifecycle,
 } from '../../lib/attachmentTags';
 import { getDriveFolderUrl } from '../../lib/google/driveClient';
+import { isPendingQueuedAttachment } from '../../store/useAppStore';
 import { useI18n } from '../../i18n';
 
 interface AttachmentThumbProps {
@@ -39,7 +44,12 @@ function AttachmentThumb({ attachment, workspaceMode }: AttachmentThumbProps) {
   const [src, setSrc] = useState<string>('');
   const [failed, setFailed] = useState(false);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
+  const [authEpoch, setAuthEpoch] = useState<number>(() => getMediaAuthEpoch());
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return subscribeMediaAuthEpoch((nextEpoch) => setAuthEpoch(nextEpoch));
+  }, []);
 
   const isPdf = isPdfFileLike({ type: attachment.mime_type, name: attachment.file_name });
   const isImage = !isPdf && isImageFileLike({ type: attachment.mime_type, name: attachment.file_name });
@@ -81,7 +91,7 @@ function AttachmentThumb({ attachment, workspaceMode }: AttachmentThumbProps) {
     return () => {
       cancelled = true;
     };
-  }, [attachment.drive_file_id, isImage, visible, workspaceMode]);
+  }, [attachment.drive_file_id, isImage, visible, workspaceMode, authEpoch]);
 
   if (isPdf) {
     return (
@@ -338,6 +348,11 @@ export function AttachmentListSection({
                     {scopeBadge && (
                       <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-[#48484A]">
                         {scopeBadge}
+                      </span>
+                    )}
+                    {isPendingQueuedAttachment(att) && (
+                      <span className="rounded-full bg-[#FF9500]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#C93400]">
+                        {dict.sync.pendingBadge}
                       </span>
                     )}
                     <span className="text-[11px] tabular-nums text-[#8E8E93]">

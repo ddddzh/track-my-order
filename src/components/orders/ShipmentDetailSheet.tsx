@@ -43,6 +43,7 @@ export function ShipmentDetailSheet() {
     activeShipmentId,
     busyMessage,
     closeShipmentDetail,
+    pendingAttachmentRecords,
     openOrderDetail,
     setItemsDecision,
     deleteShipment,
@@ -78,12 +79,20 @@ export function ShipmentDetailSheet() {
     const parcelItems = orderItems.filter((i) => i.shipment_id === shipment.shipment_id);
     const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
-    const parcelAttachments = snapshot.attachments.filter(
-      (a) =>
-        a.order_id === order.order_id &&
-        a.target_type === 'shipment' &&
-        a.target_id === shipment.shipment_id,
-    );
+    const parcelAttachments = [
+      ...snapshot.attachments.filter(
+        (a) =>
+          a.order_id === order.order_id &&
+          a.target_type === 'shipment' &&
+          a.target_id === shipment.shipment_id,
+      ),
+      ...(pendingAttachmentRecords ?? []).filter(
+        (a) =>
+          a.order_id === order.order_id &&
+          a.target_type === 'shipment' &&
+          a.target_id === shipment.shipment_id,
+      ),
+    ];
     const seq = orderShipments.findIndex((s) => s.shipment_id === shipment.shipment_id) + 1;
     const orderTitle = getOrderDisplayTitle(order, orderItems);
     return {
@@ -98,7 +107,7 @@ export function ShipmentDetailSheet() {
       seq: seq > 0 ? seq : 1,
       orderTitle,
     };
-  }, [snapshot, activeShipmentId]);
+  }, [snapshot, pendingAttachmentRecords, activeShipmentId]);
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
@@ -115,7 +124,10 @@ export function ShipmentDetailSheet() {
     orderTitle,
   } = data;
   const previewAttachment = previewAttachmentId
-    ? snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ?? null
+    ? parcelAttachments.find((a) => a.attachment_id === previewAttachmentId) ??
+      snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ??
+      (pendingAttachmentRecords ?? []).find((a) => a.attachment_id === previewAttachmentId) ??
+      null
     : null;
   const quickUploadTags: CanonicalAttachmentTag[] =
     shipment.status === 'delivered'

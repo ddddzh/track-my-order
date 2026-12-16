@@ -32,7 +32,11 @@ export function ShipmentTransitionSheet({
   orderTitle,
 }: ShipmentTransitionSheetProps) {
   const { dict, fmt } = useI18n();
-  const { busyMessage, updateShipmentStatus, uploadAttachments } = useAppStore();
+  const {
+    busyMessage,
+    updateShipmentStatus,
+    uploadAttachments,
+  } = useAppStore();
 
   const [date, setDate] = useState(todayDateString());
   const [trackingNumber, setTrackingNumber] = useState('');
@@ -77,22 +81,28 @@ export function ShipmentTransitionSheet({
 
     staged.setUploadError(null);
     if (!statusCommitted) {
-      const ok = await updateShipmentStatus(shipment.shipment_id, targetStatus, {
-        date,
-        ...(targetStatus === 'shipped'
-          ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
-          : {}),
-      });
+      const ok = await updateShipmentStatus(
+        shipment.shipment_id,
+        targetStatus,
+        {
+          date,
+          ...(targetStatus === 'shipped'
+            ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
+            : {}),
+        },
+        { awaitRemotePersist: drafts.length > 0 },
+      );
       if (!ok) return;
       setStatusCommitted(true);
     }
 
     if (drafts.length > 0) {
-      const res = await uploadAttachments(
-        shipment.order_id,
-        stagedDraftsToUploadItems(drafts, 'shipment', shipment.shipment_id, { dateStr: date }),
-        { silentSuccessToast: true },
-      );
+      const uploadItems = stagedDraftsToUploadItems(drafts, 'shipment', shipment.shipment_id, {
+        dateStr: date,
+      });
+      const res = await uploadAttachments(shipment.order_id, uploadItems, {
+        silentSuccessToast: true,
+      });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }

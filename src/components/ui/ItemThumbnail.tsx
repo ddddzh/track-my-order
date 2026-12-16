@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { tryFetchDriveMediaObjectUrl } from '../../lib/google/driveClient';
-
-const driveBlobCache = new Map<string, string>();
+import {
+  getCachedThumbnailBlobUrl,
+  getMediaAuthEpoch,
+  makeThumbnailMemoryKey,
+  releaseThumbnailMemoryKey,
+  resolveDriveThumbnailShared,
+  retainThumbnailMemoryKey,
+  subscribeMediaAuthEpoch,
+} from '../../lib/thumbnailCache';
 
 interface ItemThumbnailProps {
   imageUrl: string;
@@ -20,6 +26,13 @@ export function ItemThumbnail({
   const [resolvedSrc, setResolvedSrc] = useState<string>('');
   const [failed, setFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [authEpoch, setAuthEpoch] = useState<number>(() => getMediaAuthEpoch());
+
+  useEffect(() => {
+    return subscribeMediaAuthEpoch((nextEpoch) => {
+      setAuthEpoch(nextEpoch);
+    });
+  }, []);
 
   const trimmed = (imageUrl ?? '').trim();
 
@@ -36,29 +49,33 @@ export function ItemThumbnail({
         setResolvedSrc('');
         return;
       }
-      const cached = driveBlobCache.get(fileId);
-      if (cached) {
-        setResolvedSrc(cached);
-        return;
+
+      const memKey = makeThumbnailMemoryKey(fileId);
+      retainThumbnailMemoryKey(memKey);
+
+      const cachedMem = getCachedThumbnailBlobUrl(memKey);
+      if (cachedMem) {
+        setResolvedSrc(cachedMem);
+        return () => {
+          releaseThumbnailMemoryKey(memKey);
+        };
       }
+
       let cancelled = false;
-      void tryFetchDriveMediaObjectUrl(fileId).then((objUrl) => {
-        if (cancelled) return;
-        if (objUrl) {
-          driveBlobCache.set(fileId, objUrl);
-          setResolvedSrc(objUrl);
-        } else {
-          // Graceful fallback for collaborators inheriting shared folder ACL
-          setResolvedSrc(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w320`);
+      void resolveDriveThumbnailShared(fileId, memKey).then((url) => {
+        if (!cancelled) {
+          setResolvedSrc(url);
         }
       });
+
       return () => {
         cancelled = true;
+        releaseThumbnailMemoryKey(memKey);
       };
     }
 
     setResolvedSrc(trimmed);
-  }, [trimmed]);
+  }, [trimmed, authEpoch]);
 
   // Rule: "有就显示，没有不显示" — never render an empty placeholder box!
   if (!trimmed || !resolvedSrc || failed) {
