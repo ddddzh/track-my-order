@@ -39,3 +39,46 @@ When the user explicitly asks to cut/publish a release:
    - `git diff <target_main_sha> release` produces no diff (exact tree match).
    - `release` HEAD has strictly 1 parent (not a merge commit) and shares no merge-base with `main`.
    - `git rev-list --count release` increased by exactly `1`.
+
+---
+
+## Architecture Boundaries & Code Quality Guardrails
+
+All agents modifying TypeScript/React code MUST respect the following global architecture rules to prevent tunnel-vision patches, duplicate helpers, and monolith ("God file") growth:
+
+### 1. Strict 4-Layer Dependency Direction
+
+Dependencies must flow strictly downward (`components` → `store` → `services` → `lib` → `types` / `i18n`):
+
+- **`src/types/` & `src/i18n/`**: Shared domain contracts and bilingual dictionaries.
+  - `src/i18n/en.ts` and `src/i18n/zh.ts` MUST maintain 100% key parity and `{placeholder}` token parity.
+  - English UI strings must **never** contain `"Kept"` / `"kept"` (always use `"Keep"`).
+- **`src/lib/`**: Pure domain logic (`statusEngine`, `syncMerge`, `returnWindow`, `refundEstimator`, `google/schema`) and low-level browser/API adapters (`google/auth`, `google/sheetsClient`, `google/driveClient`, `snapshotCache`).
+  - **NEVER** import upward from `src/services/`, `src/store/`, or `src/components/`.
+- **`src/services/`**: Stateless Google Sheets & Drive persistence workflows.
+  - **NEVER** import from `src/store/` or `src/components/`.
+- **`src/store/`**: Zustand state orchestration, optimistic mutations, and cross-tab sync coordination.
+  - **NEVER** import from `src/components/` (shared caches such as thumbnail/preview caches belong in `src/lib/`).
+  - Do **not** add new direct `sheetsClient` or `driveClient` calls inside `src/store/`; delegate remote I/O to `src/services/`.
+- **`src/components/`**: Pure presentation, accessibility, and local form state.
+  - **NEVER** import `sheetsClient`.
+  - Do **not** add new direct `google/auth` or `google/driveClient` imports in UI components; expose session/connectivity capabilities through `useAppStore` or pure helpers in `src/lib/`.
+
+### 2. File Size & Complexity Budgets (Anti-Monolith Rule)
+
+- **New production `.ts` files**: `<= 600` lines.
+- **New production `.tsx` components**: `<= 450` lines.
+- **Single function budget**: `<= 160` non-blank lines, cyclomatic complexity `<= 25`, nesting depth `<= 4`.
+- **Legacy God-File Growth Freeze**: Existing oversized modules (`src/store/useAppStore.ts`, `src/services/workspaceService.ts`, `src/lib/syncMerge.ts`, `src/components/orders/OrderDetailSheet.tsx`, etc.) must **not** grow by more than `+50` net lines in a change. Extract new cohesive logic into dedicated slice/helper modules instead of appending to oversized files.
+
+### 3. Mandatory Quality Gates & Skills
+
+- **Single-Change Hard Review**: Before declaring feature/fix work ready or committing, run `npm run gate` and apply the global `code-review` skill.
+- **Periodic Tech-Debt Sweep**: After every 3–5 iterations (on a clean working tree), run `npm run debt:report` and apply the global `tech-debt-sweep` skill.
+
+### 4. Critical Domain, Concurrency & PWA Invariants
+
+- **Google Sheets `RAW` & Anti-Drift**: All `spreadsheets.values` writes must use `valueInputOption: "RAW"` with Plain Text (`@`) ID/tracking columns; row deletes must verify Column A primary keys in descending index order (`Attachments`/`Items` → `Shipments`/`Returns` → `Orders` → `Entities`).
+- **Relational & Return Rules**: Each `ItemRecord` binds to at most one `shipment_id` and one `return_id` (Split-on-Demand must conserve quantity and record `splitLineage`). Active `return_id` requires `decision === 'return'`; `in_store` returns must clear mail carrier/tracking fields.
+- **Async Epoch & Account Isolation**: Every store mutation/flush resuming after `await` must check `syncEpoch === startEpoch` and `activeWorkspace?.id === wsId`. All L1/L2/blob caches must isolate by `accountEmail` + `workspaceId` and purge on sign-out or account switch.
+- **iOS Standalone PWA & Blob Safety**: Preserve synchronous transient user activation before GIS OAuth popups (never `await` IndexedDB/network before popup). Suppress cookie-dependent `drive.google.com/thumbnail` fallbacks when `!getCachedSession() && isIosStandalonePwa()`. Never call `fetch()` on transient `blob:` URLs.
