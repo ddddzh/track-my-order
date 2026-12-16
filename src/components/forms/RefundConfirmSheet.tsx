@@ -7,7 +7,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import {
-  stagedDraftsToUploadItems,
+  flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
 
@@ -75,26 +75,16 @@ export function RefundConfirmSheet({
       setStatusCommitted(true);
     }
 
-    if (drafts.length > 0) {
-      const uploadItems = stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
-        dateStr: refundedDate || todayDateString(),
-      });
-      const res = await uploadAttachments(order.order_id, uploadItems, {
-        silentSuccessToast: true,
-      });
-      if (res.uploadedDraftIds.length > 0) {
-        staged.pruneUploadedDrafts(res.uploadedDraftIds);
-      }
-      if (res.failed.length > 0) {
-        staged.setUploadError(
-          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
-            .map((item) => `${item.fileName}: ${item.reason}`)
-            .join(' · ')})`,
-        );
-        return;
-      }
-      staged.reset();
-    }
+    const uploadedOk = await flushStagedAttachments({
+      staged,
+      orderId: order.order_id,
+      targetType: 'return',
+      targetId: ret.return_id,
+      dateStr: refundedDate || todayDateString(),
+      uploadAttachments,
+      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+    });
+    if (!uploadedOk) return;
     onClose();
   };
 
