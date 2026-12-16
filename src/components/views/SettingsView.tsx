@@ -23,6 +23,7 @@ import type { EntityType } from '../../types/domain';
 import { isIosStandalonePwa } from '../../lib/google/auth';
 import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
 import { countReconciliationIssuesByType } from '../../lib/google/schema';
+import { getTotalCachedUnsyncedCountForAccount } from '../../lib/snapshotCache';
 import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -83,7 +84,7 @@ export function SettingsView({
   initialSubPage,
   initialEntitiesCategory,
 }: SettingsViewProps = {}) {
-  const { locale, dict, setLocale } = useI18n();
+  const { locale, dict, setLocale, fmt } = useI18n();
   const {
     activeWorkspace,
     snapshot,
@@ -91,10 +92,12 @@ export function SettingsView({
     userProfile,
     staySignedIn,
     sessionExpired,
+    syncState,
+    unsyncedCount,
     busyMessage,
     setConfigModalOpen,
     setStaySignedIn,
-    reconnectGoogle,
+    syncActiveWorkspace,
     closeWorkspace,
     signOut,
     openShareModal,
@@ -500,19 +503,37 @@ export function SettingsView({
                 <div className="truncate text-[12px] text-[#8E8E93]">{userProfile?.email}</div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                {sessionExpired && (
+                {(sessionExpired || unsyncedCount > 0 || syncState === 'error') && (
                   <button
                     type="button"
-                    disabled={Boolean(busyMessage)}
-                    onClick={() => void reconnectGoogle()}
-                    className="rounded-full bg-[#FF9500]/15 px-3 py-1.5 text-[13px] font-semibold text-[#B25E00] disabled:opacity-50"
+                    disabled={Boolean(busyMessage) || syncState === 'syncing'}
+                    onClick={() => void syncActiveWorkspace()}
+                    className="rounded-full bg-[#007AFF]/12 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF] disabled:opacity-50"
                   >
-                    {dict.app.reconnect}
+                    {unsyncedCount > 0
+                      ? fmt(dict.sync.pendingSyncShort, { count: unsyncedCount })
+                      : dict.app.sync}
                   </button>
                 )}
                 <button
                   type="button"
-                  onClick={signOut}
+                  onClick={() => {
+                    const totalUnsynced = getTotalCachedUnsyncedCountForAccount(
+                      userProfile?.email,
+                      { workspaceId: activeWorkspace?.id, unsyncedCount },
+                    );
+                    if (
+                      totalUnsynced > 0 &&
+                      typeof window !== 'undefined' &&
+                      typeof window.confirm === 'function' &&
+                      !window.confirm(
+                        fmt(dict.sync.unsyncedSignOutConfirm, { count: totalUnsynced }),
+                      )
+                    ) {
+                      return;
+                    }
+                    signOut();
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[#FF3B30]/10 px-3 py-1.5 text-[13px] font-semibold text-[#FF3B30]"
                 >
                   <LogOut className="h-3.5 w-3.5" />
@@ -535,7 +556,24 @@ export function SettingsView({
                 role="switch"
                 aria-checked={staySignedIn}
                 aria-label={dict.settings.staySignedInTitle}
-                onClick={() => setStaySignedIn(!staySignedIn)}
+                onClick={() => {
+                  const totalUnsynced = getTotalCachedUnsyncedCountForAccount(
+                    userProfile?.email,
+                    { workspaceId: activeWorkspace?.id, unsyncedCount },
+                  );
+                  if (
+                    staySignedIn &&
+                    totalUnsynced > 0 &&
+                    typeof window !== 'undefined' &&
+                    typeof window.confirm === 'function' &&
+                    !window.confirm(
+                      fmt(dict.sync.unsyncedStaySignedInOffConfirm, { count: totalUnsynced }),
+                    )
+                  ) {
+                    return;
+                  }
+                  setStaySignedIn(!staySignedIn);
+                }}
                 className={`relative inline-flex h-[28px] w-[46px] shrink-0 items-center rounded-full transition-colors ${
                   staySignedIn ? 'bg-[#34C759]' : 'bg-[#E5E5EA]'
                 }`}

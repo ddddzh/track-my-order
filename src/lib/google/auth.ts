@@ -1,5 +1,6 @@
 import type { GoogleUserProfile } from '../../types/domain';
 import { getGoogleCredentials, GOOGLE_SCOPES } from './config';
+import type { GooglePickerNamespace } from './pickerTypes';
 
 export interface StoredToken {
   accessToken: string;
@@ -15,6 +16,7 @@ export type OAuthRedirectResult =
       accessToken: string;
       profile: GoogleUserProfile | null;
       silent: boolean;
+      switchAccount?: boolean;
     }
   | {
       kind: 'silent_failed';
@@ -74,7 +76,7 @@ declare global {
           revoke: (token: string, callback?: () => void) => void;
         };
       };
-      picker?: any;
+      picker?: GooglePickerNamespace;
     };
     gapi?: {
       load: (api: string, options: { callback: () => void; onerror?: () => void }) => void;
@@ -87,6 +89,34 @@ let cachedToken: StoredToken | null = null;
 let initializedClientId = '';
 let tokenClient: GisTokenClient | null = null;
 let pendingTokenPromise: Promise<string> | null = null;
+let authEpochCounter = 0;
+const authEpochListeners = new Set<(epoch: number) => void>();
+
+function bumpAuthEpoch(): void {
+  authEpochCounter += 1;
+  for (const listener of authEpochListeners) {
+    try {
+      listener(authEpochCounter);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function getAuthEpoch(): number {
+  return authEpochCounter;
+}
+
+export function subscribeAuthEpoch(listener: (epoch: number) => void): () => void {
+  authEpochListeners.add(listener);
+  return () => {
+    authEpochListeners.delete(listener);
+  };
+}
+
+export function getActiveAccountEmailHint(): string | null {
+  return cachedToken?.profile?.email ?? getCachedSession()?.profile?.email ?? getRememberedAccount()?.email ?? null;
+}
 
 /**
  * Resets in-memory auth state. Intended for unit tests.
@@ -97,6 +127,8 @@ export function resetAuthStateForTests(): void {
   initializedClientId = '';
   tokenClient = null;
   pendingTokenPromise = null;
+  authEpochCounter = 0;
+  authEpochListeners.clear();
 }
 
 /**
@@ -131,7 +163,7 @@ export function isStaySignedInEnabled(): boolean {
 }
 
 function shouldPersistInLocalStorage(): boolean {
-  return isStaySignedInEnabled() || isIosStandalonePwa();
+  return isStaySignedInEnabled();
 }
 
 function parseStoredToken(raw: string | null): StoredToken | null {
@@ -228,7 +260,12 @@ function writeRememberedAccount(profile: GoogleUserProfile | null): void {
 }
 
 function writeSessionToken(token: StoredToken | null): void {
+  const hadValidPrev = Boolean(cachedToken && Date.now() < cachedToken.expiresAt - 15_000);
   cachedToken = token;
+  const hasValidNext = Boolean(token && Date.now() < token.expiresAt - 15_000);
+  if (hasValidNext && !hadValidPrev) {
+    bumpAuthEpoch();
+  }
   try {
     if (!token) {
       if (typeof sessionStorage !== 'undefined') {
@@ -313,9 +350,7 @@ export function setStaySignedInEnabled(enabled: boolean): void {
   if (!enabled) {
     if (typeof localStorage !== 'undefined') {
       try {
-        if (!isIosStandalonePwa()) {
-          localStorage.removeItem(SESSION_TOKEN_KEY);
-        }
+        localStorage.removeItem(SESSION_TOKEN_KEY);
         localStorage.removeItem(ACCOUNT_HINT_KEY);
         localStorage.removeItem(SILENT_RECONNECT_COOLDOWN_KEY);
       } catch {
@@ -483,16 +518,7 @@ export function getCachedSession(now = Date.now()): StoredToken | null {
   return cachedToken;
 }
 
-export function getTokenExpiresInSeconds(now = Date.now()): number {
-  const session = getCachedSession(now);
-  if (!session) return 0;
-  return Math.max(0, Math.floor((session.expiresAt - now) / 1000));
-}
-
-/**
- * Subscribes to cross-tab localStorage changes so token refreshes and sign-outs
- * synchronize across all open tabs immediately.
- */
+/** Subscribes to cross-tab localStorage changes so token refreshes and sign-outs synchronize immediately. */
 export function subscribeAuthStorageChanges(handlers: {
   onSessionRefreshed: (token: StoredToken) => void;
   onSignedOut: () => void;
@@ -509,6 +535,7 @@ export function subscribeAuthStorageChanges(handlers: {
         const parsed = parseStoredToken(event.newValue);
         if (parsed && Date.now() < parsed.expiresAt - 15_000) {
           cachedToken = parsed;
+          bumpAuthEpoch();
           try {
             sessionStorage.setItem(SESSION_TOKEN_KEY, event.newValue);
           } catch {
@@ -643,6 +670,9 @@ export function startOAuthRedirectFlow(options?: {
       : options?.loginHint || getRememberedAccount()?.email;
 
   const state = `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  if (switchAccount) {
+    writeRememberedAccount(null);
+  }
   writeStoredOAuthState({ state, silent, switchAccount, createdAt: now });
   if (silent) {
     markSilentReconnectAttempt(now);
@@ -688,6 +718,18 @@ export function startSilentOAuthReconnect(now = Date.now()): boolean {
   return true;
 }
 
+export function isPendingAccountSwitchRedirect(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hash = window.location.hash;
+  if (!hash) return false;
+  const rawHash = hash.replace(/^#/, '');
+  if (!rawHash || rawHash.startsWith('/')) return false;
+  const params = new URLSearchParams(rawHash);
+  if (!params.get('access_token') && !params.get('error')) return false;
+  const storedState = readStoredOAuthState();
+  return Boolean(storedState?.switchAccount);
+}
+
 /**
  * Parses `#access_token=...` or `#error=...` returned from OAuth Redirect Flow
  * and immediately strips the fragment from the URL bar.
@@ -730,7 +772,11 @@ export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | 
 
   const expiresInSec = Number(params.get('expires_in')) || 3600;
   const expiresAt = Date.now() + expiresInSec * 1000;
-  const fallbackProfile = storedState?.switchAccount ? null : getRememberedAccount();
+  const isSwitch = Boolean(storedState?.switchAccount);
+  if (isSwitch) {
+    writeRememberedAccount(null);
+  }
+  const fallbackProfile = isSwitch ? null : getRememberedAccount();
 
   writeSessionToken({ accessToken: accessToken!, expiresAt, profile: fallbackProfile });
 
@@ -743,6 +789,7 @@ export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | 
     accessToken: accessToken!,
     profile,
     silent: Boolean(storedState?.silent),
+    ...(isSwitch ? { switchAccount: true } : {}),
   };
 }
 
@@ -823,26 +870,26 @@ export async function requestGoogleAccessToken(options?: {
   const existingProfile = isAccountSwitch
     ? null
     : cachedToken?.profile ?? getRememberedAccount();
-  const profile = existingProfile || (await fetchGoogleProfile(token));
+  const fetchedProfile = await fetchGoogleProfile(token);
+  const profile = fetchedProfile ?? (hint ? existingProfile : null);
   if (cachedToken) {
     writeSessionToken({ ...cachedToken, profile });
   }
   return { accessToken: token, profile };
 }
 
-export async function getValidAccessToken(): Promise<string> {
+export async function getValidAccessToken(options?: { passive?: boolean }): Promise<string> {
   const existing = syncCachedSessionFromStorage();
   if (existing && Date.now() < existing.expiresAt - 60_000) {
     return existing.accessToken;
   }
 
-  // In iOS Standalone PWA, background popups are blocked and mid-session full-page
-  // redirects would discard unsaved form edits — fail cleanly to the Reconnect banner.
-  if (isIosStandalonePwa()) {
+  // Passive background media fetches and iOS Standalone PWA never trigger GIS popups
+  if (options?.passive || isIosStandalonePwa()) {
     if (existing && Date.now() < existing.expiresAt - 10_000) {
       return existing.accessToken;
     }
-    throw new Error('SESSION_EXPIRED: Google session expired. Tap "Reconnect" at the top to continue.');
+    throw new Error('SESSION_EXPIRED: Google session expired. Tap "Sync" to reconnect and sync your changes.');
   }
 
   if (pendingTokenPromise) {
@@ -864,7 +911,7 @@ export async function getValidAccessToken(): Promise<string> {
       if (fallback && Date.now() < fallback.expiresAt - 10_000) {
         return fallback.accessToken;
       }
-      throw new Error('SESSION_EXPIRED: Google session expired. Tap "Reconnect" at the top to continue.');
+      throw new Error('SESSION_EXPIRED: Google session expired. Tap "Sync" to reconnect and sync your changes.');
     } finally {
       pendingTokenPromise = null;
     }

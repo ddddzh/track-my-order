@@ -227,6 +227,7 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
   const {
     activeWorkspace,
     snapshot,
+    pendingAttachmentRecords,
     selectedOrderId,
     orderFocusTarget,
     busyMessage,
@@ -293,7 +294,10 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
     const items = snapshot.items.filter((i) => i.order_id === order.order_id);
     const shipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const returns = snapshot.returns.filter((r) => r.order_id === order.order_id);
-    const attachments = snapshot.attachments.filter((a) => a.order_id === order.order_id);
+    const attachments = [
+      ...snapshot.attachments.filter((a) => a.order_id === order.order_id),
+      ...(pendingAttachmentRecords ?? []).filter((a) => a.order_id === order.order_id),
+    ];
     const summary = deriveOrderSummary(order, items, shipments, returns, locale);
     const windowInfo = computeReturnWindow(order, shipments, nowMs, locale);
     const merchantGroup = resolveOrderMerchant(order, entityMap, dict.app.unknownMerchant);
@@ -311,7 +315,15 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
       cardGroup,
       displayTitle,
     };
-  }, [snapshot, selectedOrderId, locale, nowMs, dict.app.unknownMerchant, dict.app.unknownCard]);
+  }, [
+    snapshot,
+    pendingAttachmentRecords,
+    selectedOrderId,
+    locale,
+    nowMs,
+    dict.app.unknownMerchant,
+    dict.app.unknownCard,
+  ]);
 
   useEffect(() => {
     setSelectedItemIds([]);

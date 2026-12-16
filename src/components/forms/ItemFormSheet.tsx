@@ -7,6 +7,15 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
+import {
+  buildDirtyItemPatch,
+  captureItemFormBaseline,
+  parseCurrencyAmount,
+  resolveDraftItemInheritedImage,
+  type ItemFormBaseline,
+} from './formDirtyPatch';
+
+const EMPTY_ITEMS: ItemRecord[] = [];
 
 interface ItemFormSheetProps {
   open: boolean;
@@ -32,12 +41,19 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
   const [decision, setDecision] = useState<ItemDecision>('undecided');
   const [notes, setNotes] = useState('');
 
+  const [imageExplicitlyChanged, setImageExplicitlyChanged] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const allItems = snapshot?.items ?? [];
+  const initialBaselineRef = useRef<ItemFormBaseline | null>(null);
+  const allItems = snapshot?.items ?? EMPTY_ITEMS;
 
   useEffect(() => {
     if (!open) return;
+    setImageExplicitlyChanged(false);
     if (editingItem) {
+      const initialEffectiveImg =
+        editingItem.image_url.trim() || resolveItemImageUrl(editingItem, allItems);
+      initialBaselineRef.current = captureItemFormBaseline(editingItem, initialEffectiveImg);
       setName(editingItem.name);
       setCategory(editingItem.category);
       setVariant(editingItem.variant);
@@ -50,6 +66,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
       setDecision(editingItem.decision);
       setNotes(editingItem.notes);
     } else {
+      initialBaselineRef.current = null;
       setName('');
       setCategory('');
       setVariant('');
@@ -62,7 +79,8 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
       setDecision('undecided');
       setNotes('');
     }
-  }, [open, editingItem]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingItem?.item_id]);
 
   // Sibling items with same SKU or name + variant in this order (for 1-tap image reuse!)
   const siblingItemsInOrder = useMemo(() => {
@@ -82,27 +100,18 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
 
   // Detect any reusable image from matching style/colorway across the DB
   const inheritedImageUrl = useMemo(() => {
-    if (imageUrl.trim()) return '';
     const split = sku.trim() ? { variant: variant.trim(), sku: sku.trim() } : splitVariantAndSku(variant);
-    if (!name.trim() && !split.sku) return '';
-    const fakeItem: ItemRecord = {
-      item_id: editingItem?.item_id ?? '__draft__',
-      order_id: orderId,
-      category: '',
-      name,
-      variant: split.variant,
-      sku: split.sku,
-      size: '',
-      quantity: 1,
-      unit_price: null,
-      image_url: '',
-      shipment_id: '',
-      decision: 'undecided',
-      return_id: '',
-      notes: '',
-      updated_at: '',
-    };
-    return resolveItemImageUrl(fakeItem, allItems);
+    return resolveDraftItemInheritedImage(
+      {
+        editingItemId: editingItem?.item_id,
+        orderId,
+        name,
+        variant: split.variant,
+        sku: split.sku,
+        imageUrl,
+      },
+      allItems,
+    );
   }, [allItems, editingItem?.item_id, orderId, name, variant, sku, imageUrl]);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -111,6 +120,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
     if (!file) return;
     const uploadedUrl = await uploadItemImage(file, orderId);
     if (uploadedUrl) {
+      setImageExplicitlyChanged(true);
       setImageUrl(uploadedUrl);
     }
   };
@@ -120,32 +130,34 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
     if (!name.trim()) return;
 
     const split = sku.trim() ? { variant: variant.trim(), sku: sku.trim() } : splitVariantAndSku(variant);
-    const cleanedPrice = unitPrice.replace(/[$,\s]/g, '');
-    const parsedPrice = cleanedPrice ? Number(cleanedPrice) : null;
-    const validPrice = parsedPrice !== null && Number.isFinite(parsedPrice) ? parsedPrice : null;
+    const validPrice = parseCurrencyAmount(unitPrice);
     const finalImageUrl = imageUrl.trim() || inheritedImageUrl;
 
     if (editingItem) {
+      const { dirtyPatch, imageActuallyChanged } = buildDirtyItemPatch({
+        base: initialBaselineRef.current,
+        editingItem,
+        name,
+        category,
+        variant: split.variant,
+        sku: split.sku,
+        size: sizesInput,
+        quantity,
+        validPrice,
+        imageUrl,
+        finalImageUrl,
+        imageExplicitlyChanged,
+        decision,
+        notes,
+      });
       const siblingIds =
-        syncToSiblings && finalImageUrl !== editingItem.image_url
+        syncToSiblings && imageActuallyChanged
           ? siblingItemsInOrder.map((s) => s.item_id)
           : [];
-      await updateItem(
-        editingItem.item_id,
-        {
-          name,
-          category,
-          variant: split.variant,
-          sku: split.sku,
-          size: sizesInput.trim(),
-          quantity,
-          unit_price: validPrice,
-          image_url: finalImageUrl,
-          decision,
-          notes,
-        },
-        siblingIds,
-      );
+
+      if (Object.keys(dirtyPatch).length > 0 || siblingIds.length > 0) {
+        await updateItem(editingItem.item_id, dirtyPatch, siblingIds);
+      }
       onClose();
       return;
     }

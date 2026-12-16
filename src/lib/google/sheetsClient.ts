@@ -756,6 +756,7 @@ export async function fetchFullDatabase(
   snapshot: DatabaseSnapshot;
   rowIndexMap: SheetRowIndexMap;
   rawEntitiesRows?: unknown[][];
+  rawHeaders: Partial<Record<AnySheetTabName, string[]>>;
 }> {
   let includeEntities: boolean;
   if (options?.hasEntitiesTab !== undefined) {
@@ -784,15 +785,19 @@ export async function fetchFullDatabase(
   }>(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params.toString()}`);
 
   const rawTables: Partial<Record<AnySheetTabName, unknown[][]>> = {};
+  const rawHeaders: Partial<Record<AnySheetTabName, string[]>> = {};
   const ranges = data.valueRanges ?? [];
   tabsToFetch.forEach((tab, idx) => {
-    rawTables[tab] = ranges[idx]?.values ?? [];
+    const rows = ranges[idx]?.values ?? [];
+    rawTables[tab] = rows;
+    rawHeaders[tab] = trimTrailingEmptyCells(rows[0]);
   });
 
   const parsed = parseFullDatabaseRanges(rawTables);
   return {
     ...parsed,
     rawEntitiesRows: includeEntities ? rawTables.Entities : undefined,
+    rawHeaders,
   };
 }
 

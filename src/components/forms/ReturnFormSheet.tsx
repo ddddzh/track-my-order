@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Minus, Package, Plus, Sparkles, Store, Truck } from 'lucide-react';
 import type {
   ItemRecord,
@@ -30,6 +30,11 @@ import {
   MetadataCombobox,
   type CarrierFieldState,
 } from '../ui/MetadataCombobox';
+import {
+  buildDirtyReturnPatch,
+  parseCurrencyAmount,
+  type ReturnFormBaseline,
+} from './formDirtyPatch';
 
 interface ReturnFormSheetProps {
   open: boolean;
@@ -100,6 +105,7 @@ export function ReturnFormSheet({
 
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
   const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
+  const initialBaselineRef = useRef<ReturnFormBaseline | null>(null);
   const staged = useStagedAttachments();
 
   const eligibleItems = useMemo(
@@ -115,19 +121,18 @@ export function ReturnFormSheet({
     }
     if (editingReturn) {
       const resolvedCarrier = resolveReturnCarrier(editingReturn, snapshot?.entities ?? []);
+      const initCarrierState = computeInitialCarrierState(
+        resolvedCarrier.displayName || editingReturn.carrier,
+        resolvedCarrier.entityId || editingReturn.carrier_id,
+        editingReturn.tracking_number,
+        editingReturn.tracking_url,
+      );
       setReturnMethod(editingReturn.return_method);
       setStatus(editingReturn.status);
       setRmaNumber(editingReturn.rma_number);
       setTrackingNumber(editingReturn.tracking_number);
       setTrackingUrl(editingReturn.tracking_url);
-      setCarrierState(
-        computeInitialCarrierState(
-          resolvedCarrier.displayName || editingReturn.carrier,
-          resolvedCarrier.entityId || editingReturn.carrier_id,
-          editingReturn.tracking_number,
-          editingReturn.tracking_url,
-        ),
-      );
+      setCarrierState(initCarrierState);
       setRefundAmount(
         editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
       );
@@ -139,7 +144,26 @@ export function ReturnFormSheet({
       setCompletedDate(editingReturn.completed_date);
       setRefundedDate(editingReturn.refunded_date);
       setSelectedQty({});
+
+      initialBaselineRef.current = {
+        returnMethod: editingReturn.return_method,
+        rmaNumber: editingReturn.rma_number,
+        carrier: editingReturn.return_method === 'mail' ? initCarrierState.carrier : '',
+        carrierId: editingReturn.return_method === 'mail' ? initCarrierState.carrierId : '',
+        trackingNumber: editingReturn.tracking_number,
+        trackingUrl: editingReturn.tracking_url,
+        status: editingReturn.status,
+        requestedDate: editingReturn.requested_date,
+        packedDate: editingReturn.packed_date,
+        shipDate: editingReturn.ship_date,
+        deliverDate: editingReturn.deliver_date,
+        completedDate: editingReturn.completed_date,
+        refundedDate: editingReturn.refunded_date,
+        refundAmount: editingReturn.refund_amount,
+        notes: editingReturn.notes,
+      };
     } else {
+      initialBaselineRef.current = null;
       setReturnMethod('mail');
       setStatus('pending');
       setRmaNumber('');
@@ -257,33 +281,33 @@ export function ReturnFormSheet({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || hasCompressingDrafts) return;
-    const cleanedRefund = refundAmount.replace(/[$,\s]/g, '');
-    const parsedRefund = cleanedRefund ? Number(cleanedRefund) : null;
-    const validRefund =
-      parsedRefund !== null && Number.isFinite(parsedRefund) ? parsedRefund : null;
-
+    const validRefund = parseCurrencyAmount(refundAmount);
     const validStatus = steps.includes(status) ? status : 'pending';
     const submitCarrier = returnMethod === 'mail' ? carrierState.carrier : '';
     const submitCarrierId = returnMethod === 'mail' ? carrierState.carrierId : '';
 
     if (editingReturn) {
-      await updateReturn(editingReturn.return_id, {
-        return_method: returnMethod,
-        rma_number: rmaNumber,
-        carrier: submitCarrier,
-        carrier_id: submitCarrierId,
-        tracking_number: trackingNumber,
-        tracking_url: trackingUrl,
-        status: validStatus,
-        requested_date: requestedDate,
-        packed_date: packedDate,
-        ship_date: shipDate,
-        deliver_date: deliverDate,
-        completed_date: completedDate,
-        refunded_date: refundedDate,
-        refund_amount: validRefund,
+      const dirtyPatch = buildDirtyReturnPatch({
+        base: initialBaselineRef.current,
+        returnMethod,
+        rmaNumber,
+        submitCarrier,
+        submitCarrierId,
+        trackingNumber,
+        trackingUrl,
+        validStatus,
+        requestedDate,
+        packedDate,
+        shipDate,
+        deliverDate,
+        completedDate,
+        refundedDate,
+        validRefund,
         notes,
       });
+      if (Object.keys(dirtyPatch).length > 0) {
+        await updateReturn(editingReturn.return_id, dirtyPatch);
+      }
       onClose();
       return;
     }
@@ -305,6 +329,7 @@ export function ReturnFormSheet({
           notes,
         },
         selectedBindings,
+        { awaitRemotePersist: attachmentDrafts.length > 0 },
       );
       if (!createdId) return;
       targetReturnId = createdId;
@@ -312,13 +337,12 @@ export function ReturnFormSheet({
     }
 
     if (attachmentDrafts.length > 0) {
-      const res = await uploadAttachments(
-        order.order_id,
-        stagedDraftsToUploadItems(attachmentDrafts, 'return', targetReturnId, {
-          dateStr: todayDateString(),
-        }),
-        { silentSuccessToast: true },
-      );
+      const uploadItems = stagedDraftsToUploadItems(attachmentDrafts, 'return', targetReturnId, {
+        dateStr: todayDateString(),
+      });
+      const res = await uploadAttachments(order.order_id, uploadItems, {
+        silentSuccessToast: true,
+      });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }

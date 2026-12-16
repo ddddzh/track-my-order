@@ -28,7 +28,7 @@ export function isSameStyleColor(
  */
 export function findSiblingStyleItems(
   target: Pick<ItemRecord, 'name' | 'variant' | 'sku'> & { item_id?: string; order_id?: string },
-  pool: ItemRecord[],
+  pool: readonly ItemRecord[],
   sameOrderOnly = true,
 ): ItemRecord[] {
   return pool.filter((candidate) => {
@@ -43,7 +43,7 @@ export function findSiblingStyleItems(
  * 1. Direct `item.image_url` if set.
  * 2. Automatic reuse from any sibling item with matching SKU or matching Name + Variant across the DB!
  */
-export function resolveItemImageUrl(item: ItemRecord, allItems: ItemRecord[]): string {
+export function resolveItemImageUrl(item: ItemRecord, allItems: readonly ItemRecord[]): string {
   if (item.image_url && item.image_url.trim()) {
     return item.image_url.trim();
   }

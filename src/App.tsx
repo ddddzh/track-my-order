@@ -1,9 +1,8 @@
 import { useEffect } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
-import {
-  getTokenExpiresInSeconds,
-  subscribeAuthStorageChanges,
-} from './lib/google/auth';
+import { AlertCircle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
+import { isStaySignedInEnabled, subscribeAuthStorageChanges } from './lib/google/auth';
+import { syncDynamicWebAppManifest } from './lib/pwaManifest';
+import { readFrame0HydrationCandidate, subscribeCrossTabCacheChanges } from './lib/snapshotCache';
 import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
 import { useI18n } from './i18n';
 import { useAppStore } from './store/useAppStore';
@@ -24,16 +23,18 @@ export default function App() {
   const {
     activeTab,
     activeWorkspace,
-    isAuthenticated,
-    sessionExpired,
+    snapshot,
+    isHydratingCache,
     newOrderSheetOpen,
     configModalOpen,
     busyMessage,
     errorMessage,
     toastMessage,
+    toastAction,
     restoreSessionIfPresent,
     checkSessionStatus,
     syncAuthFromOtherTab,
+    applyCrossTabCacheUpdate,
     setNewOrderSheetOpen,
     setConfigModalOpen,
     clearError,
@@ -52,46 +53,51 @@ export default function App() {
     });
   }, [syncAuthFromOtherTab]);
 
-  // Re-check session status when returning to a backgrounded tab or window
+  // Synchronize local workspace snapshot, unsynced state updates & preference clears across tabs
   useEffect(() => {
+    return subscribeCrossTabCacheChanges((event) => {
+      if (event.kind === 'updated') {
+        void applyCrossTabCacheUpdate(event.accountEmail, event.workspaceId, event.revision);
+      } else if (event.kind === 'cleared') {
+        const nextStay = isStaySignedInEnabled();
+        if (useAppStore.getState().staySignedIn !== nextStay) {
+          useAppStore.setState({
+            staySignedIn: nextStay,
+            ...(nextStay ? {} : { rememberedAccount: null }),
+          });
+        }
+      }
+    });
+  }, [applyCrossTabCacheUpdate]);
+
+  // Quietly check session & trigger throttled background sync on tab resume or network recovery
+  useEffect(() => {
+    let lastResumeCheckMs = 0;
+    const triggerCoalescedCheck = () => {
+      const now = Date.now();
+      if (now - lastResumeCheckMs < 350) return;
+      lastResumeCheckMs = now;
+      checkSessionStatus();
+    };
     const handleResume = () => {
       if (document.visibilityState === 'visible') {
-        checkSessionStatus();
+        triggerCoalescedCheck();
       }
     };
-    const handleFocus = () => checkSessionStatus();
+    const handleFocus = () => triggerCoalescedCheck();
+    const handleOnline = () => {
+      lastResumeCheckMs = Date.now();
+      checkSessionStatus();
+    };
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
     };
   }, [checkSessionStatus]);
-
-  // Proactively mark session expired right when the 1-hour OAuth access token runs out
-  useEffect(() => {
-    if (!isAuthenticated || sessionExpired) return;
-    let timerId: number | null = null;
-    const schedule = () => {
-      const remainingSec = getTokenExpiresInSeconds();
-      if (remainingSec <= 0) {
-        checkSessionStatus();
-        return;
-      }
-      // Wake up right around the 15s expiry margin (capped at 60m to stay safe across timer clamping)
-      const delayMs = Math.min(remainingSec * 1000 + 1000, 60 * 60 * 1000);
-      timerId = window.setTimeout(() => {
-        checkSessionStatus();
-        if (useAppStore.getState().isAuthenticated && !useAppStore.getState().sessionExpired) {
-          schedule();
-        }
-      }, delayMs);
-    };
-    schedule();
-    return () => {
-      if (timerId !== null) window.clearTimeout(timerId);
-    };
-  }, [isAuthenticated, sessionExpired, checkSessionStatus]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -103,8 +109,23 @@ export default function App() {
       if (!link) return;
       const state = useAppStore.getState();
       if (state.activeWorkspace?.id === link.sheetId) return;
+      syncDynamicWebAppManifest(link, link.name);
       if (state.isAuthenticated) {
-        void state.openGoogleWorkspaceByLink(link);
+        const email = state.userProfile?.email || state.rememberedAccount?.email;
+        const hasCachedTarget = Boolean(
+          readFrame0HydrationCandidate({
+            expectedAccountEmail: email,
+            targetSheetId: link.sheetId,
+            staySignedIn: state.staySignedIn,
+          }),
+        );
+        if (!state.sessionExpired || hasCachedTarget) {
+          void state.openGoogleWorkspaceByLink(link);
+        } else {
+          state.closeWorkspace();
+          useAppStore.setState({ pendingLink: link });
+          syncDynamicWebAppManifest(link, link.name);
+        }
       } else {
         useAppStore.setState({ pendingLink: link });
       }
@@ -115,13 +136,14 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = window.setTimeout(() => clearToast(), 3200);
+    const durationMs = toastAction ? 9000 : 3200;
+    const timer = window.setTimeout(() => clearToast(), durationMs);
     return () => window.clearTimeout(timer);
-  }, [toastMessage, clearToast]);
+  }, [toastMessage, toastAction, clearToast]);
 
   return (
     <AppShell>
-      {/* Inline Busy Banner */}
+      {/* Inline Busy Banner (reserved strictly for foreground blocking actions) */}
       {busyMessage && (
         <div className="mb-4">
           <div className="flex items-center gap-2.5 rounded-2xl bg-[#007AFF]/10 px-4 py-2.5 text-[13px] font-medium text-[#007AFF]">
@@ -134,6 +156,12 @@ export default function App() {
       {/* Main Routed View */}
       {!activeWorkspace ? (
         <ConnectScreen />
+      ) : isHydratingCache && !snapshot ? (
+        <div className="space-y-3 pt-2" aria-busy="true">
+          <div className="h-20 animate-pulse rounded-2xl bg-white/75" />
+          <div className="h-24 animate-pulse rounded-2xl bg-white/75" />
+          <div className="h-24 animate-pulse rounded-2xl bg-white/75" />
+        </div>
       ) : (
         <>
           {activeTab === 'orders' ? (
@@ -185,11 +213,48 @@ export default function App() {
         </div>
       )}
 
-      {/* iOS Pill Toast */}
+      {/* iOS Toast (compact pill for confirmations; multi-line card for 9s conflict/restore actions) */}
       {toastMessage && (
-        <div className="fixed bottom-20 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#1C1C1E]/92 px-4 py-2 text-[13px] font-medium text-white shadow-xl backdrop-blur lg:bottom-6">
-          <CheckCircle2 className="h-4 w-4 text-[#34C759]" />
-          <span className="whitespace-nowrap">{toastMessage}</span>
+        <div
+          className={`fixed bottom-20 left-1/2 z-[70] flex -translate-x-1/2 bg-[#1C1C1E]/94 text-[13px] font-medium text-white shadow-xl backdrop-blur lg:bottom-6 ${
+            toastAction
+              ? 'w-[min(92vw,28rem)] items-start justify-between gap-3 rounded-2xl px-4 py-3'
+              : 'max-w-[92vw] items-center gap-2.5 rounded-full px-4 py-2'
+          }`}
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            {toastAction ? (
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0A84FF]" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34C759]" />
+            )}
+            <span className={toastAction ? 'break-words leading-snug' : 'truncate'}>
+              {toastMessage}
+            </span>
+          </div>
+          {toastAction && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const action = toastAction.onAction;
+                  clearToast();
+                  action();
+                }}
+                className="shrink-0 rounded-full bg-[#0A84FF] px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-[#007AFF]"
+              >
+                {toastAction.label}
+              </button>
+              <button
+                type="button"
+                onClick={clearToast}
+                aria-label={dict.app.close}
+                className="shrink-0 rounded-full p-1 text-white/70 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       )}
     </AppShell>

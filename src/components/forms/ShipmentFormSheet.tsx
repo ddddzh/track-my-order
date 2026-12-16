@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Minus, Plus, RotateCcw, Truck } from 'lucide-react';
 import type {
   CanonicalAttachmentTag,
@@ -26,6 +26,10 @@ import {
   MetadataCombobox,
   type CarrierFieldState,
 } from '../ui/MetadataCombobox';
+import {
+  buildDirtyShipmentPatch,
+  type ShipmentFormBaseline,
+} from './formDirtyPatch';
 
 interface ShipmentFormSheetProps {
   open: boolean;
@@ -91,6 +95,8 @@ export function ShipmentFormSheet({
   const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
   const [deliveredTagMode, setDeliveredTagMode] = useState<CanonicalAttachmentTag>('delivery_proof');
   const [committedShipmentId, setCommittedShipmentId] = useState<string | null>(null);
+  const initialBaselineRef = useRef<ShipmentFormBaseline | null>(null);
+  const touchedItemIdsRef = useRef<Set<string>>(new Set());
   const staged = useStagedAttachments();
 
   const currentlyBoundItems = useMemo(
@@ -114,23 +120,24 @@ export function ShipmentFormSheet({
   useEffect(() => {
     staged.reset();
     setCommittedShipmentId(null);
+    touchedItemIdsRef.current.clear();
     if (!open) {
       return;
     }
     setDeliveredTagMode('delivery_proof');
     if (editingShipment) {
       const resolvedCarrier = resolveShipmentCarrier(editingShipment, snapshot?.entities ?? []);
-      setLabel(getCustomShipmentLabel(editingShipment));
+      const initLabel = getCustomShipmentLabel(editingShipment);
+      const initCarrierState = computeInitialCarrierState(
+        resolvedCarrier.displayName || editingShipment.carrier,
+        resolvedCarrier.entityId || editingShipment.carrier_id,
+        editingShipment.tracking_number,
+        editingShipment.tracking_url,
+      );
+      setLabel(initLabel);
       setTrackingNumber(editingShipment.tracking_number);
       setTrackingUrl(editingShipment.tracking_url);
-      setCarrierState(
-        computeInitialCarrierState(
-          resolvedCarrier.displayName || editingShipment.carrier,
-          resolvedCarrier.entityId || editingShipment.carrier_id,
-          editingShipment.tracking_number,
-          editingShipment.tracking_url,
-        ),
-      );
+      setCarrierState(initCarrierState);
       setStatus(editingShipment.status);
       setShipDate(editingShipment.ship_date);
       setDeliverDate(editingShipment.deliver_date);
@@ -141,7 +148,22 @@ export function ShipmentFormSheet({
         initMap[it.item_id] = it.quantity;
       }
       setSelectedQty(initMap);
+
+      initialBaselineRef.current = {
+        label: initLabel.trim(),
+        carrier: initCarrierState.carrier.trim(),
+        carrierId: initCarrierState.carrierId,
+        trackingNumber: editingShipment.tracking_number.trim(),
+        trackingUrl: editingShipment.tracking_url.trim(),
+        status: editingShipment.status,
+        shipDate: editingShipment.ship_date,
+        deliverDate: editingShipment.deliver_date,
+        notes: editingShipment.notes.trim(),
+        selectedQty: { ...initMap },
+        initialPoolItemIds: new Set(poolItems.map((it) => it.item_id)),
+      };
     } else {
+      initialBaselineRef.current = null;
       setLabel('');
       setTrackingNumber('');
       setTrackingUrl('');
@@ -194,14 +216,20 @@ export function ShipmentFormSheet({
     return out;
   }, [poolItems, selectedQty]);
 
-  const editAdjustments = useMemo(
-    () =>
-      poolItems.map((item) => ({
+  const editAdjustments = useMemo(() => {
+    const base = initialBaselineRef.current;
+    return poolItems
+      .filter(
+        (item) =>
+          !base ||
+          base.initialPoolItemIds.has(item.item_id) ||
+          touchedItemIdsRef.current.has(item.item_id),
+      )
+      .map((item) => ({
         item,
         bindQty: selectedQty[item.item_id] ?? 0,
-      })),
-    [poolItems, selectedQty],
-  );
+      }));
+  }, [poolItems, selectedQty]);
 
   const selectedUnitsCount = useMemo(
     () => selectedBindings.reduce((sum, b) => sum + b.bindQty, 0),
@@ -209,6 +237,7 @@ export function ShipmentFormSheet({
   );
 
   const toggleItem = (item: ItemRecord) => {
+    touchedItemIdsRef.current.add(item.item_id);
     setSelectedQty((prev) => {
       const next = { ...prev };
       if ((next[item.item_id] ?? 0) > 0) {
@@ -221,6 +250,7 @@ export function ShipmentFormSheet({
   };
 
   const adjustQty = (item: ItemRecord, delta: number) => {
+    touchedItemIdsRef.current.add(item.item_id);
     setSelectedQty((prev) => {
       const cur = prev[item.item_id] ?? 0;
       const nextVal = Math.max(0, Math.min(item.quantity, cur + delta));
@@ -237,21 +267,32 @@ export function ShipmentFormSheet({
     e.preventDefault();
     if (!canEdit || hasCompressingDrafts) return;
     if (editingShipment) {
-      await updateShipment(
-        editingShipment.shipment_id,
-        {
-          label,
-          carrier: carrierState.carrier,
-          carrier_id: carrierState.carrierId,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
-          status,
-          ship_date: shipDate,
-          deliver_date: deliverDate,
-          notes,
-        },
-        editAdjustments,
-      );
+      const base = initialBaselineRef.current;
+      const dirtyPatch = buildDirtyShipmentPatch({
+        base,
+        label,
+        carrier: carrierState.carrier,
+        carrierId: carrierState.carrierId,
+        trackingNumber,
+        trackingUrl,
+        status,
+        shipDate,
+        deliverDate,
+        notes,
+      });
+      const qtyChanged =
+        !base ||
+        editAdjustments.some(
+          (adj) => adj.bindQty !== (base.selectedQty[adj.item.item_id] ?? 0),
+        );
+
+      if (Object.keys(dirtyPatch).length > 0 || qtyChanged) {
+        await updateShipment(
+          editingShipment.shipment_id,
+          dirtyPatch,
+          qtyChanged ? editAdjustments : undefined,
+        );
+      }
       onClose();
       return;
     }
@@ -273,6 +314,7 @@ export function ShipmentFormSheet({
           notes,
         },
         selectedBindings,
+        { awaitRemotePersist: attachmentDrafts.length > 0 },
       );
       if (!createdId) return;
       targetShipmentId = createdId;
@@ -280,13 +322,15 @@ export function ShipmentFormSheet({
     }
 
     if (attachmentDrafts.length > 0) {
-      const res = await uploadAttachments(
-        orderId,
-        stagedDraftsToUploadItems(attachmentDrafts, 'shipment', targetShipmentId, {
+      const uploadItems = stagedDraftsToUploadItems(
+        attachmentDrafts,
+        'shipment',
+        targetShipmentId,
+        {
           dateStr: (status === 'delivered' ? deliverDate : shipDate) || todayDateString(),
-        }),
-        { silentSuccessToast: true },
+        },
       );
+      const res = await uploadAttachments(orderId, uploadItems, { silentSuccessToast: true });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }
@@ -310,6 +354,9 @@ export function ShipmentFormSheet({
     currentlyBoundItems.every((it) => (selectedQty[it.item_id] ?? 0) > 0);
 
   const toggleGroupAll = (group: ItemRecord[], currentlyAllSelected: boolean) => {
+    for (const it of group) {
+      touchedItemIdsRef.current.add(it.item_id);
+    }
     setSelectedQty((prev) => {
       const next = { ...prev };
       for (const it of group) {

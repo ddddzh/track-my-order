@@ -21,6 +21,11 @@ import {
   stagedDraftsToUploadItems,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
+import {
+  buildDirtyOrderPatch,
+  parseCurrencyAmount,
+  type OrderFormBaseline,
+} from './formDirtyPatch';
 
 interface OrderFormSheetProps {
   open: boolean;
@@ -126,6 +131,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
   const [notes, setNotes] = useState(() => editingOrder?.notes || '');
   const [groups, setGroups] = useState<DraftItemGroup[]>([emptyGroup()]);
   const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
+  const initialBaselineRef = useRef<OrderFormBaseline | null>(null);
   const staged = useStagedAttachments();
 
   useEffect(() => {
@@ -137,16 +143,42 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     if (editingOrder) {
       const resolvedMerchant = resolveOrderMerchant(editingOrder, snapshot?.entities ?? []);
       const resolvedCard = resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? []);
-      setMerchant(resolvedMerchant.displayName || editingOrder.merchant);
-      setMerchantId(resolvedMerchant.entityId || editingOrder.merchant_id || '');
+      const initMerchant = resolvedMerchant.displayName || editingOrder.merchant;
+      const initMerchantId = resolvedMerchant.entityId || editingOrder.merchant_id || '';
+      const initCard = resolvedCard.displayName || editingOrder.card;
+      const initCardId = resolvedCard.entityId || editingOrder.payment_card_id || '';
+      const initDays =
+        editingOrder.return_window_days && editingOrder.return_window_days > 0
+          ? editingOrder.return_window_days
+          : null;
+      const initAnchor: ReturnWindowAnchor = initDays ? editingOrder.return_window_anchor || '' : '';
+
+      initialBaselineRef.current = {
+        merchant: initMerchant,
+        merchantId: initMerchantId,
+        title: editingOrder.title || '',
+        orderNumber: editingOrder.order_number,
+        orderDate: editingOrder.order_date,
+        totalAmount: editingOrder.total_amount,
+        card: initCard,
+        paymentCardId: initCardId,
+        returnWindowDays: initDays,
+        returnWindowAnchor: initAnchor,
+        returnDeadline: editingOrder.return_deadline,
+        statusOverride: editingOrder.status_override,
+        notes: editingOrder.notes,
+      };
+
+      setMerchant(initMerchant);
+      setMerchantId(initMerchantId);
       setTitle(editingOrder.title || '');
       setOrderNumber(editingOrder.order_number);
       setOrderDate(editingOrder.order_date);
       setTotalAmount(
         editingOrder.total_amount !== null ? String(editingOrder.total_amount) : '',
       );
-      setCard(resolvedCard.displayName || editingOrder.card);
-      setPaymentCardId(resolvedCard.entityId || editingOrder.payment_card_id || '');
+      setCard(initCard);
+      setPaymentCardId(initCardId);
       setReturnWindowDays(
         editingOrder.return_window_days !== null ? String(editingOrder.return_window_days) : '',
       );
@@ -155,6 +187,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       setStatusOverride(editingOrder.status_override);
       setNotes(editingOrder.notes);
     } else {
+      initialBaselineRef.current = null;
       setMerchant('');
       setMerchantId('');
       setTitle('');
@@ -249,26 +282,31 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
       return;
     }
 
-    const cleanedAmount = totalAmount.replace(/[$,\s]/g, '');
-    const parsedAmount = cleanedAmount ? Number(cleanedAmount) : null;
+    const validAmount = parseCurrencyAmount(totalAmount);
     const parsedDays = returnWindowDays ? parseInt(returnWindowDays, 10) : null;
+    const validDays = parsedDays && parsedDays > 0 ? parsedDays : null;
+    const validAnchor: ReturnWindowAnchor = validDays ? returnWindowAnchor : '';
 
     if (editingOrder) {
-      await updateOrder(editingOrder.order_id, {
+      const dirtyPatch = buildDirtyOrderPatch({
+        base: initialBaselineRef.current,
         merchant,
-        merchant_id: merchantId,
+        merchantId,
         title,
-        order_number: orderNumber,
-        order_date: orderDate,
-        total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
+        orderNumber,
+        orderDate,
+        validAmount,
         card,
-        payment_card_id: paymentCardId,
-        status_override: statusOverride,
-        return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
-        return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
-        return_deadline: returnDeadline,
+        paymentCardId,
+        statusOverride,
+        validDays,
+        validAnchor,
+        returnDeadline,
         notes,
       });
+      if (Object.keys(dirtyPatch).length > 0) {
+        await updateOrder(editingOrder.order_id, dirtyPatch);
+      }
       onClose();
       return;
     }
@@ -283,16 +321,19 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
           title,
           order_number: orderNumber,
           order_date: orderDate,
-          total_amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
+          total_amount: validAmount,
           card,
           payment_card_id: paymentCardId,
-          return_window_days: parsedDays && parsedDays > 0 ? parsedDays : null,
-          return_window_anchor: parsedDays && parsedDays > 0 ? returnWindowAnchor : '',
+          return_window_days: validDays,
+          return_window_anchor: validAnchor,
           return_deadline: returnDeadline,
           notes,
           items: expandedItems,
         },
-        { keepSheetOpen: attachmentDrafts.length > 0 },
+        {
+          keepSheetOpen: attachmentDrafts.length > 0,
+          awaitRemotePersist: attachmentDrafts.length > 0,
+        },
       );
       if (!createdId) return;
       targetOrderId = createdId;
@@ -300,13 +341,12 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     }
 
     if (attachmentDrafts.length > 0) {
-      const res = await uploadAttachments(
-        targetOrderId,
-        stagedDraftsToUploadItems(attachmentDrafts, 'order', targetOrderId, {
-          dateStr: orderDate || todayDateString(),
-        }),
-        { silentSuccessToast: true },
-      );
+      const uploadItems = stagedDraftsToUploadItems(attachmentDrafts, 'order', targetOrderId, {
+        dateStr: orderDate || todayDateString(),
+      });
+      const res = await uploadAttachments(targetOrderId, uploadItems, {
+        silentSuccessToast: true,
+      });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }

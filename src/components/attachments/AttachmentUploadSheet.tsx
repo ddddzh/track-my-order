@@ -132,7 +132,7 @@ export function AttachmentUploadSheet({
       staged.pruneUploadedDrafts(res.uploadedDraftIds);
     }
 
-    if (res.failed.length === 0 && res.uploaded.length > 0) {
+    if (res.failed.length === 0 && (res.uploaded.length > 0 || (res.queuedCount ?? 0) > 0)) {
       staged.reset();
       onClose();
     } else if (res.failed.length > 0) {

@@ -33,7 +33,11 @@ export function ReturnTransitionSheet({
   orderTitle,
 }: ReturnTransitionSheetProps) {
   const { dict, fmt } = useI18n();
-  const { busyMessage, updateReturnStatus, uploadAttachments } = useAppStore();
+  const {
+    busyMessage,
+    updateReturnStatus,
+    uploadAttachments,
+  } = useAppStore();
 
   const [date, setDate] = useState(todayDateString());
   const [trackingNumber, setTrackingNumber] = useState('');
@@ -115,35 +119,57 @@ export function ReturnTransitionSheet({
     e.preventDefault();
     if ((!statusCommitted && !isDateOptional && !date) || hasCompressingDrafts) return;
 
+    const persistOpts = { awaitRemotePersist: drafts.length > 0 };
+
     staged.setUploadError(null);
     if (!statusCommitted) {
       let ok = false;
       if (dialogKind === 'requested') {
-        ok = await updateReturnStatus(ret.return_id, 'requested', {
-          date,
-          recordDate: Boolean(date),
-          rma_number: rmaNumber,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
-        });
+        ok = await updateReturnStatus(
+          ret.return_id,
+          'requested',
+          {
+            date,
+            recordDate: Boolean(date),
+            rma_number: rmaNumber,
+            tracking_number: trackingNumber,
+            tracking_url: trackingUrl,
+          },
+          persistOpts,
+        );
       } else if (dialogKind === 'shipped') {
-        ok = await updateReturnStatus(ret.return_id, 'shipped', {
-          date,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
-        });
+        ok = await updateReturnStatus(
+          ret.return_id,
+          'shipped',
+          {
+            date,
+            tracking_number: trackingNumber,
+            tracking_url: trackingUrl,
+          },
+          persistOpts,
+        );
       } else if (dialogKind === 'delivered') {
-        ok = await updateReturnStatus(ret.return_id, 'delivered', { date });
+        ok = await updateReturnStatus(ret.return_id, 'delivered', { date }, persistOpts);
       } else if (dialogKind === 'return_completed') {
-        ok = await updateReturnStatus(ret.return_id, 'return_completed', {
-          date,
-          recordDate: Boolean(date),
-        });
+        ok = await updateReturnStatus(
+          ret.return_id,
+          'return_completed',
+          {
+            date,
+            recordDate: Boolean(date),
+          },
+          persistOpts,
+        );
       } else {
-        ok = await updateReturnStatus(ret.return_id, 'return_completed', {
-          date,
-          rma_number: rmaNumber,
-        });
+        ok = await updateReturnStatus(
+          ret.return_id,
+          'return_completed',
+          {
+            date,
+            rma_number: rmaNumber,
+          },
+          persistOpts,
+        );
       }
 
       if (!ok) return;
@@ -151,13 +177,12 @@ export function ReturnTransitionSheet({
     }
 
     if (drafts.length > 0) {
-      const res = await uploadAttachments(
-        ret.order_id,
-        stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
-          dateStr: date || todayDateString(),
-        }),
-        { silentSuccessToast: true },
-      );
+      const uploadItems = stagedDraftsToUploadItems(drafts, 'return', ret.return_id, {
+        dateStr: date || todayDateString(),
+      });
+      const res = await uploadAttachments(ret.order_id, uploadItems, {
+        silentSuccessToast: true,
+      });
       if (res.uploadedDraftIds.length > 0) {
         staged.pruneUploadedDrafts(res.uploadedDraftIds);
       }
