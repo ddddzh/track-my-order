@@ -1,7 +1,7 @@
 import { UNIT_CHIP_STYLES } from '../../lib/stageStyles';
 import type { UnitBreakdownChip } from '../../lib/statusEngine';
 
-export interface UnitChipC1Props {
+interface UnitChipC1Props {
   chip: UnitBreakdownChip;
   className?: string;
 }
@@ -12,7 +12,7 @@ export interface UnitChipC1Props {
  * - Selective accent pastel for active states (`pending`, `return`, `in_transit`, `unshipped`)
  *   vs quiet light gray (`#F2F3F6` bg / `#71717A` label / `#52525B` semibold count) for settled (`keep`, `refunded`).
  */
-export function UnitChipC1({ chip, className = '' }: UnitChipC1Props) {
+function UnitChipC1({ chip, className = '' }: UnitChipC1Props) {
   if (chip.count <= 0) return null;
 
   const style = UNIT_CHIP_STYLES[chip.kind];
@@ -41,7 +41,7 @@ export function UnitChipC1({ chip, className = '' }: UnitChipC1Props) {
   );
 }
 
-export interface UnitChipsC1Props {
+interface UnitChipsC1Props {
   chips: readonly UnitBreakdownChip[];
   className?: string;
 }

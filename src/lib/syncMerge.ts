@@ -46,7 +46,6 @@ export {
 };
 
 export type {
-  MergeSnapshots3WayResult,
   MergeUxNotice,
   RemoteWritePlan,
   RestoreDeletedPayload,

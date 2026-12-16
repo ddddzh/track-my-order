@@ -16,8 +16,11 @@ import {
   SHEET_HEADERS,
   SHEET_TABS,
 } from '../../lib/google/schema';
-import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
-import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
+import {
+  getDriveFolderUrl,
+  getSpreadsheetEditUrl,
+  getWorkspaceDisplayName,
+} from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 

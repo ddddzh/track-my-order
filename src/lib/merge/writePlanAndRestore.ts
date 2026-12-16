@@ -62,7 +62,7 @@ export function combineRestorePayloads(
   };
 }
 
-export interface MintRestoredRecordsResult extends RestoreDeletedPayload {
+interface MintRestoredRecordsResult extends RestoreDeletedPayload {
   reboundShipmentItemIds: Record<string, string[]>;
   reboundReturnItemIds: Record<string, string[]>;
 }

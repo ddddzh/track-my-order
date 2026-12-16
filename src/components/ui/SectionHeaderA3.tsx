@@ -17,7 +17,7 @@ import {
 } from '../../lib/stageStyles';
 import { useI18n } from '../../i18n';
 
-export interface SectionHeaderA3Props {
+interface SectionHeaderA3Props {
   title: string;
   count: number;
   tone: SectionHeaderTone;

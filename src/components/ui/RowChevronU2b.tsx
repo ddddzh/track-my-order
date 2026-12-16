@@ -1,7 +1,7 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 
-export interface RowChevronU2bProps {
+interface RowChevronU2bProps {
   /** `'sm'` (14px, mobile inline title chevron) or `'md'` (16px, desktop trailing chevron). */
   size?: 'sm' | 'md';
   className?: string;
@@ -109,7 +109,7 @@ export function shouldActivateRowKeyDown(event: {
   return !isEventFromNestedInteractive(event.target, event.currentTarget);
 }
 
-export interface InteractiveRowProps {
+interface InteractiveRowProps {
   onActivate: () => void;
   children?: ReactNode;
   ariaLabel?: string;

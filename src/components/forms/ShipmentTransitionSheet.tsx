@@ -12,7 +12,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import {
-  stagedDraftsToUploadItems,
+  flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
 
@@ -96,26 +96,16 @@ export function ShipmentTransitionSheet({
       setStatusCommitted(true);
     }
 
-    if (drafts.length > 0) {
-      const uploadItems = stagedDraftsToUploadItems(drafts, 'shipment', shipment.shipment_id, {
-        dateStr: date,
-      });
-      const res = await uploadAttachments(shipment.order_id, uploadItems, {
-        silentSuccessToast: true,
-      });
-      if (res.uploadedDraftIds.length > 0) {
-        staged.pruneUploadedDrafts(res.uploadedDraftIds);
-      }
-      if (res.failed.length > 0) {
-        staged.setUploadError(
-          `${fmt(dict.attachments.uploadFailedRetryHint, { count: res.failed.length })} (${res.failed
-            .map((f) => `${f.fileName}: ${f.reason}`)
-            .join(' · ')})`,
-        );
-        return;
-      }
-      staged.reset();
-    }
+    const uploadedOk = await flushStagedAttachments({
+      staged,
+      orderId: shipment.order_id,
+      targetType: 'shipment',
+      targetId: shipment.shipment_id,
+      dateStr: date,
+      uploadAttachments,
+      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+    });
+    if (!uploadedOk) return;
     onClose();
   };
 

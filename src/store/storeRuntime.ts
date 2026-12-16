@@ -270,7 +270,7 @@ export async function runWorkspaceSharedUpload<T>(
   }
 }
 
-export interface InitialBootHydration {
+interface InitialBootHydration {
   activeTab: ActiveTab;
   isAuthenticated: boolean;
   userProfile: GoogleUserProfile | null;

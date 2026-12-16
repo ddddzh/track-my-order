@@ -1,4 +1,4 @@
-export type IdPrefix = 'ord' | 'itm' | 'shp' | 'ret' | 'att';
+type IdPrefix = 'ord' | 'itm' | 'shp' | 'ret' | 'att';
 
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 

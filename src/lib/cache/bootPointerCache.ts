@@ -16,7 +16,7 @@ import {
   type L1SerializedPayload,
 } from './cacheEngine';
 
-export interface CrossTabCacheEvent {
+interface CrossTabCacheEvent {
   senderTabId: string;
   kind: 'updated' | 'cleared';
   accountEmail: string;

@@ -2,7 +2,7 @@ import type { ItemRecord, OrderRecord, ReturnRecord } from '../types/domain';
 import { fmt, getDict, type Locale } from '../i18n';
 import { formatUsd } from './id';
 
-export interface RefundSuggestion {
+interface RefundSuggestion {
   label: string;
   amount: number;
   hint: string;
@@ -97,7 +97,7 @@ export function computeRefundSuggestions(
   return suggestions;
 }
 
-export interface PendingRefundAggregate {
+interface PendingRefundAggregate {
   knownTotalUsd: number;
   knownCount: number;
   unknownCount: number;

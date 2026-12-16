@@ -13,9 +13,9 @@ import { getDict, type Locale } from '../i18n';
 
 export type AttachmentCompressionProfile = 'code_crisp' | 'receipt' | 'screenshot' | 'photo';
 
-export type AttachmentTagGroup = 'order' | 'shipping' | 'return' | 'other';
+type AttachmentTagGroup = 'order' | 'shipping' | 'return' | 'other';
 
-export interface AttachmentTagMeta {
+interface AttachmentTagMeta {
   tag: CanonicalAttachmentTag;
   stageOrder: string;
   fileSlug: string;
@@ -43,7 +43,7 @@ export const CANONICAL_ATTACHMENT_TAGS: readonly CanonicalAttachmentTag[] = [
   'other',
 ] as const;
 
-export const LEGACY_ATTACHMENT_CATEGORIES: readonly LegacyAttachmentCategory[] = [
+const LEGACY_ATTACHMENT_CATEGORIES: readonly LegacyAttachmentCategory[] = [
   'invoice',
   'receipt',
   'qr_code',
@@ -55,7 +55,7 @@ export const ALL_ATTACHMENT_CATEGORIES: readonly AttachmentCategory[] = [
   ...LEGACY_ATTACHMENT_CATEGORIES,
 ] as const;
 
-export const ATTACHMENT_TAG_META: Record<CanonicalAttachmentTag, AttachmentTagMeta> = {
+const ATTACHMENT_TAG_META: Record<CanonicalAttachmentTag, AttachmentTagMeta> = {
   order_screenshot: {
     tag: 'order_screenshot',
     stageOrder: '01',
@@ -211,7 +211,7 @@ const LEGACY_TO_CANONICAL: Record<LegacyAttachmentCategory, CanonicalAttachmentT
   photo: 'received_photo',
 };
 
-export function isLegacyAttachmentCategory(
+function isLegacyAttachmentCategory(
   category: AttachmentCategory | string | undefined,
 ): category is LegacyAttachmentCategory {
   return (

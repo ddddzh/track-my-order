@@ -1,6 +1,5 @@
 import type {
   DatabaseSnapshot,
-  EntityRecord,
   ItemRecord,
   OrderRecord,
   ReturnRecord,
@@ -9,9 +8,8 @@ import type {
 } from '../types/domain';
 import { buildOrderAttachmentsFolderName } from '../lib/attachmentNaming';
 import { nowIso } from '../lib/id';
-import { buildWorkspaceLinkParams, type WorkspaceLinkParams } from '../lib/workspaceUrl';
+import { buildWorkspaceLinkParams } from '../lib/workspaceUrl';
 import {
-  DriveApiError,
   ensureApplicationsFolder,
   findApplicationsFolder,
   getDriveFileMetadata,
@@ -28,7 +26,6 @@ import {
   itemRecordToMap,
   orderRecordToMap,
   planEntityRowDeduplication,
-  resolveOrderMerchant,
   returnRecordToMap,
   SCHEMA_VERSION,
   SHEET_HEADERS,
@@ -49,24 +46,15 @@ import {
 import type { PendingDriveOp } from '../lib/snapshotCache';
 import { buildRemoteWritePlan, type RemoteWritePlan } from '../lib/syncMerge';
 import {
-  deduplicateEntitiesInSheet,
   getCachedImagesFolderForWorkspace,
-  openGoogleWorkspace,
-  rememberWorkspace,
+  isSessionExpiredError,
+  mapToWorkspaceAccessError,
+  resolveCanonicalMerchantForFolder,
   WorkspaceAccessError,
-} from './workspaceService';
-
-function mapSyncErrorToAccessError(err: unknown, link: WorkspaceLinkParams): unknown {
-  if (err instanceof DriveApiError || err instanceof SheetsApiError) {
-    if (err.status === 403) {
-      return new WorkspaceAccessError('NO_ACCESS', 403, link, err.message);
-    }
-    if (err.status === 404) {
-      return new WorkspaceAccessError('NOT_FOUND', 404, link, err.message);
-    }
-  }
-  return err;
-}
+} from './workspaceCore';
+import { deduplicateEntitiesInSheet } from './entityMigrationService';
+import { rememberWorkspace } from './workspaceLifecycleService';
+import { openGoogleWorkspace } from './workspaceOpenService';
 
 function resolveDedicatedWorkspaceNames(
   cachedWorkspace: WorkspaceDescriptor,
@@ -95,12 +83,55 @@ function resolveDedicatedWorkspaceNames(
   return { resolvedName, resolvedRootFolderName };
 }
 
+function resolveRevalidatedCapabilities(
+  cachedWorkspace: WorkspaceDescriptor,
+  driveMeta: DriveFileMeta,
+  driveCanEdit: boolean,
+  isDedicatedRoot: boolean,
+): Pick<WorkspaceDescriptor, 'canEdit' | 'canRename' | 'canTrash' | 'canShare'> {
+  if (!driveCanEdit) {
+    return { canEdit: false, canRename: false, canTrash: false, canShare: false };
+  }
+  if (isDedicatedRoot) {
+    return {
+      canEdit: true,
+      canRename: cachedWorkspace.canRename ?? true,
+      canTrash: cachedWorkspace.canTrash,
+      canShare: cachedWorkspace.canShare,
+    };
+  }
+  return {
+    canEdit: true,
+    canRename: driveMeta.capabilities?.canRename ?? true,
+    canTrash: driveMeta.capabilities?.canTrash ?? cachedWorkspace.canTrash,
+    canShare: driveMeta.capabilities?.canShare ?? cachedWorkspace.canShare,
+  };
+}
+
+function resolveRevalidatedFolderIds(
+  cachedWorkspace: WorkspaceDescriptor,
+  driveMeta: DriveFileMeta,
+  snapshot: DatabaseSnapshot,
+): Pick<WorkspaceDescriptor, 'rootFolderId' | 'imagesFolderId' | 'attachmentsFolderId'> {
+  const spreadsheetId = cachedWorkspace.id;
+  return {
+    rootFolderId:
+      snapshot.meta.root_folder_id || cachedWorkspace.rootFolderId || driveMeta.parents?.[0] || '',
+    imagesFolderId:
+      snapshot.meta.images_folder_id ||
+      getCachedImagesFolderForWorkspace(spreadsheetId) ||
+      cachedWorkspace.imagesFolderId ||
+      '',
+    attachmentsFolderId:
+      snapshot.meta.attachments_folder_id || cachedWorkspace.attachmentsFolderId || '',
+  };
+}
+
 function buildRevalidatedWorkspaceDescriptor(
   cachedWorkspace: WorkspaceDescriptor,
   driveMeta: DriveFileMeta,
   snapshot: DatabaseSnapshot,
 ): WorkspaceDescriptor {
-  const spreadsheetId = cachedWorkspace.id;
   const driveCanEdit = driveMeta.capabilities?.canEdit ?? false;
   const isDedicatedRoot = Boolean(cachedWorkspace.isDedicatedRootFolder);
   const { resolvedName, resolvedRootFolderName } = resolveDedicatedWorkspaceNames(
@@ -110,39 +141,16 @@ function buildRevalidatedWorkspaceDescriptor(
 
   return {
     ...cachedWorkspace,
-    id: spreadsheetId,
+    id: cachedWorkspace.id,
     name: resolvedName,
     mode: 'google',
-    rootFolderId:
-      snapshot.meta.root_folder_id || cachedWorkspace.rootFolderId || driveMeta.parents?.[0] || '',
+    ...resolveRevalidatedFolderIds(cachedWorkspace, driveMeta, snapshot),
     rootFolderName: resolvedRootFolderName,
-    imagesFolderId:
-      snapshot.meta.images_folder_id ||
-      getCachedImagesFolderForWorkspace(spreadsheetId) ||
-      cachedWorkspace.imagesFolderId ||
-      '',
-    attachmentsFolderId:
-      snapshot.meta.attachments_folder_id || cachedWorkspace.attachmentsFolderId || '',
     isDedicatedRootFolder: isDedicatedRoot,
     isOwner: cachedWorkspace.isOwner ?? driveMeta.ownedByMe,
     isShared: Boolean(driveMeta.shared || cachedWorkspace.isShared),
     webViewLink: driveMeta.webViewLink || cachedWorkspace.webViewLink,
-    canEdit: driveCanEdit,
-    canRename: !driveCanEdit
-      ? false
-      : isDedicatedRoot
-        ? cachedWorkspace.canRename ?? driveCanEdit
-        : driveMeta.capabilities?.canRename ?? driveCanEdit,
-    canTrash: !driveCanEdit
-      ? false
-      : isDedicatedRoot
-        ? cachedWorkspace.canTrash
-        : driveMeta.capabilities?.canTrash ?? cachedWorkspace.canTrash,
-    canShare: !driveCanEdit
-      ? false
-      : isDedicatedRoot
-        ? cachedWorkspace.canShare
-        : driveMeta.capabilities?.canShare ?? cachedWorkspace.canShare,
+    ...resolveRevalidatedCapabilities(cachedWorkspace, driveMeta, driveCanEdit, isDedicatedRoot),
     lastOpenedAt: nowIso(),
   };
 }
@@ -169,7 +177,7 @@ export async function revalidateGoogleWorkspaceFast(
     if (err instanceof SheetsApiError && err.status === 400) {
       return openGoogleWorkspace(spreadsheetId, link, accountEmail);
     }
-    throw mapSyncErrorToAccessError(err, link);
+    throw mapToWorkspaceAccessError(err, link);
   }
 
   if (driveMeta.trashed) {
@@ -216,7 +224,7 @@ export async function revalidateGoogleWorkspaceFast(
           snapshot,
         );
       } catch (err) {
-        if (err instanceof Error && err.message.startsWith('SESSION_EXPIRED:')) throw err;
+        if (isSessionExpiredError(err)) throw err;
       }
     }
   }
@@ -276,11 +284,6 @@ export async function executeRemoteWritePlan(
   }
 }
 
-function resolveCanonicalMerchant(order: OrderRecord, entities?: readonly EntityRecord[]): string {
-  if (!entities || entities.length === 0) return order.merchant;
-  return resolveOrderMerchant(order, entities, '').displayName || order.merchant;
-}
-
 /**
  * Best-effort executes deferred Google Drive folder/file side-effects AFTER 3-way merge confirms Sheets state.
  */
@@ -305,7 +308,7 @@ export async function executeConfirmedDriveOps(
         const order = snapshot.orders.find((o) => o.order_id === op.orderId);
         const folderId = order?.attachments_folder_id || op.folderId;
         if (order && folderId && !folderId.startsWith('mem_')) {
-          const canonicalMerchant = resolveCanonicalMerchant(order, snapshot.entities);
+          const canonicalMerchant = resolveCanonicalMerchantForFolder(order, snapshot.entities);
           await renameDriveFile(folderId, buildOrderAttachmentsFolderName(order, canonicalMerchant));
         }
       } else if (op.kind === 'rename_attachment_file') {

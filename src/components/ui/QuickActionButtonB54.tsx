@@ -6,7 +6,7 @@ import {
 
 export type QuickActionButtonLayout = 'inline' | 'mobile-2line' | 'mobile-1line';
 
-export interface QuickActionButtonB54Props {
+interface QuickActionButtonB54Props {
   /** Pure text label ONLY (no icon, no `→` prefix). */
   label: string;
   tone: QuickActionTone;

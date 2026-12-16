@@ -11,7 +11,7 @@ import { isReturnSettled } from '../../lib/statusEngine';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
-export interface CardStatBucket {
+interface CardStatBucket {
   groupKey: string;
   entityId: string;
   card: string;
@@ -22,7 +22,7 @@ export interface CardStatBucket {
   pendingReturns: number;
 }
 
-export interface MerchantStatBucket {
+interface MerchantStatBucket {
   groupKey: string;
   entityId: string;
   merchant: string;
@@ -33,7 +33,7 @@ export interface MerchantStatBucket {
   returnedUnits: number;
 }
 
-export interface WorkspaceStatsSummary {
+interface WorkspaceStatsSummary {
   orderCount: number;
   grossSpend: number;
   refundedTotal: number;

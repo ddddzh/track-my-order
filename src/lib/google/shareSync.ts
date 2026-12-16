@@ -51,12 +51,12 @@ const defaultDriveOps: CompanionSyncDriveOps = {
   deletePermission: deleteDrivePermission,
 };
 
-export interface CompanionSyncFailure {
+interface CompanionSyncFailure {
   folderId: string;
   reason: string;
 }
 
-export interface CompanionSyncResult {
+interface CompanionSyncResult {
   syncedFolderIds: string[];
   failedFolders: CompanionSyncFailure[];
 }

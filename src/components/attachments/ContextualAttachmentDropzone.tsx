@@ -19,18 +19,9 @@ import {
 } from '../../lib/attachmentTags';
 import { useI18n } from '../../i18n';
 import {
-  revokeStagedDraftUrls,
   shouldIgnoreClipboardImagePaste,
-  stagedDraftsToUploadItems,
-  type StagedAttachmentDraft,
   type StagedAttachmentsController,
 } from './useStagedAttachments';
-
-export {
-  revokeStagedDraftUrls,
-  stagedDraftsToUploadItems,
-  type StagedAttachmentDraft,
-};
 
 interface ContextualAttachmentDropzoneProps {
   /** Whether the enclosing sheet is open (enables desktop Cmd/Ctrl+V screenshot paste). */

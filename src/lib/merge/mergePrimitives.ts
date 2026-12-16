@@ -310,7 +310,7 @@ export function stringArraysEqual(
   return true;
 }
 
-export function metaEqual(a: DatabaseMeta, b: DatabaseMeta): boolean {
+function metaEqual(a: DatabaseMeta, b: DatabaseMeta): boolean {
   return (
     a.schema_version === b.schema_version &&
     a.root_folder_id === b.root_folder_id &&

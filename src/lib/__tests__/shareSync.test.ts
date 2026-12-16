@@ -1,15 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as auth from '../google/auth';
 import {
   APP_ROLE_ATTACHMENTS_ROOT,
   APP_ROLE_IMAGES_ROOT,
   APP_ROLE_KEY,
 } from '../google/config';
-import type { DriveFileMeta, DrivePermission } from '../google/driveClient';
+import { DriveApiError, type DriveFileMeta, type DrivePermission } from '../google/driveClient';
 import {
   syncCompanionFolderPermissions,
   verifyCompanionFolder,
   type CompanionSyncDriveOps,
 } from '../google/shareSync';
+import {
+  grantWorkspaceAccessBatch,
+  isInheritedWorkspacePermissionError,
+  listWorkspacePermissions,
+  revokeWorkspaceMemberAccess,
+  updateWorkspaceMemberRole,
+} from '../../services/workspaceShareService';
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -194,5 +202,140 @@ describe('shareSync (R1 companion permission sync & S1 folder verification)', ()
     expect(res.failedFolders).toHaveLength(1);
     expect(res.failedFolders[0].folderId).toBe('fld_att');
     expect(res.failedFolders[0].reason).toContain('403');
+  });
+});
+
+describe('workspaceShareService thin service boundary', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('classifies inherited Drive permission errors accurately', () => {
+    expect(isInheritedWorkspacePermissionError(new DriveApiError('Forbidden', 403))).toBe(true);
+    expect(
+      isInheritedWorkspacePermissionError(new Error('cannotModifyInheritedPermission on resource')),
+    ).toBe(true);
+    expect(isInheritedWorkspacePermissionError(new DriveApiError('Not found', 404))).toBe(false);
+    expect(isInheritedWorkspacePermissionError(new Error('Network offline'))).toBe(false);
+  });
+
+  it('orchestrates list, batch grant, role update, and revoke with companion folder sync', async () => {
+    vi.spyOn(auth, 'getValidAccessToken').mockResolvedValue('tok_test');
+    const calls: Array<{ method: string; url: string }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({ method, url });
+
+      const jsonRes = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+
+      if (method === 'GET' && url.includes('/files/fld_img?') && !url.includes('/permissions')) {
+        return jsonRes(makeMeta('fld_img', APP_ROLE_IMAGES_ROOT, ['parent_root']));
+      }
+      if (method === 'GET' && url.includes('/files/sheet_1/permissions')) {
+        return jsonRes({
+          permissions: [
+            { id: 'p_alice', type: 'user', role: 'writer', emailAddress: 'alice@gmail.com' },
+          ],
+        });
+      }
+      if (method === 'GET' && url.includes('/files/fld_img/permissions')) {
+        return jsonRes({
+          permissions: [
+            { id: 'p_comp_alice', type: 'user', role: 'writer', emailAddress: 'alice@gmail.com' },
+          ],
+        });
+      }
+      if (method === 'POST' && url.includes('/permissions')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+          emailAddress?: string;
+          role?: 'reader' | 'writer';
+        };
+        if (parsed.emailAddress === 'bad@gmail.com') {
+          return jsonRes({ error: { message: 'Invalid recipient' } }, 400);
+        }
+        return jsonRes({
+          id: 'p_new',
+          type: 'user',
+          role: parsed.role ?? 'reader',
+          emailAddress: parsed.emailAddress,
+        });
+      }
+      if (method === 'PATCH' && url.includes('/permissions/')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { role: 'reader' | 'writer' };
+        return jsonRes({
+          id: 'p_alice',
+          type: 'user',
+          role: parsed.role,
+          emailAddress: 'alice@gmail.com',
+        });
+      }
+      if (method === 'DELETE' && url.includes('/permissions/')) {
+        return new Response(null, { status: 204 });
+      }
+
+      return jsonRes({ error: { message: `Unhandled URL: ${method} ${url}` } }, 500);
+    });
+
+    const flatPlan = {
+      primaryTargetId: 'sheet_1',
+      targetType: 'sheet' as const,
+      companionFolderIds: ['fld_img'],
+      driveUrl: 'https://docs.google.com/spreadsheets/d/sheet_1/edit',
+    };
+
+    const listed = await listWorkspacePermissions('sheet_1');
+    expect(listed).toHaveLength(1);
+    expect(listed[0].emailAddress).toBe('alice@gmail.com');
+
+    const grantRes = await grantWorkspaceAccessBatch({
+      sharePlan: flatPlan,
+      emails: ['alice@gmail.com', 'bad@gmail.com'],
+      role: 'writer',
+      sendNotificationEmail: true,
+      emailMessage: 'Welcome!',
+      expectedParentFolderId: 'parent_root',
+    });
+    expect(grantRes.succeeded).toEqual(['alice@gmail.com']);
+    expect(grantRes.failedEmails).toEqual(['bad@gmail.com']);
+    expect(grantRes.companionFailedEmails).toEqual([]);
+
+    const updateRes = await updateWorkspaceMemberRole({
+      sharePlan: flatPlan,
+      permissionId: 'p_alice',
+      emailAddress: 'alice@gmail.com',
+      nextRole: 'reader',
+      expectedParentFolderId: 'parent_root',
+    });
+    expect(updateRes.updatedPermission.role).toBe('reader');
+    expect(updateRes.companionSyncFailed).toBe(false);
+    expect(
+      calls.some(
+        (c) => c.method === 'PATCH' && c.url.includes('/files/fld_img/permissions/p_comp_alice'),
+      ),
+    ).toBe(true);
+
+    const revokeRes = await revokeWorkspaceMemberAccess({
+      sharePlan: flatPlan,
+      permissionId: 'p_alice',
+      emailAddress: 'alice@gmail.com',
+      expectedParentFolderId: 'parent_root',
+    });
+    expect(revokeRes.companionSyncFailed).toBe(false);
+    expect(
+      calls.some(
+        (c) => c.method === 'DELETE' && c.url.includes('/files/sheet_1/permissions/p_alice'),
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (c) => c.method === 'DELETE' && c.url.includes('/files/fld_img/permissions/p_comp_alice'),
+      ),
+    ).toBe(true);
   });
 });

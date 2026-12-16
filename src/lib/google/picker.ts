@@ -1,11 +1,19 @@
 import { getLocale } from '../../i18n';
 import { getValidAccessToken } from './auth';
 import { extractGoogleAppId, getGoogleCredentials } from './config';
+import type {
+  GooglePickerBuilderInstance,
+  GooglePickerDocsViewInstance,
+  GooglePickerNamespace,
+} from './pickerTypes';
 
 const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 const SPREADSHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
 
-function withLabel(view: any, label: string): any {
+function withLabel(
+  view: GooglePickerDocsViewInstance,
+  label: string,
+): GooglePickerDocsViewInstance {
   if (typeof view?.setLabel === 'function') {
     view.setLabel(label);
   }
@@ -22,23 +30,19 @@ function getPickerLabels() {
     sharedDrives: isZh ? '共享云端硬盘' : 'Shared drives',
     allFolders: isZh ? '所有文件夹' : 'All Folders',
     spreadsheets: isZh ? '电子表格' : 'Spreadsheets',
-    recent: isZh ? '最近使用' : 'Recent',
     defaultFolderTitle: isZh
       ? '选择 Google Drive 文件夹作为 Track My Order 数据库目录'
       : 'Select a Google Drive folder for your Track My Order database',
     defaultSheetTitle: isZh
       ? '选择已有或共享的 Track My Order Google Sheet'
       : 'Select an existing or shared Track My Order Google Sheet',
-    defaultAttachmentTitle: isZh
-      ? '从 Google Drive 选择附件文件'
-      : 'Pick a Google Drive file to link as an attachment',
     defaultSpecificFilesTitle: isZh
       ? '授权访问共享的 Track My Order 文件'
       : 'Grant access to shared Track My Order files',
   };
 }
 
-export interface PickedDriveItem {
+interface PickedDriveItem {
   id: string;
   name: string;
   mimeType: string;
@@ -93,7 +97,10 @@ function loadGooglePickerApi(): Promise<void> {
 }
 
 async function openPickerMulti(
-  configureViews: (pickerNs: any, builder: any) => void,
+  configureViews: (
+    pickerNs: GooglePickerNamespace,
+    builder: GooglePickerBuilderInstance,
+  ) => void,
   title: string,
 ): Promise<PickedDriveItem[] | null> {
   const { clientId, apiKey } = getGoogleCredentials();
@@ -115,10 +122,13 @@ async function openPickerMulti(
       .setTitle(title)
       .setOAuthToken(accessToken)
       .setDeveloperKey(apiKey)
-      .setCallback((data: any) => {
+      .setCallback((data: Record<string, unknown>) => {
         const action = data?.[pickerNs.Response.ACTION];
         if (action === pickerNs.Action.PICKED) {
-          const docs = (data?.[pickerNs.Response.DOCUMENTS] ?? []) as any[];
+          const rawDocs = data?.[pickerNs.Response.DOCUMENTS];
+          const docs = Array.isArray(rawDocs)
+            ? (rawDocs as Array<Record<string, unknown>>)
+            : [];
           if (docs.length > 0) {
             resolve(
               docs.map((doc) => ({
@@ -155,7 +165,10 @@ async function openPickerMulti(
 }
 
 async function openPicker(
-  configureViews: (pickerNs: any, builder: any) => void,
+  configureViews: (
+    pickerNs: GooglePickerNamespace,
+    builder: GooglePickerBuilderInstance,
+  ) => void,
   title: string,
 ): Promise<PickedDriveItem | null> {
   const picked = await openPickerMulti(configureViews, title);
@@ -297,61 +310,6 @@ export async function pickDriveSpreadsheet(title?: string): Promise<PickedDriveI
       .addView(starred)
       .addView(sharedDrives);
   }, title ?? labels.defaultSheetTitle);
-}
-
-/**
- * Opens Google Picker for any file (PDF, image, etc.) so users can link
- * pre-existing Drive files as order/return attachments under `drive.file`.
- */
-export async function pickDriveAttachmentFile(title?: string): Promise<PickedDriveItem | null> {
-  const labels = getPickerLabels();
-  return openPicker((pickerNs, builder) => {
-    const listMode = pickerNs.DocsViewMode?.LIST;
-
-    const myDrive = withLabel(
-      new pickerNs.DocsView(pickerNs.ViewId.DOCS)
-        .setParent('root')
-        .setIncludeFolders(true),
-      labels.myDrive,
-    );
-    const recent = withLabel(
-      new pickerNs.DocsView(pickerNs.ViewId.DOCS).setIncludeFolders(true),
-      labels.recent,
-    );
-    const sharedWithMe = withLabel(
-      new pickerNs.DocsView(pickerNs.ViewId.DOCS)
-        .setOwnedByMe(false)
-        .setIncludeFolders(true),
-      labels.sharedWithMe,
-    );
-    const starred = withLabel(
-      new pickerNs.DocsView(pickerNs.ViewId.DOCS)
-        .setStarred(true)
-        .setIncludeFolders(true),
-      labels.starred,
-    );
-    const sharedDrives = withLabel(
-      new pickerNs.DocsView(pickerNs.ViewId.DOCS)
-        .setEnableDrives(true)
-        .setIncludeFolders(true),
-      labels.sharedDrives,
-    );
-
-    if (listMode) {
-      myDrive.setMode(listMode);
-      recent.setMode(listMode);
-      sharedWithMe.setMode(listMode);
-      starred.setMode(listMode);
-      sharedDrives.setMode(listMode);
-    }
-
-    builder
-      .addView(myDrive)
-      .addView(recent)
-      .addView(sharedWithMe)
-      .addView(starred)
-      .addView(sharedDrives);
-  }, title ?? labels.defaultAttachmentTitle);
 }
 
 /**

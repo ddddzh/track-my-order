@@ -16,7 +16,7 @@ import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
-export type ShellNavTab = 'inbox' | 'orders' | 'settings';
+type ShellNavTab = 'inbox' | 'orders' | 'settings';
 
 function formatRelativeSyncTime(
   lastSyncedAt: string | null | undefined,
