@@ -1,14 +1,4 @@
-export {
-  CompletedOutcomeTag,
-  MicroStepperLD1,
-  MicroStepperStackLD1,
-  type CompletedOutcomeTagProps,
-  type MicroStepperLD1Props,
-  type MicroStepperSize,
-  type MicroStepperStackLD1Props,
-} from './MicroStepperLD1';
-
-export interface FixedStatusSlot {
+interface FixedStatusSlot {
   label: string;
   count: number;
   bg: string;

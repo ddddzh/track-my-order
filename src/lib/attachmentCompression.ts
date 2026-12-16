@@ -6,7 +6,7 @@ import {
   type AttachmentCompressionProfile,
 } from './attachmentTags';
 
-export interface CompressionProfileConfig {
+interface CompressionProfileConfig {
   profile: AttachmentCompressionProfile;
   maxShortSide: number;
   maxLongSide: number;
@@ -69,7 +69,7 @@ export const ATTACHMENT_COMPRESSION_PROFILES: Record<
   },
 };
 
-export interface AttachmentCompressionResult {
+interface AttachmentCompressionResult {
   file: File;
   originalSize: number;
   compressedSize: number;

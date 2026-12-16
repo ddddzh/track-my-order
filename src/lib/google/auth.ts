@@ -1,6 +1,9 @@
 import type { GoogleUserProfile } from '../../types/domain';
+import { isIosStandalonePwa } from '../platform';
 import { getGoogleCredentials, GOOGLE_SCOPES } from './config';
 import type { GooglePickerNamespace } from './pickerTypes';
+
+export { isIosStandalonePwa };
 
 export interface StoredToken {
   accessToken: string;
@@ -8,9 +11,9 @@ export interface StoredToken {
   profile: GoogleUserProfile | null;
 }
 
-export type OAuthPrompt = '' | 'none' | 'consent' | 'select_account';
+type OAuthPrompt = '' | 'none' | 'consent' | 'select_account';
 
-export type OAuthRedirectResult =
+type OAuthRedirectResult =
   | {
       kind: 'success';
       accessToken: string;
@@ -129,22 +132,6 @@ export function resetAuthStateForTests(): void {
   pendingTokenPromise = null;
   authEpochCounter = 0;
   authEpochListeners.clear();
-}
-
-/**
- * Detects iOS Safari Standalone PWA ("Add to Home Screen") where WebKit aggressively
- * blocks OAuth popups and isolates cookies from Safari.
- */
-export function isIosStandalonePwa(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  const isIos =
-    /iP(hone|od|ad)/.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const standalone =
-    (navigator as unknown as { standalone?: boolean }).standalone === true ||
-    window.matchMedia?.('(display-mode: standalone)').matches === true;
-  return isIos && standalone;
 }
 
 /**
@@ -411,7 +398,7 @@ function writeStoredOAuthState(payload: StoredOAuthState | null): void {
   }
 }
 
-export function loadGisScript(): Promise<void> {
+function loadGisScript(): Promise<void> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Google Identity Services requires a browser environment.'));
   }
@@ -573,7 +560,7 @@ export function subscribeAuthStorageChanges(handlers: {
   return () => window.removeEventListener('storage', onStorage);
 }
 
-export async function fetchGoogleProfile(accessToken: string): Promise<GoogleUserProfile | null> {
+async function fetchGoogleProfile(accessToken: string): Promise<GoogleUserProfile | null> {
   try {
     const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -648,7 +635,7 @@ export function canAttemptSilentReconnect(now = Date.now()): boolean {
  * restrictions (used for cold-start silent reconnect and iOS Safari Standalone PWA).
  * Remember to add the app URL to Authorized redirect URIs in Google Cloud Console.
  */
-export function startOAuthRedirectFlow(options?: {
+function startOAuthRedirectFlow(options?: {
   prompt?: OAuthPrompt;
   loginHint?: string;
   silent?: boolean;

@@ -76,7 +76,7 @@ import {
 const HAIRLINE_CARD_SHADOW =
   '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
 
-export interface OrderDetailLifecycleGroups {
+interface OrderDetailLifecycleGroups {
   shipmentMap: Map<string, ShipmentRecord>;
   shipmentIndexMap: Map<string, number>;
   unshippedItems: ItemRecord[];
@@ -218,7 +218,7 @@ export function deriveOrderDetailLifecycle(
   };
 }
 
-export interface OrderDetailSheetProps {
+interface OrderDetailSheetProps {
   nowMs?: number;
 }
 

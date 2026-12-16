@@ -59,7 +59,7 @@ const SETTLED_PREFIX_STYLE: FlatTagStyle = {
 
 const DELIVERED_PREFIX_STYLE: FlatTagStyle = COMPLETED_OUTCOME_STYLES.keep_all;
 
-export interface OrderStatusTagDescriptor {
+interface OrderStatusTagDescriptor {
   label: string;
   style: FlatTagStyle;
 }

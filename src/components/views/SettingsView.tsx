@@ -20,11 +20,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { EntityType } from '../../types/domain';
-import { isIosStandalonePwa } from '../../lib/google/auth';
-import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
 import { countReconciliationIssuesByType } from '../../lib/google/schema';
+import { isIosStandalonePwa } from '../../lib/platform';
 import { getTotalCachedUnsyncedCountForAccount } from '../../lib/snapshotCache';
-import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
+import {
+  getDriveFolderUrl,
+  getSpreadsheetEditUrl,
+  getWorkspaceDisplayName,
+} from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { DatabaseInspector } from '../workspace/DatabaseInspector';
@@ -38,9 +41,9 @@ import { WorkspaceInfoModal } from '../workspace/WorkspaceInfoModal';
 import { EntitiesManagerPanel } from './EntitiesManagerPanel';
 import { StatsPanel } from './StatsPanel';
 
-export type SettingsSubPage = 'main' | 'entities' | 'stats' | 'inspector' | 'guide';
+type SettingsSubPage = 'main' | 'entities' | 'stats' | 'inspector' | 'guide';
 
-export interface SettingsViewSessionState {
+interface SettingsViewSessionState {
   subPage: SettingsSubPage;
 }
 
@@ -73,7 +76,7 @@ export function resetSettingsViewSessionState(workspaceId?: string): void {
   }
 }
 
-export interface SettingsViewProps {
+interface SettingsViewProps {
   /** Optional initial sub-page (overrides persisted session state when explicitly provided). */
   initialSubPage?: SettingsSubPage;
   /** Optional initial category when opening the Entities sub-page. */

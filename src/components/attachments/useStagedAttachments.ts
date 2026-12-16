@@ -38,7 +38,7 @@ export interface RejectedFileSummary {
   tooLargeCount: number;
 }
 
-export interface FilteredIncomingFiles {
+interface FilteredIncomingFiles {
   accepted: File[];
   rejectedUnsupportedCount: number;
   rejectedTooLargeCount: number;
@@ -206,7 +206,7 @@ function safeRevokeUrl(url: string | undefined): void {
   }
 }
 
-export function revokeStagedDraftUrls(drafts: readonly StagedAttachmentDraft[]): void {
+function revokeStagedDraftUrls(drafts: readonly StagedAttachmentDraft[]): void {
   for (const draft of drafts) {
     safeRevokeUrl(draft.previewUrl);
   }

@@ -10,7 +10,7 @@ import {
 import { DEFAULT_DB_FOLDER_NAME } from '../../lib/google/config';
 import { useI18n } from '../../i18n';
 
-export interface FolderStructurePreviewProps {
+interface FolderStructurePreviewProps {
   folderName: string;
   parentPathLabel: string;
   includeReadme: boolean;

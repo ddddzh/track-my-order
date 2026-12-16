@@ -9,9 +9,11 @@ import {
   consumePendingWorkspaceLink,
   decodeWorkspaceToken,
   encodeWorkspaceToken,
+  getDriveFolderUrl,
   getLastWorkspaceLink,
   getPrimaryResourceInfo,
   getShareTargetPlan,
+  getSpreadsheetEditUrl,
   getWorkspaceDisplayName,
   getWorkspaceLocationText,
   getWorkspaceResourceLinks,
@@ -25,6 +27,7 @@ import {
   type WorkspaceLinkParams,
 } from '../workspaceUrl';
 import { getSavedApplicationsFolder, saveApplicationsFolder } from '../google/config';
+import { isIosStandalonePwa } from '../platform';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -582,5 +585,37 @@ describe('share, permission request, and README message builders', () => {
     expect(readme).toContain('README.txt');
     expect(readme).toContain('Moving or renaming');
     expect(readme).toContain('移动或重命名');
+  });
+
+  it('builds encoded Drive folder & Spreadsheet edit URLs and detects iOS standalone PWA cleanly', () => {
+    expect(getDriveFolderUrl('fld_123/abc')).toBe(
+      'https://drive.google.com/drive/folders/fld_123%2Fabc',
+    );
+    expect(getSpreadsheetEditUrl('sht_456')).toBe(
+      'https://docs.google.com/spreadsheets/d/sht_456/edit',
+    );
+
+    const origWindow = globalThis.window;
+    const origNavigator = globalThis.navigator;
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        value: { matchMedia: () => ({ matches: true }) },
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5 },
+        configurable: true,
+      });
+      expect(isIosStandalonePwa()).toBe(true);
+
+      Object.defineProperty(globalThis, 'window', {
+        value: { matchMedia: () => ({ matches: false }) },
+        configurable: true,
+      });
+      expect(isIosStandalonePwa()).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
+      Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
+    }
   });
 });

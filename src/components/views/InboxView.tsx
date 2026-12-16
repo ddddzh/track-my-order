@@ -53,7 +53,7 @@ import { ReturnTransitionSheet } from '../forms/ReturnTransitionSheet';
 import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
 import { ReturnFormSheet } from '../forms/ReturnFormSheet';
 
-export interface InboxViewSessionState {
+interface InboxViewSessionState {
   collapsedSections: Partial<Record<InboxSectionKey, boolean>>;
   inTransitExpanded: boolean;
 }
@@ -73,7 +73,7 @@ export function getInboxViewSessionState(workspaceId: string): InboxViewSessionS
 }
 
 /** Merges a partial patch into a workspace's persisted InboxView session state. */
-export function setInboxViewSessionState(
+function setInboxViewSessionState(
   workspaceId: string,
   patch: Partial<InboxViewSessionState>,
 ): InboxViewSessionState {
@@ -126,7 +126,7 @@ export function resetInboxViewSessionState(workspaceId?: string): void {
   }
 }
 
-export interface InboxViewProps {
+interface InboxViewProps {
   /** Optional initial collapsed map for Inbox sections (overrides persisted session state when explicitly provided). */
   initialCollapsedSections?: Partial<Record<InboxSectionKey, boolean>>;
   /** Optional initial expanded state for In Transit >5 fold (overrides persisted session state when explicitly provided). */
@@ -135,13 +135,13 @@ export interface InboxViewProps {
   nowMs?: number;
 }
 
-export interface InboxRowTracking {
+interface InboxRowTracking {
   carrier: string;
   trackingNumber: string;
   trackingUrl: string;
 }
 
-export type InboxActionEffect =
+type InboxActionEffect =
   | { type: 'keep_all'; itemIds: string[] }
   | { type: 'create_return'; order: OrderRecord; preselectedItemIds: string[] }
   | { type: 'create_shipment'; orderId: string; preselectedItemIds: string[] }
@@ -170,7 +170,7 @@ export type InboxActionEffect =
       orderTitle: string;
     };
 
-export interface InboxActionDescriptor {
+interface InboxActionDescriptor {
   label: string;
   tooltip: string;
   tone: QuickActionTone;
@@ -302,7 +302,7 @@ export function resolveReturnScopedUnitChips(
 }
 
 /** Resolves the pure-text `B5-4` quick action for a forward shipment (`Unshipped` / `In Transit`). */
-export function resolveShipmentQuickAction(
+function resolveShipmentQuickAction(
   shipment: ShipmentRecord,
   orderTitle: string,
   locale?: Locale,
@@ -328,7 +328,7 @@ export function resolveShipmentQuickAction(
 }
 
 /** Resolves the pure-text `B5-4` quick action for an active `ReturnRecord` (`Return Drop-off` / `Return Processing` / `Expiring Soon`). */
-export function resolveReturnQuickAction(
+function resolveReturnQuickAction(
   order: OrderRecord,
   ret: ReturnRecord,
   orderTitle: string,

@@ -1,4 +1,4 @@
-export interface ResolvedTracking {
+interface ResolvedTracking {
   carrier: string;
   trackingNumber: string;
   url: string | null;
@@ -78,7 +78,7 @@ export function detectCarrier(trackingNumber: string, trackingUrl?: string): str
   return '';
 }
 
-export function synthesizeTrackingUrl(carrier: string, trackingNumber: string): string | null {
+function synthesizeTrackingUrl(carrier: string, trackingNumber: string): string | null {
   const num = cleanPlaceholder(trackingNumber).replace(/\s+/g, '');
   if (!num) return null;
 

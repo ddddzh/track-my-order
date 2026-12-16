@@ -804,7 +804,7 @@ function computeFkBackfillForSnapshot(
  * Collects unique merchants, carriers, and payment cards from records + legacy `_Meta.saved_*`,
  * allocates deterministic hash IDs with collision guard, and prepares targeted FK backfill patches.
  */
-export function buildLegacyEntitiesMigrationPlan(
+function buildLegacyEntitiesMigrationPlan(
   snapshot: DatabaseSnapshot,
   timestamp = nowIso(),
 ): {
@@ -1044,7 +1044,7 @@ export async function deduplicateEntitiesInSheet(
  * 3. Backfills `merchant_id`, `payment_card_id`, `carrier_id` using targeted cell updates (strict columns).
  * 4. Patches ONLY `_Meta.schema_version` & `updated_at` (leaving legacy `_Meta.saved_*` frozen).
  */
-export async function migrateLegacySnapshotToEntities(
+async function migrateLegacySnapshotToEntities(
   spreadsheetId: string,
   currentSnapshot: DatabaseSnapshot,
 ): Promise<DatabaseSnapshot> {
@@ -2332,25 +2332,6 @@ export async function persistShipmentStatusChangeWithEntities(
   };
 }
 
-/**
- * Backward-compatible shipment status transition wrapper (never silently creates & drops entities).
- */
-export async function persistShipmentStatusChange(
-  workspace: WorkspaceDescriptor,
-  shipment: ShipmentRecord,
-  nextStatus: ShipmentStatus,
-  dateOrOptions?: string | ShipmentStatusTransitionOptions,
-): Promise<ShipmentRecord> {
-  const res = await executeShipmentStatusChange(
-    workspace,
-    shipment,
-    nextStatus,
-    dateOrOptions,
-    undefined,
-  );
-  return res.shipment;
-}
-
 export async function persistUpdateShipment(
   workspace: WorkspaceDescriptor,
   existing: ShipmentRecord,
@@ -2792,19 +2773,6 @@ export async function persistReturnStatusChangeWithEntities(
     createdEntities: res.createdEntities,
     nextMeta: res.nextMeta ?? currentSnapshot.meta,
   };
-}
-
-/**
- * Backward-compatible return status transition wrapper (never silently creates & drops entities).
- */
-export async function persistReturnStatusChange(
-  workspace: WorkspaceDescriptor,
-  ret: ReturnRecord,
-  nextStatus: ReturnStatus,
-  options?: ReturnStatusTransitionOptions,
-): Promise<ReturnRecord> {
-  const res = await executeReturnStatusChange(workspace, ret, nextStatus, options, undefined);
-  return res.ret;
 }
 
 export type ReturnUpdatePatch = Partial<
@@ -3341,7 +3309,7 @@ export interface UploadAttachmentItemInput {
   dateStr?: string;
 }
 
-export interface BatchAttachmentUploadResult {
+interface BatchAttachmentUploadResult {
   uploaded: AttachmentRecord[];
   uploadedDraftIds: string[];
   queuedCount?: number;
@@ -3639,60 +3607,6 @@ export async function persistUploadOrderAttachments(
   }
 
   return { uploaded, uploadedDraftIds, failed, updatedOrder, updatedMeta };
-}
-
-export async function persistUploadOrderAttachment(
-  workspace: WorkspaceDescriptor,
-  meta: DatabaseMeta,
-  order: OrderRecord,
-  options: {
-    file: File;
-    precompressedFile?: File;
-    targetType: AttachmentTargetType;
-    targetId: string;
-    category: AttachmentCategory;
-    uploadedBy: string;
-    notes?: string;
-    dateStr?: string;
-    overrideAttachmentsRootId?: string;
-    snapshot?: DatabaseSnapshot;
-  },
-): Promise<{
-  attachment: AttachmentRecord;
-  updatedOrder?: OrderRecord;
-  updatedMeta?: DatabaseMeta;
-}> {
-  const res = await persistUploadOrderAttachments(
-    workspace,
-    meta,
-    order,
-    [
-      {
-        file: options.file,
-        precompressedFile: options.precompressedFile,
-        targetType: options.targetType,
-        targetId: options.targetId,
-        category: options.category,
-        notes: options.notes,
-        dateStr: options.dateStr,
-      },
-    ],
-    {
-      uploadedBy: options.uploadedBy,
-      overrideAttachmentsRootId: options.overrideAttachmentsRootId,
-      snapshot: options.snapshot,
-    },
-  );
-
-  if (res.uploaded.length === 0) {
-    throw new Error(res.failed[0]?.reason || 'Failed to upload attachment.');
-  }
-
-  return {
-    attachment: res.uploaded[0],
-    updatedOrder: res.updatedOrder,
-    updatedMeta: res.updatedMeta,
-  };
 }
 
 export interface AttachmentUpdatePatch {

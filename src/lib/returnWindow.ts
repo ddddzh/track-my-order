@@ -11,7 +11,7 @@ export type ReturnWindowUrgency = 'none' | 'pending_anchor' | 'normal' | 'urgent
  */
 export type S5aTier = 'plenty' | 'urgent' | 'expired';
 
-export type ReturnCountdownTier = 'none' | 'pending_anchor' | S5aTier;
+type ReturnCountdownTier = 'none' | 'pending_anchor' | S5aTier;
 
 export interface ReturnWindowInfo {
   hasWindow: boolean;
@@ -45,7 +45,7 @@ export interface S5aCountdownDisplay {
   summaryText: string;
 }
 
-export function getReturnAnchorLabel(anchor: ReturnWindowAnchor, locale?: Locale): string {
+function getReturnAnchorLabel(anchor: ReturnWindowAnchor, locale?: Locale): string {
   const rw = getDict(locale).returnWindow;
   if (anchor === 'order') return rw.anchorOrder;
   if (anchor === 'shipment') return rw.anchorShipment;

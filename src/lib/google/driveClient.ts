@@ -137,27 +137,6 @@ export async function createSpreadsheetInFolder(
 }
 
 /**
- * Creates a top-level Drive folder (used for Picker-free quick creation on iOS Safari PWA).
- */
-export async function createRootFolder(folderName: string): Promise<DriveFileMeta> {
-  return driveFetch<DriveFileMeta>(
-    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink,parents`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: folderName,
-        mimeType: FOLDER_MIME_TYPE,
-        appProperties: {
-          [APP_PROPERTY_KEY]: APP_PROPERTY_VALUE,
-          [APP_ROLE_KEY]: APP_ROLE_WORKSPACE_ROOT,
-        },
-      }),
-    },
-  );
-}
-
-/**
  * Creates a subfolder (e.g. `attachments`, `images`, workspace root, or per-order subfolder)
  * inside a parent Drive folder.
  */
@@ -702,7 +681,7 @@ export async function uploadFileToFolder(
   );
 }
 
-export interface DriveThumbnailBytesResult {
+interface DriveThumbnailBytesResult {
   buffer: ArrayBuffer | null;
   mimeType: string;
   status?: number;
@@ -739,14 +718,8 @@ export async function fetchDriveThumbnailBytesPassively(
   }
 }
 
+export { getDriveFolderUrl, getSpreadsheetEditUrl } from '../workspaceUrl';
+
 export function getDrivePreviewUrl(fileId: string): string {
   return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
-}
-
-export function getDriveFolderUrl(folderId: string): string {
-  return `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
-}
-
-export function getSpreadsheetEditUrl(spreadsheetId: string): string {
-  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/edit`;
 }

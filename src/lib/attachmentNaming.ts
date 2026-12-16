@@ -26,7 +26,7 @@ function lowercaseAsciiOnly(input: string): string {
  *   remain unambiguous structural delimiters in folder & file names.
  * - Slices safely by Unicode code points so surrogate pairs are never corrupted.
  */
-export function sanitizeDeterministicSegment(
+function sanitizeDeterministicSegment(
   raw: string | undefined,
   options: {
     maxLength: number;
@@ -65,7 +65,7 @@ export function sanitizeDeterministicSegment(
  * Resolves a fixed 10-character ISO date prefix (`YYYY-MM-DD`) for deterministic
  * chronological sorting in Google Drive. Never uses `'undated'` (which sorts under 'u').
  */
-export function resolveOrderDatePrefix(
+function resolveOrderDatePrefix(
   order: Pick<OrderRecord, 'order_date' | 'created_at'>,
 ): string {
   const orderDateMatch = (order.order_date ?? '').trim().match(ISO_DATE_PREFIX_RE);
@@ -143,7 +143,7 @@ export function buildOrderAttachmentsFolderName(
   return `${datePart}_${merchantSlug}__${shortOrderId}`;
 }
 
-export function extractShortAttachmentId(attachmentId: string | undefined): string {
+function extractShortAttachmentId(attachmentId: string | undefined): string {
   const raw = (attachmentId ?? '').trim();
   if (!raw) return 'file';
 

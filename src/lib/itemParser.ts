@@ -1,4 +1,4 @@
-export interface ParsedSizeToken {
+interface ParsedSizeToken {
   size: string;
   quantity: number;
 }

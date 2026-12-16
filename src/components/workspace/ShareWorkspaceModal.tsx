@@ -18,21 +18,20 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  createDrivePermission,
-  deleteDrivePermission,
-  DriveApiError,
-  listDrivePermissions,
-  updateDrivePermissionRole,
-  type DrivePermission,
-} from '../../lib/google/driveClient';
-import { syncCompanionFolderPermissions } from '../../lib/google/shareSync';
-import {
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
   buildWorkspaceLinkParams,
   getShareTargetPlan,
   type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
+import {
+  grantWorkspaceAccessBatch,
+  isInheritedWorkspacePermissionError,
+  listWorkspacePermissions,
+  revokeWorkspaceMemberAccess,
+  updateWorkspaceMemberRole,
+  type DrivePermission,
+} from '../../services/workspaceShareService';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
@@ -200,7 +199,7 @@ export function ShareWorkspaceModal() {
     setPermissionsUnavailable(false);
     setMemberActionError(null);
     try {
-      const list = await listDrivePermissions(shareTargetId);
+      const list = await listWorkspacePermissions(shareTargetId);
       setPermissions(list);
     } catch {
       setPermissions([]);
@@ -222,7 +221,7 @@ export function ShareWorkspaceModal() {
     setPermissionsUnavailable(false);
     setMemberActionError(null);
 
-    listDrivePermissions(shareTargetId)
+    listWorkspacePermissions(shareTargetId)
       .then((list) => {
         if (cancelled) return;
         setPermissions(list);
@@ -304,44 +303,24 @@ export function ShareWorkspaceModal() {
     setInviteSuccess(null);
     setInviteError(null);
 
-    const succeeded: string[] = [];
-    const failedEmails: string[] = [];
-    const errorMessages: string[] = [];
-    const companionWarnings: string[] = [];
     const expectedParentFolderId =
       targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-
-    for (const email of parsedEmailResult.valid) {
-      try {
-        await createDrivePermission(shareTargetId, {
-          emailAddress: email,
-          role,
-          sendNotificationEmail,
-          emailMessage: inviteMessage,
-        });
-        // R1 + S1 + S2: For non-dedicated flat DBs, verify and grant matching access to app-owned
-        // images/ & attachments/ subfolders; surface any sync failure instead of swallowing it.
-        if (sharePlan.targetType === 'sheet' && sharePlan.companionFolderIds.length > 0) {
-          const syncRes = await syncCompanionFolderPermissions({
-            action: 'grant',
-            companionFolderIds: sharePlan.companionFolderIds,
-            emailAddress: email,
-            role,
-            expectedParentFolderId,
-          });
-          if (syncRes.failedFolders.length > 0) {
-            companionWarnings.push(
-              fmt(dict.shareModal.companionSyncWarnGrant, { email }),
-            );
-          }
-        }
-        succeeded.push(email);
-      } catch (err) {
-        failedEmails.push(email);
-        const msg = err instanceof Error ? err.message : String(err);
-        errorMessages.push(`${email}: ${msg}`);
-      }
-    }
+    const {
+      succeeded,
+      failedEmails,
+      errorMessages,
+      companionFailedEmails,
+    } = await grantWorkspaceAccessBatch({
+      sharePlan,
+      emails: parsedEmailResult.valid,
+      role,
+      sendNotificationEmail,
+      emailMessage: inviteMessage,
+      expectedParentFolderId,
+    });
+    const companionWarnings = companionFailedEmails.map((email) =>
+      fmt(dict.shareModal.companionSyncWarnGrant, { email }),
+    );
 
     if (succeeded.length > 0) {
       const roleLabel =
@@ -366,10 +345,7 @@ export function ShareWorkspaceModal() {
 
   const formatMemberActionError = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err);
-    if (
-      (err instanceof DriveApiError && err.status === 403) ||
-      /inherited|cannotModifyInherited/i.test(raw)
-    ) {
+    if (isInheritedWorkspacePermissionError(err)) {
       return `${dict.shareModal.inheritedActionError} (${raw})`;
     }
     return raw;
@@ -380,28 +356,20 @@ export function ShareWorkspaceModal() {
     setBusyPermissionId(perm.id);
     setMemberActionError(null);
     try {
-      const updated = await updateDrivePermissionRole(shareTargetId, perm.id, nextRole);
+      const expectedParentFolderId =
+        targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
+      const { updatedPermission, companionSyncFailed } = await updateWorkspaceMemberRole({
+        sharePlan,
+        permissionId: perm.id,
+        emailAddress: perm.emailAddress,
+        nextRole,
+        expectedParentFolderId,
+      });
       setPermissions((prev) =>
-        prev.map((item) => (item.id === perm.id ? { ...item, ...updated } : item)),
+        prev.map((item) => (item.id === perm.id ? { ...item, ...updatedPermission } : item)),
       );
-      // R1: Synchronize role changes to companion images/ & attachments/ subfolders on flat DBs
-      if (
-        sharePlan.targetType === 'sheet' &&
-        sharePlan.companionFolderIds.length > 0 &&
-        perm.emailAddress
-      ) {
-        const expectedParentFolderId =
-          targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-        const syncRes = await syncCompanionFolderPermissions({
-          action: 'update',
-          companionFolderIds: sharePlan.companionFolderIds,
-          emailAddress: perm.emailAddress,
-          role: nextRole,
-          expectedParentFolderId,
-        });
-        if (syncRes.failedFolders.length > 0) {
-          setMemberActionError(dict.shareModal.companionSyncWarnMutate);
-        }
+      if (companionSyncFailed) {
+        setMemberActionError(dict.shareModal.companionSyncWarnMutate);
       }
     } catch (err) {
       setMemberActionError(formatMemberActionError(err));
@@ -415,26 +383,18 @@ export function ShareWorkspaceModal() {
     setBusyPermissionId(perm.id);
     setMemberActionError(null);
     try {
-      await deleteDrivePermission(shareTargetId, perm.id);
+      const expectedParentFolderId =
+        targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
+      const { companionSyncFailed } = await revokeWorkspaceMemberAccess({
+        sharePlan,
+        permissionId: perm.id,
+        emailAddress: perm.emailAddress,
+        expectedParentFolderId,
+      });
       setPermissions((prev) => prev.filter((item) => item.id !== perm.id));
       setConfirmRemoveId(null);
-      // R1: Revoke access on companion images/ & attachments/ subfolders too so invoices/receipts aren't left exposed
-      if (
-        sharePlan.targetType === 'sheet' &&
-        sharePlan.companionFolderIds.length > 0 &&
-        perm.emailAddress
-      ) {
-        const expectedParentFolderId =
-          targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-        const syncRes = await syncCompanionFolderPermissions({
-          action: 'remove',
-          companionFolderIds: sharePlan.companionFolderIds,
-          emailAddress: perm.emailAddress,
-          expectedParentFolderId,
-        });
-        if (syncRes.failedFolders.length > 0) {
-          setMemberActionError(dict.shareModal.companionSyncWarnMutate);
-        }
+      if (companionSyncFailed) {
+        setMemberActionError(dict.shareModal.companionSyncWarnMutate);
       }
     } catch (err) {
       setMemberActionError(formatMemberActionError(err));

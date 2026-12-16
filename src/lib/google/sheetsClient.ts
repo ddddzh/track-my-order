@@ -1,15 +1,10 @@
 import type {
   AnySheetTabName,
-  AttachmentRecord,
   CoreSheetTabName,
   DatabaseMeta,
   DatabaseSnapshot,
   EntityRecord,
-  ItemRecord,
-  OrderRecord,
-  ReturnRecord,
   SheetRowIndexMap,
-  ShipmentRecord,
 } from '../../types/domain';
 import { getValidAccessToken, invalidateCachedToken } from './auth';
 import {
@@ -22,14 +17,8 @@ import {
   parseFullDatabaseRanges,
   PLAIN_TEXT_COLUMNS,
   PRIMARY_KEY_COLUMN,
-  serializeAttachmentRow,
-  serializeEntityRow,
-  serializeItemRow,
   serializeMetaToRows,
-  serializeOrderRow,
   serializeRecordForHeaders,
-  serializeReturnRow,
-  serializeShipmentRow,
   SHEET_HEADERS,
   validateCoreSheetHeaderPrefixes,
   type CoreHeaderValidationResult,
@@ -52,7 +41,7 @@ export class SheetsApiError extends Error {
   }
 }
 
-export interface SpreadsheetMetaResponse {
+interface SpreadsheetMetaResponse {
   spreadsheetId: string;
   properties?: { title?: string };
   sheets?: Array<{
@@ -70,7 +59,7 @@ export interface CellPatchById {
   cells: Record<string, SheetCellValue>;
 }
 
-export interface LiveTabLayout {
+interface LiveTabLayout {
   headers: string[];
   headerIndex: Map<string, number>;
   rowById: Record<string, number>;
@@ -144,13 +133,6 @@ export function hasAllCoreSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
 }
 
 /**
- * Backward-compatible alias for `hasAllCoreSchemaTabs`.
- */
-export function hasAllSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
-  return hasAllCoreSchemaTabs(meta);
-}
-
-/**
  * Checks whether the optional Schema v1.5 `Entities` tab is present in the spreadsheet.
  */
 export function hasEntitiesTab(meta: SpreadsheetMetaResponse): boolean {
@@ -180,7 +162,7 @@ export async function fetchCoreTabHeaders(
   return out;
 }
 
-export async function fetchTabHeaders(
+async function fetchTabHeaders(
   spreadsheetId: string,
   tab: AnySheetTabName,
 ): Promise<string[]> {
@@ -806,7 +788,7 @@ export async function fetchFullDatabase(
  * Uses a single `values:batchGet` (`1:1` + `A:A`) when the primary key is in Column A,
  * and falls back to reading the relocated primary-key column if the user reordered columns in Sheets.
  */
-export async function fetchLiveTabLayout(
+async function fetchLiveTabLayout(
   spreadsheetId: string,
   tab: DataTabName,
 ): Promise<LiveTabLayout> {
@@ -861,18 +843,6 @@ export async function fetchLiveTabLayout(
 }
 
 /**
- * Reads the live primary-key column of a tab to verify / rebuild the live row index map.
- * Protects against row-index drift and column reordering in Google Sheets UI.
- */
-export async function fetchLiveIdRowMap(
-  spreadsheetId: string,
-  tab: DataTabName,
-): Promise<Record<string, number>> {
-  const layout = await fetchLiveTabLayout(spreadsheetId, tab);
-  return layout.rowById;
-}
-
-/**
  * Appends new records mapped dynamically by live Row 1 header names (`valueInputOption=RAW`).
  * Preserves any user custom trailing/interleaved columns by emitting `''` for non-schema columns.
  */
@@ -903,29 +873,6 @@ export async function appendRecordsRaw(
       body: JSON.stringify({ values: rows }),
     },
   );
-}
-
-/**
- * Backward-compatible positional append helper that converts `SHEET_HEADERS[tab]` arrays
- * into header-mapped records so live column ordering and custom columns are still respected.
- */
-export async function appendRowsRaw(
-  spreadsheetId: string,
-  tab: DataTabName,
-  rows: SheetCellValue[][],
-): Promise<void> {
-  if (rows.length === 0) return;
-  const schemaHeaders = SHEET_HEADERS[tab];
-  const mappedRecords = rows.map((row) => {
-    const rec: Record<string, SheetCellValue> = {};
-    schemaHeaders.forEach((colName, idx) => {
-      if (idx < row.length) {
-        rec[colName] = row[idx];
-      }
-    });
-    return rec;
-  });
-  await appendRecordsRaw(spreadsheetId, tab, mappedRecords);
 }
 
 /**
@@ -1042,35 +989,9 @@ export async function updateCellsByIdRaw(
 }
 
 /**
- * Backward-compatible row update helper that maps positional `SHEET_HEADERS[tab]` values
- * by column name through `updateCellsByIdRaw` so custom columns are never clobbered.
- */
-export async function updateRowsByIdRaw(
-  spreadsheetId: string,
-  updates: Array<{ tab: DataTabName; id: string; values: SheetCellValue[] }>,
-): Promise<void> {
-  if (updates.length === 0) return;
-  const cellUpdates: CellPatchById[] = updates.map((u) => {
-    const schemaHeaders = SHEET_HEADERS[u.tab];
-    const cells: Record<string, SheetCellValue> = {};
-    schemaHeaders.forEach((colName, idx) => {
-      if (idx < u.values.length) {
-        cells[colName] = u.values[idx];
-      }
-    });
-    return {
-      tab: u.tab,
-      id: u.id,
-      cells,
-    };
-  });
-  await updateCellsByIdRaw(spreadsheetId, cellUpdates);
-}
-
-/**
  * Deletes specific 1-based sheet row numbers (>= 2) in descending order inside one `spreadsheets.batchUpdate`.
  */
-export async function deleteRowNumbers(
+async function deleteRowNumbers(
   spreadsheetId: string,
   tab: DataTabName,
   rowNumbers: number[],
@@ -1271,32 +1192,3 @@ export async function patchMetaKeysRaw(
     },
   );
 }
-
-export async function writeMetaRaw(spreadsheetId: string, meta: DatabaseMeta): Promise<void> {
-  const rows = serializeMetaToRows(meta);
-  await sheetsFetch(
-    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        valueInputOption: 'RAW',
-        data: [
-          {
-            range: `_Meta!A1:B${rows.length}`,
-            values: rows,
-          },
-        ],
-      }),
-    },
-  );
-}
-
-export const rowSerializers = {
-  Orders: serializeOrderRow as (record: OrderRecord) => SheetCellValue[],
-  Items: serializeItemRow as (record: ItemRecord) => SheetCellValue[],
-  Shipments: serializeShipmentRow as (record: ShipmentRecord) => SheetCellValue[],
-  Returns: serializeReturnRow as (record: ReturnRecord) => SheetCellValue[],
-  Attachments: serializeAttachmentRow as (record: AttachmentRecord) => SheetCellValue[],
-  Entities: serializeEntityRow as (record: EntityRecord) => SheetCellValue[],
-};

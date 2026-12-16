@@ -35,9 +35,9 @@ import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
 import { ReturnCountdownS5a } from '../ui/ReturnCountdownS5a';
 import { InteractiveRow, RowChevronU2b } from '../ui/RowChevronU2b';
 
-export type OrdersSubView = 'main' | 'archive';
+type OrdersSubView = 'main' | 'archive';
 
-export interface OrdersViewSessionState {
+interface OrdersViewSessionState {
   subView: OrdersSubView;
   query: string;
   archiveQuery: string;
@@ -88,7 +88,7 @@ export function resetOrdersViewSessionState(workspaceId?: string): void {
   }
 }
 
-export interface OrdersViewProps {
+interface OrdersViewProps {
   /** Optional initial sub-view (overrides persisted session state when explicitly provided). */
   initialSubView?: OrdersSubView;
   /** Optional initial search query for main Orders view. */
@@ -103,7 +103,7 @@ export interface OrdersViewProps {
   nowMs?: number;
 }
 
-export interface OrderRowTrackingInfo {
+interface OrderRowTrackingInfo {
   carrier: string;
   trackingNumber: string;
   trackingUrl: string;

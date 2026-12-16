@@ -193,7 +193,7 @@ export function clearAllAttachmentPreviewCaches(): void {
   inaccessibleDriveMediaIds.clear();
 }
 
-export function getDriveThumbnailFallbackUrl(
+function getDriveThumbnailFallbackUrl(
   driveFileId: string,
   size: 'thumb' | 'full' = 'full',
 ): string {

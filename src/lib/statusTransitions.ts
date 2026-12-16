@@ -1,6 +1,6 @@
 import type { ReturnRecord, ReturnStatus, ShipmentStatus } from '../types/domain';
 
-export interface ShipmentNextAction {
+interface ShipmentNextAction {
   nextStatus: ShipmentStatus;
   labelKey: 'markShipped' | 'markDelivered';
   requiresDialog: true;
@@ -25,7 +25,7 @@ export type ReturnTransitionDialogKind =
   | 'in_store_completed'
   | 'refunded';
 
-export interface ReturnNextAction {
+interface ReturnNextAction {
   nextStatus: ReturnStatus;
   labelKey:
     | 'markRequested'

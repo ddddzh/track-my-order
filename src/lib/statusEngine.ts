@@ -7,7 +7,6 @@ import type {
   ReturnRecord,
   ReturnStatus,
   ShipmentRecord,
-  ShipmentStatus,
 } from '../types/domain';
 import { fmt, getDict, type Locale } from '../i18n';
 import {
@@ -29,15 +28,7 @@ import type { StepperPaletteKey, UnitBreakdownKind } from './stageStyles';
 
 export { needsReturnAction };
 
-export function getShipmentStatusLabel(status: ShipmentStatus, locale?: Locale): string {
-  return getDict(locale).status.shipment[status];
-}
-
-export function getReturnStatusLabel(status: ReturnStatus, locale?: Locale): string {
-  return getDict(locale).status.returnStatus[status];
-}
-
-export const MAIL_RETURN_STEPS: ReturnStatus[] = [
+const MAIL_RETURN_STEPS: ReturnStatus[] = [
   'pending',
   'requested',
   'packed',
@@ -47,7 +38,7 @@ export const MAIL_RETURN_STEPS: ReturnStatus[] = [
   'refunded',
 ];
 
-export const IN_STORE_RETURN_STEPS: ReturnStatus[] = [
+const IN_STORE_RETURN_STEPS: ReturnStatus[] = [
   'pending',
   'return_completed',
   'refunded',
@@ -451,7 +442,7 @@ export const ORDERS_SECTION_ORDER: readonly OrdersSectionKey[] = [
   'completed',
 ];
 
-export const ARCHIVE_CUTOFF_DAYS = 7;
+const ARCHIVE_CUTOFF_DAYS = 7;
 
 export type CompletedOutcome =
   | 'keep_all'
@@ -555,7 +546,7 @@ function latestIsoDate(candidates: readonly (string | undefined)[]): string {
  * Derives the canonical `YYYY-MM-DD` completion date for a settled order,
  * used by the 7-day archive cutoff and Archive `YYYY-MM` month grouping.
  */
-export function getOrderCompletedDate(
+function getOrderCompletedDate(
   order: OrderRecord,
   orderItems: readonly ItemRecord[],
   orderShipments: readonly ShipmentRecord[],
@@ -634,15 +625,7 @@ export function isCompletedOrderArchived(
   return ageDays > cutoffDays;
 }
 
-export function getArchiveMonthKey(completedDate: string, fallbackOrderDate?: string): string {
-  const primary = extractIsoDate(completedDate);
-  if (primary) return primary.slice(0, 7);
-  const fallback = extractIsoDate(fallbackOrderDate);
-  if (fallback) return fallback.slice(0, 7);
-  return 'undated';
-}
-
-export interface ArchiveMonthGroup<T> {
+interface ArchiveMonthGroup<T> {
   /** `YYYY-MM` sorted descending, or `'undated'` at the end */
   monthKey: string;
   entries: T[];
@@ -700,7 +683,7 @@ export type StepperStepKey =
   | 'processed'
   | 'pending_refund';
 
-export type StepperStepState = 'completed' | 'active' | 'future';
+type StepperStepState = 'completed' | 'active' | 'future';
 
 export interface MicroStepperStep {
   key: StepperStepKey;
@@ -987,7 +970,7 @@ export interface ClassifiedOrderEntry {
   cardGroup: ResolvedEntityGroup;
 }
 
-export interface OrdersViewClassification {
+interface OrdersViewClassification {
   sections: Record<OrdersSectionKey, ClassifiedOrderEntry[]>;
   archived: ClassifiedOrderEntry[];
   archivedByMonth: ArchiveMonthGroup<ClassifiedOrderEntry>[];
@@ -1148,7 +1131,7 @@ export const INBOX_SECTION_ORDER: readonly InboxSectionKey[] = [
 
 export const IN_TRANSIT_FOLD_LIMIT = 5;
 
-export interface FoldedListResult<T> {
+interface FoldedListResult<T> {
   visible: T[];
   hiddenCount: number;
   totalCount: number;
@@ -1257,7 +1240,7 @@ export interface InboxReturnProcessingEntry {
   cardGroup: ResolvedEntityGroup;
 }
 
-export interface InboxReturnProcessingCardGroup {
+interface InboxReturnProcessingCardGroup {
   groupKey: string;
   entityId: string;
   cardName: string;
@@ -1265,7 +1248,7 @@ export interface InboxReturnProcessingCardGroup {
   entries: InboxReturnProcessingEntry[];
 }
 
-export interface ActionInboxSections {
+interface ActionInboxSections {
   expiring_soon: InboxExpiringSoonEntry[];
   keep_or_return: InboxKeepOrReturnEntry[];
   return_dropoff: InboxReturnDropoffEntry[];
@@ -1274,7 +1257,7 @@ export interface ActionInboxSections {
   return_processing: InboxReturnProcessingCardGroup[];
 }
 
-export interface ActionInboxBuckets {
+interface ActionInboxBuckets {
   // Legacy fields preserved 100% for backward compatibility until Components 4–5 swap over
   returnWindowAlerts: Array<{
     order: OrderRecord;
@@ -1314,7 +1297,7 @@ function isItemDecidedOrBoundInReturn(
  * Returns true if a parcel has >= 1 bound item and ALL bound items already have
  * keep / return / cancelled decisions (or are bound in a ReturnRecord).
  */
-export function isShipmentFullyDecided(
+function isShipmentFullyDecided(
   boundItems: readonly ItemRecord[],
   returnById: ReadonlyMap<string, ReturnRecord>,
 ): boolean {
@@ -1329,7 +1312,7 @@ export function isShipmentFullyDecided(
  * counts each actionable task row once without double-counting `expiring_soon`
  * orders that are already represented in `keep_or_return` or `return_dropoff`.
  */
-export function computeInboxBadgeCount(
+function computeInboxBadgeCount(
   sections: Pick<
     ActionInboxSections,
     | 'expiring_soon'

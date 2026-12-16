@@ -6,13 +6,7 @@ import {
   type QuickActionTone,
 } from '../../lib/stageStyles';
 
-export {
-  QuickActionButtonB54,
-  type QuickActionButtonB54Props,
-  type QuickActionButtonLayout,
-} from './QuickActionButtonB54';
-
-export interface StatusActionPillProps {
+interface StatusActionPillProps {
   statusLabel?: string | null;
   actionLabel?: string | null;
   actionBg?: string;

@@ -36,8 +36,8 @@ import {
   DEFAULT_DB_FOLDER_NAME,
   getGoogleCredentials,
 } from '../../lib/google/config';
-import { isIosStandalonePwa } from '../../lib/google/auth';
 import { pickDriveFolder } from '../../lib/google/picker';
+import { isIosStandalonePwa } from '../../lib/platform';
 import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import { getTotalCachedUnsyncedCountForAccount } from '../../lib/snapshotCache';
 import {

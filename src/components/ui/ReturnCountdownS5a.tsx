@@ -8,7 +8,7 @@ import {
 import { S5A_COUNTDOWN_STYLES } from '../../lib/stageStyles';
 import { useI18n } from '../../i18n';
 
-export type ReturnCountdownS5aProps = (
+type ReturnCountdownS5aProps = (
   | {
       /** Pre-evaluated `S5aCountdownDisplay` from `evaluateS5aCountdown()` */
       countdown: S5aCountdownDisplay;

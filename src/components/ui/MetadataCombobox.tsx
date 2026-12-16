@@ -24,13 +24,13 @@ import { getEntityCandidates, normalizeEntityName } from '../../lib/google/schem
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
-export interface MetadataComboboxValue {
+interface MetadataComboboxValue {
   name: string;
   entityId: string;
   isStagedNew?: boolean;
 }
 
-export interface MetadataComboboxState {
+interface MetadataComboboxState {
   activeCandidates: EntityCandidate[];
   archivedCandidates: EntityCandidate[];
   topQuickPicks: EntityCandidate[];
@@ -121,7 +121,7 @@ export function computeMetadataComboboxState(
 }
 
 /** Matches a detected carrier string (e.g. "UPS") against active carrier catalog candidates. */
-export function matchActiveCarrierCandidate(
+function matchActiveCarrierCandidate(
   carrierName: string,
   candidates: readonly EntityCandidate[],
 ): EntityCandidate | null {
@@ -244,7 +244,7 @@ export function EntityTypeIcon({
   }
 }
 
-export interface MetadataComboboxProps {
+interface MetadataComboboxProps {
   entityType: EntityType;
   /** Current text value displayed in the input */
   value: string;

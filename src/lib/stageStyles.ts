@@ -1,7 +1,7 @@
 import type { ReturnStatus, ShipmentRecord, ShipmentStatus } from '../types/domain';
 import type { S5aTier } from './returnWindow';
 
-export interface StageSurfaceTheme {
+interface StageSurfaceTheme {
   cardBg: string;
   pillBg: string;
   pillText: string;
@@ -142,7 +142,7 @@ export type StepperPaletteKey =
   | 'return_processing_processed'
   | 'return_processing_pending_refund';
 
-export interface StepperStageStyle {
+interface StepperStageStyle {
   /** S2a active soft pastel fill (borderless flat status tag, zero drop shadow) */
   tagBg: string;
   /** S2a active deep semantic text */
@@ -192,10 +192,6 @@ export const STEPPER_STAGE_STYLES: Record<StepperPaletteKey, StepperStageStyle> 
   return_processing_pending_refund: makeStepperStyle('#E0E7FF', '#4338CA', '#4338CA', '#4338CA'),
 };
 
-export function getStepperStageStyle(key: StepperPaletteKey): StepperStageStyle {
-  return STEPPER_STAGE_STYLES[key];
-}
-
 export type CompletedOutcomeKey =
   | 'keep_all'
   | 'mail_return'
@@ -229,7 +225,7 @@ export type SectionHeaderTone =
   | 'needs_review'
   | 'empty';
 
-export interface SectionHeaderPillStyle {
+interface SectionHeaderPillStyle {
   bg: string;
   text: string;
   iconColor: string;
@@ -266,7 +262,7 @@ export type UnitBreakdownKind =
   | 'keep'
   | 'refunded';
 
-export interface UnitChipStyle {
+interface UnitChipStyle {
   bg: string;
   labelColor: string;
   countColor: string;
@@ -319,7 +315,7 @@ export const UNIT_CHIP_STYLES: Record<UnitBreakdownKind, UnitChipStyle> = {
 
 export type QuickActionTone = 'green' | 'blue' | 'purple' | 'indigo';
 
-export interface QuickActionButtonStyle {
+interface QuickActionButtonStyle {
   bg: string;
   hoverBg: string;
   color: string;
@@ -378,7 +374,7 @@ export function getReturnActionTone(status: ReturnStatus): QuickActionTone {
     : 'indigo';
 }
 
-export interface S5aCountdownStyle {
+interface S5aCountdownStyle {
   bg: string;
   text: string;
   iconColor: string;

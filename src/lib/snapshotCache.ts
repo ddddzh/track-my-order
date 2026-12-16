@@ -89,7 +89,6 @@ export {
 };
 
 export type {
-  CachedWorkspaceBundle,
   PendingDriveOp,
   QueuedPendingAttachment,
   WorkspaceSyncMeta,

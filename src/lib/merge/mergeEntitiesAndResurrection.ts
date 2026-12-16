@@ -30,7 +30,7 @@ export interface EntityTupleFinalizer {
   ): { display: string; id: string; raw: string };
 }
 
-export interface PhaseAOutput {
+interface PhaseAOutput {
   mergedEntities: EntityRecord[];
   finalizeEntityTuple: EntityTupleFinalizer;
   workingLocalOrders: OrderRecord[];

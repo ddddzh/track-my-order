@@ -10,10 +10,11 @@ import {
   Paperclip,
 } from 'lucide-react';
 import type { WorkspaceDescriptor } from '../../types/domain';
-import { getDriveFolderUrl, getSpreadsheetEditUrl } from '../../lib/google/driveClient';
 import {
   buildWorkspaceAppUrl,
   buildWorkspaceLinkParams,
+  getDriveFolderUrl,
+  getSpreadsheetEditUrl,
   getWorkspaceDisplayName,
   getWorkspaceLocationText,
 } from '../../lib/workspaceUrl';
@@ -21,7 +22,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 
-export interface WorkspaceInfoModalProps {
+interface WorkspaceInfoModalProps {
   workspace: WorkspaceDescriptor | null;
   onClose: () => void;
   onOpenWorkspace?: (ws: WorkspaceDescriptor) => void;

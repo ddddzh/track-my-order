@@ -3,7 +3,7 @@ import { Check, Copy, ExternalLink } from 'lucide-react';
 import { resolveTracking } from '../../lib/carrier';
 import { useI18n } from '../../i18n';
 
-export interface TrackingLinkWithCopyProps {
+interface TrackingLinkWithCopyProps {
   seq?: number | string;
   customLabel?: string;
   carrier?: string;

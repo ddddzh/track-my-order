@@ -69,8 +69,6 @@ export interface EntityCandidate {
   isLegacyFallback?: boolean;
 }
 
-export type ReconciliationIssueKind = 'unlinked' | 'mismatch';
-
 export interface ReconciliationRecordRef {
   tab: 'Orders' | 'Shipments' | 'Returns';
   recordId: string;

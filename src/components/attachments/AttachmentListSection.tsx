@@ -31,7 +31,7 @@ import {
   normalizeAttachmentCategory,
   sortAttachmentsByLifecycle,
 } from '../../lib/attachmentTags';
-import { getDriveFolderUrl } from '../../lib/google/driveClient';
+import { getDriveFolderUrl } from '../../lib/workspaceUrl';
 import { isPendingQueuedAttachment } from '../../store/useAppStore';
 import { useI18n } from '../../i18n';
 

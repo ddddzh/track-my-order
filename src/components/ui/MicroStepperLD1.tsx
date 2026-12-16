@@ -13,9 +13,9 @@ import {
 } from '../../lib/statusEngine';
 import { useI18n } from '../../i18n';
 
-export type MicroStepperSize = 'desktop' | 'mobile' | 'responsive';
+type MicroStepperSize = 'desktop' | 'mobile' | 'responsive';
 
-export interface MicroStepperLD1Props {
+interface MicroStepperLD1Props {
   descriptor: MicroStepperDescriptor;
   /**
    * Fixed-slot geometry mode:
@@ -208,7 +208,7 @@ const CHANNEL_STACK_ORDER: Record<StepperChannel, number> = {
   in_store_return: 2,
 };
 
-export interface MicroStepperStackLD1Props {
+interface MicroStepperStackLD1Props {
   steppers: readonly MicroStepperDescriptor[];
   size?: MicroStepperSize;
   className?: string;
@@ -248,7 +248,7 @@ export function MicroStepperStackLD1({
   );
 }
 
-export interface CompletedOutcomeTagProps {
+interface CompletedOutcomeTagProps {
   outcome: CompletedOutcomeKey;
   /** Optional custom label; defaults to localized `getCompletedOutcomeLabel(outcome, locale)`. */
   label?: string;

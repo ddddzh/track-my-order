@@ -312,6 +312,14 @@ export function buildWorkspaceLinkParams(
   };
 }
 
+export function getDriveFolderUrl(folderId: string): string {
+  return `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`;
+}
+
+export function getSpreadsheetEditUrl(spreadsheetId: string): string {
+  return `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/edit`;
+}
+
 /**
  * Determines the safe Drive ACL target(s) for sharing a workspace:
  * - Dedicated root folder DBs share the dedicated folder (inheriting to Sheet, images/, attachments/, README.txt).
@@ -336,7 +344,7 @@ export function getShareTargetPlan(
       primaryTargetId: dedicatedFolderId,
       targetType: 'folder',
       companionFolderIds: [],
-      driveUrl: `https://drive.google.com/drive/folders/${encodeURIComponent(dedicatedFolderId)}`,
+      driveUrl: getDriveFolderUrl(dedicatedFolderId),
     };
   }
 
@@ -352,7 +360,7 @@ export function getShareTargetPlan(
     primaryTargetId: ws.id,
     targetType: 'sheet',
     companionFolderIds,
-    driveUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(ws.id)}/edit`,
+    driveUrl: getSpreadsheetEditUrl(ws.id),
   };
 }
 
@@ -368,14 +376,14 @@ export function getPrimaryResourceInfo(params: WorkspaceLinkParams): {
   const folderId = params.folderId?.trim();
   if (folderId) {
     return {
-      url: `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`,
+      url: getDriveFolderUrl(folderId),
       resourceType: 'folder',
       resourceId: folderId,
     };
   }
   const sheetId = params.sheetId.trim();
   return {
-    url: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit`,
+    url: getSpreadsheetEditUrl(sheetId),
     resourceType: 'sheet',
     resourceId: sheetId,
   };
@@ -392,10 +400,8 @@ export function getWorkspaceResourceLinks(params: WorkspaceLinkParams): {
   const folderId = params.folderId?.trim();
   const sheetId = params.sheetId.trim();
   return {
-    folderUrl: folderId
-      ? `https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`
-      : null,
-    sheetUrl: `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/edit`,
+    folderUrl: folderId ? getDriveFolderUrl(folderId) : null,
+    sheetUrl: getSpreadsheetEditUrl(sheetId),
   };
 }
 

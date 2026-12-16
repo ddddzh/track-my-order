@@ -35,13 +35,13 @@ import { SectionHeaderA3 } from '../ui/SectionHeaderA3';
 import { SheetModal } from '../ui/SheetModal';
 import { EntityTypeIcon } from '../ui/MetadataCombobox';
 
-export const ENTITY_CATEGORY_ORDER: readonly EntityType[] = [
+const ENTITY_CATEGORY_ORDER: readonly EntityType[] = [
   'merchant',
   'carrier',
   'payment_card',
 ];
 
-export interface EntitiesManagerSessionState {
+interface EntitiesManagerSessionState {
   activeCategory: EntityType;
   archivedExpanded: Partial<Record<EntityType, boolean>>;
 }
@@ -85,14 +85,14 @@ export function resetEntitiesManagerSessionState(workspaceId?: string): void {
   }
 }
 
-export type EntityModalState =
+type EntityModalState =
   | { kind: 'add'; entityType: EntityType }
   | { kind: 'rename'; entity: EntityRecord }
   | { kind: 'merge'; source: EntityRecord }
   | { kind: 'unlink_remove'; entity: EntityRecord }
   | { kind: 'merge_unlinked'; issue: UnlinkedReconciliationIssue };
 
-export interface EntityDisplayRow {
+interface EntityDisplayRow {
   key: string;
   entity: EntityRecord | null;
   name: string;
@@ -157,7 +157,7 @@ export async function dispatchReconciliationAction(
   }
 }
 
-export interface EntitiesManagerPanelProps {
+interface EntitiesManagerPanelProps {
   /** Optional initial category override (defaults to persisted per-workspace session state) */
   initialCategory?: EntityType;
   /** Optional initial archived drawer expanded state for active category */

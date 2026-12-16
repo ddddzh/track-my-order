@@ -8,7 +8,7 @@ function norm(s: string | undefined): string {
  * Checks whether two items represent the same product & colorway (differing only in size/batch),
  * making them eligible to share/reuse the exact same product image.
  */
-export function isSameStyleColor(
+function isSameStyleColor(
   a: Pick<ItemRecord, 'name' | 'variant' | 'sku'>,
   b: Pick<ItemRecord, 'name' | 'variant' | 'sku'>,
 ): boolean {

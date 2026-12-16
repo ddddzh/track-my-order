@@ -584,7 +584,7 @@ export function serializeMetaToRows(meta: DatabaseMeta): SheetCellValue[][] {
   ];
 }
 
-export function parseMetaRows(rows: unknown[][] | undefined): DatabaseMeta {
+function parseMetaRows(rows: unknown[][] | undefined): DatabaseMeta {
   const meta = createDefaultMeta();
   if (!rows || rows.length < 2) return meta;
 
@@ -747,15 +747,6 @@ export function entityRecordToMap(e: EntityRecord): Record<string, SheetCellValu
   };
 }
 
-export const recordToColumnMap = {
-  Orders: orderRecordToMap,
-  Items: itemRecordToMap,
-  Shipments: shipmentRecordToMap,
-  Returns: returnRecordToMap,
-  Attachments: attachmentRecordToMap,
-  Entities: entityRecordToMap,
-};
-
 /**
  * Maps a column-name dictionary to an ordered row array matching the live sheet headers.
  * Any user custom columns receive `''` on newly appended rows so schema columns never shift.
@@ -823,7 +814,7 @@ export function buildEntityMap(entities: readonly EntityRecord[]): Map<string, E
   return map;
 }
 
-export interface ParsedEntityRowWithNumber {
+interface ParsedEntityRowWithNumber {
   rowNumber: number;
   entity: EntityRecord;
 }
@@ -871,7 +862,7 @@ export interface PlannedDuplicateEntityDelete {
   survivorEntityId: string;
 }
 
-export interface EntityDuplicatePlan {
+interface EntityDuplicatePlan {
   keepEntities: EntityRecord[];
   duplicateRowNumbers: number[];
   plannedDeletes: PlannedDuplicateEntityDelete[];
@@ -1237,7 +1228,7 @@ export interface ResolvedEntityGroup {
  * Resolves canonical display name and stable aggregation key (Constraint 5 & 9):
  * prefers `Entities[id].name` when `entityId` resolves, falling back to normalized raw text when unlinked.
  */
-export function resolveEntityGroup(
+function resolveEntityGroup(
   entityType: EntityType,
   entityId: string | undefined,
   rawText: string | undefined,
