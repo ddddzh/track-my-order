@@ -198,7 +198,7 @@ function resolveCompactDate(dateStr?: string): string {
  * Examples:
  * - `01_order-screenshot_20261126_a1b2c3.webp`
  * - `05_return-qr_R1_20261203_d4e5f6.webp`
- * - `06_return-carrier-receipt_R1_20261204_g7h8i9.webp`
+ * - `06_return-dropoff_R1_20261204_g7h8i9.webp`
  * - `09_bank-refund_R1_20261212_j0k1l2.webp`
  */
 export function buildAttachmentFileName(params: {

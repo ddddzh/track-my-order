@@ -349,7 +349,7 @@ export const en = {
     exampleImageNote: 'Compressed product thumbnail shared across L / XL / XL Tall',
     exampleOrderFolderNote: 'Auto-created per order on first attachment upload',
     examplePdfNote: 'Original return label PDF',
-    exampleReceiptNote: 'Compressed full-color drop-off receipt (WebP)',
+    exampleReceiptNote: 'Compressed full-color return drop-off photo / receipt (WebP)',
   },
 
   accessBlocked: {
@@ -1082,7 +1082,7 @@ export const en = {
       received_photo: 'Unboxing / Condition',
       return_qr: 'Return Drop-off QR',
       return_label: 'Return Label',
-      return_carrier_receipt: 'Carrier Drop-off Receipt',
+      return_carrier_receipt: 'Return Drop-off',
       return_store_receipt: 'In-Store Return Receipt',
       return_delivery_proof: 'Return Delivery Proof',
       return_completed: 'Return Completed',
@@ -1115,7 +1115,7 @@ export const en = {
     chooseTagMode: 'Tag as:',
     showQrQuickBtn: 'Show Return QR',
     viewReturnLabelBtn: 'Return Label',
-    carrierReceiptPill: 'Drop-off Receipt',
+    carrierReceiptPill: 'Return Drop-off',
     storeReceiptPill: 'Store Receipt',
     quickAddTagBtn: '+ {tag}',
     openDriveFolder: 'Drive Folder',

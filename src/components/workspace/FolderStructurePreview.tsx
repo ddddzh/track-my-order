@@ -220,7 +220,7 @@ export function FolderStructurePreview({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Image className="h-3 w-3 shrink-0 text-[#34C759]" />
                           <code className="break-all font-mono text-[11px] text-[#1C1C1E]">
-                            06_return-carrier-receipt_R1_20261204_d4e5f6.webp
+                            06_return-dropoff_R1_20261204_d4e5f6.webp
                           </code>
                         </div>
                         <p className="mt-0.5 pl-4 text-[11px] leading-snug text-[#8E8E93]">

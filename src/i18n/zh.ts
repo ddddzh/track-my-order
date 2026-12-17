@@ -345,7 +345,7 @@ export const zh: TranslationDict = {
     exampleImageNote: '压缩后的商品缩略图，同款不同尺码自动共享',
     exampleOrderFolderNote: '首次上传该订单附件时自动创建',
     examplePdfNote: '原始退货面单 PDF',
-    exampleReceiptNote: '彩色极致压缩退货快递收据（WebP）',
+    exampleReceiptNote: '彩色极致压缩退货寄出凭证（WebP）',
   },
 
   accessBlocked: {
@@ -1073,7 +1073,7 @@ export const zh: TranslationDict = {
       received_photo: '收货验货照片',
       return_qr: '退货二维码',
       return_label: '退货面单',
-      return_carrier_receipt: '退货快递收据',
+      return_carrier_receipt: '退货寄出凭证',
       return_store_receipt: '到店退货小票',
       return_delivery_proof: '退货送达截图',
       return_completed: '退货完成截图',
@@ -1106,7 +1106,7 @@ export const zh: TranslationDict = {
     chooseTagMode: '标记为：',
     showQrQuickBtn: '出示退货二维码',
     viewReturnLabelBtn: '查看退货面单',
-    carrierReceiptPill: '快递收据',
+    carrierReceiptPill: '寄出凭证',
     storeReceiptPill: '到店小票',
     quickAddTagBtn: '+ 传{tag}',
     openDriveFolder: '云盘目录',

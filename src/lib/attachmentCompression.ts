@@ -36,14 +36,14 @@ export const ATTACHMENT_COMPRESSION_PROFILES: Record<
     jpegQualitySteps: [0.82, 0.76, 0.72],
     targetMaxBytes: 120_000,
   },
-  // Legible small thermal receipt digits / tracking numbers / stamps in full color
+  // Legible small thermal receipt digits / taped box shipping labels / stamps in full color
   receipt: {
     profile: 'receipt',
-    maxShortSide: 1050,
+    maxShortSide: 1200,
     maxLongSide: 2200,
-    maxPixels: 2_000_000,
-    webpQualitySteps: [0.62, 0.5, 0.42],
-    jpegQualitySteps: [0.66, 0.56, 0.48],
+    maxPixels: 2_200_000,
+    webpQualitySteps: [0.65, 0.54, 0.48],
+    jpegQualitySteps: [0.68, 0.58, 0.5],
     targetMaxBytes: 150_000,
   },
   // Aspect-aware UI screenshots (protects tall scrolling order/tracking/refund screenshots)
