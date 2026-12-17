@@ -42,8 +42,8 @@ import {
   createMemoryWorkspaceDescriptor,
   persistDeleteOrderCascade,
   persistMergeEntities,
-  persistRenameEntity,
   persistReparentAttachmentsToOrder,
+  persistUpdateEntity,
   persistUploadOrderAttachments,
 } from '../../services/workspaceService';
 import {
@@ -839,8 +839,10 @@ describe('AUD-03, AUD-08 & AUD-12: Google-mode Drive/Sheets orchestration, rollb
       return jsonResponse({});
     }) as typeof fetch;
 
-    // 1. Merchant entity rename syncs Drive order folder name
-    const renamed = await persistRenameEntity(ws, snap, merchantEntity.entity_id, 'Nike Store US');
+    // 1. Merchant entity rename via persistUpdateEntity syncs Drive order folder name
+    const renamed = await persistUpdateEntity(ws, snap, merchantEntity.entity_id, {
+      name: 'Nike Store US',
+    });
     expect(
       renamedFiles.some(
         (r) => r.id === 'fld_order_sync_1' && r.name.includes('_nike-store-us_'),

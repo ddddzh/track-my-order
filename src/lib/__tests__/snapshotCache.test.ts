@@ -543,4 +543,94 @@ describe('snapshotCache dual-tier L1/L2 persistence, quota safety, and pending a
     expect(index.some((item) => item.workspace.id === 'sheet_dirty_keep')).toBe(true);
     expect(getTotalCachedUnsyncedCountForAccount('alice@gmail.com')).toBe(2);
   });
+
+  it('M4: normalizes legacy v1.5 cached snapshots on both Frame-0 L1 and IndexedDB L2 load (populating 6 structured EntityRecord fields and stripping legacy properties)', async () => {
+    const base = createSeedDemoDatabase();
+    // Simulate a legacy v1.5 cached snapshot stored before Schema 2.0 upgrade
+    const legacyV15Snapshot = {
+      meta: {
+        ...base.meta,
+        schema_version: '1.5',
+        saved_cards: ['Amex 1003'],
+        saved_merchants: ['nike.com'],
+        saved_carriers: ['UPS'],
+        ignored_unlinked: ['merchant:old'],
+      },
+      orders: base.orders.map((o) => ({ ...o, merchant_raw: o.merchant, card_raw: o.card })),
+      items: base.items,
+      shipments: base.shipments.map((s) => ({ ...s, carrier_raw: s.carrier })),
+      returns: base.returns.map((r) => ({ ...r, carrier_raw: r.carrier })),
+      attachments: base.attachments,
+      entities: [
+        {
+          entity_id: 'ent_mer_legacy',
+          entity_type: 'merchant',
+          name: 'nike.com',
+          normalized_name: 'nike.com',
+          status: 'active',
+          notes: '',
+          created_at: '2026-11-01T00:00:00.000Z',
+          updated_at: '2026-11-01T00:00:00.000Z',
+        },
+        {
+          entity_id: 'ent_crd_legacy',
+          entity_type: 'payment_card',
+          name: 'Amex 1003',
+          normalized_name: 'amex 1003',
+          status: 'active',
+          notes: '',
+          created_at: '2026-11-01T00:00:00.000Z',
+          updated_at: '2026-11-01T00:00:00.000Z',
+        },
+      ],
+      hasEntitiesTab: true,
+    } as unknown as DatabaseSnapshot;
+
+    await saveWorkspaceCacheBundle(
+      {
+        version: 1,
+        accountEmail: 'alice@gmail.com',
+        workspace: { ...TEST_WS, id: 'sheet_v15_cache' },
+        baseSnapshot: legacyV15Snapshot,
+        localSnapshot: legacyV15Snapshot,
+        syncMeta: createEmptySyncMeta(),
+        lastSyncedAt: '2026-12-15T03:00:00.000Z',
+        revision: 99,
+      },
+      { isClean: true, hasUnsyncedChanges: false, staySignedIn: true },
+    );
+
+    const assertNormalizedV2Shape = (snap: DatabaseSnapshot) => {
+      expect('saved_cards' in snap.meta).toBe(false);
+      expect('saved_merchants' in snap.meta).toBe(false);
+      expect('ignored_unlinked' in snap.meta).toBe(false);
+      expect('hasEntitiesTab' in (snap as unknown as Record<string, unknown>)).toBe(false);
+      expect('merchant_raw' in (snap.orders[0] as unknown as Record<string, unknown>)).toBe(false);
+      expect('carrier_raw' in (snap.shipments[0] as unknown as Record<string, unknown>)).toBe(false);
+      expect(snap.entities[0]).toMatchObject({
+        entity_id: 'ent_mer_legacy',
+        default_return_window_days: null,
+        default_return_window_anchor: '',
+        card_issuer: '',
+        card_product: '',
+        card_last_digits: '',
+        card_holder: '',
+      });
+    };
+
+    const l1Candidate = readFrame0HydrationCandidate({
+      expectedAccountEmail: 'alice@gmail.com',
+      staySignedIn: true,
+    });
+    expect(l1Candidate?.kind).toBe('full');
+    if (l1Candidate?.kind === 'full') {
+      assertNormalizedV2Shape(l1Candidate.bundle.localSnapshot);
+      assertNormalizedV2Shape(l1Candidate.bundle.baseSnapshot);
+    }
+
+    const l2Bundle = await loadWorkspaceCacheBundle('alice@gmail.com', 'sheet_v15_cache');
+    expect(l2Bundle).not.toBeNull();
+    assertNormalizedV2Shape(l2Bundle!.localSnapshot);
+    assertNormalizedV2Shape(l2Bundle!.baseSnapshot);
+  });
 });

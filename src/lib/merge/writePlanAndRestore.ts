@@ -10,7 +10,6 @@ import { createId, nowIso } from '../id';
 import {
   attachmentRecordToMap,
   entityRecordToMap,
-  isEntitiesInitialized,
   itemRecordToMap,
   orderRecordToMap,
   returnRecordToMap,
@@ -19,10 +18,9 @@ import {
 } from '../google/schema';
 import type { CellPatchById, DataTabName } from '../google/sheetsClient';
 import type { PendingDriveOp } from '../snapshotCache';
-import {
-  stringArraysEqual,
-  type RemoteWritePlan,
-  type RestoreDeletedPayload,
+import type {
+  RemoteWritePlan,
+  RestoreDeletedPayload,
 } from './mergePrimitives';
 
 export function combineRestorePayloads(
@@ -249,20 +247,6 @@ function computeMetaPatch(
   ) {
     metaPatch.images_folder_id = merged.meta.images_folder_id;
   }
-  if (!stringArraysEqual(merged.meta.ignored_unlinked, remote.meta.ignored_unlinked)) {
-    metaPatch.ignored_unlinked = JSON.stringify(merged.meta.ignored_unlinked ?? []);
-  }
-  if (!isEntitiesInitialized(merged)) {
-    if (!stringArraysEqual(merged.meta.saved_merchants, remote.meta.saved_merchants)) {
-      metaPatch.saved_merchants = JSON.stringify(merged.meta.saved_merchants);
-    }
-    if (!stringArraysEqual(merged.meta.saved_cards, remote.meta.saved_cards)) {
-      metaPatch.saved_cards = JSON.stringify(merged.meta.saved_cards);
-    }
-    if (!stringArraysEqual(merged.meta.saved_carriers, remote.meta.saved_carriers)) {
-      metaPatch.saved_carriers = JSON.stringify(merged.meta.saved_carriers ?? []);
-    }
-  }
   if (Object.keys(metaPatch).length > 0) {
     metaPatch.updated_at = now;
   }
@@ -278,9 +262,7 @@ export function buildRemoteWritePlan(
   const cellUpdates: CellPatchById[] = [];
   const deletes: Partial<Record<DataTabName, string[]>> = {};
 
-  if (merged.hasEntitiesTab || remote.hasEntitiesTab) {
-    computeTabDiff('Entities', remote.entities ?? [], merged.entities ?? [], (e) => e.entity_id, entityRecordToMap, appends, cellUpdates, deletes);
-  }
+  computeTabDiff('Entities', remote.entities ?? [], merged.entities ?? [], (e) => e.entity_id, entityRecordToMap, appends, cellUpdates, deletes);
   computeTabDiff('Orders', remote.orders, merged.orders, (o) => o.order_id, orderRecordToMap, appends, cellUpdates, deletes);
   computeTabDiff('Shipments', remote.shipments, merged.shipments, (s) => s.shipment_id, shipmentRecordToMap, appends, cellUpdates, deletes);
   computeTabDiff('Returns', remote.returns, merged.returns, (r) => r.return_id, returnRecordToMap, appends, cellUpdates, deletes);

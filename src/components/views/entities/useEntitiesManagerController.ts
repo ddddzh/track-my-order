@@ -2,27 +2,28 @@ import { useEffect, useMemo, useState } from 'react';
 import type {
   EntityCandidate,
   EntityRecord,
+  EntityReferenceBreakdown,
   EntityType,
-  ReconciliationIssue,
-  UnlinkedReconciliationIssue,
 } from '../../../types/domain';
 import {
-  countReconciliationIssuesByType,
-  detectReconciliationIssues,
   getEntityCandidates,
   getEntityReferenceCounts,
-  isEntitiesInitialized,
 } from '../../../lib/google/schema';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import {
+  buildEntityMutationFromDraft,
+  createInitialEntityFormDraft,
   findConflictingEntity,
   getEligibleMergeTargets,
   getEntitiesManagerSessionState,
+  isEntityFormDraftValid,
   partitionEntityCandidateRows,
   resolveEntitiesProtectionNotice,
+  resolveModalFormEntityType,
   resolveModalMergeTargets,
   setEntitiesManagerSessionState,
+  type EntityFormDraft,
   type EntityModalState,
 } from './entitiesManagerHelpers';
 
@@ -33,7 +34,7 @@ export interface EntitiesManagerPanelProps {
   initialArchivedExpanded?: boolean;
   /** Optional initial modal state (useful for deterministic SSR testing) */
   initialModal?: EntityModalState | null;
-  /** Optional initial input text for Add/Rename modal (useful for deterministic SSR testing) */
+  /** Optional initial input text for Add/Edit modal (useful for deterministic SSR testing) */
   initialNameInput?: string;
   /** Optional initial mobile action-sheet entity ID (useful for deterministic SSR testing) */
   initialMobileActionEntityId?: string | null;
@@ -56,12 +57,8 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
   );
 
   const [modal, setModal] = useState<EntityModalState | null>(props.initialModal ?? null);
-  const [nameInput, setNameInput] = useState(() =>
-    props.initialNameInput !== undefined
-      ? props.initialNameInput
-      : props.initialModal?.kind === 'rename'
-        ? props.initialModal.entity.name
-        : '',
+  const [draft, setDraft] = useState<EntityFormDraft>(() =>
+    createInitialEntityFormDraft(props.initialModal ?? null, props.initialNameInput),
   );
   const [selectedMergeTargetId, setSelectedMergeTargetId] = useState<string>('');
   const [mobileMenuEntityId, setMobileMenuEntityId] = useState<string | null>(
@@ -77,14 +74,18 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
       nextPersisted?.archivedExpanded ? { ...nextPersisted.archivedExpanded } : {},
     );
     setModal(null);
-    setNameInput('');
+    setDraft(createInitialEntityFormDraft(null));
     setSelectedMergeTargetId('');
     setMobileMenuEntityId(null);
   }
 
+  const updateDraft = (patch: Partial<EntityFormDraft>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
   const closeModal = () => {
     setModal(null);
-    setNameInput('');
+    setDraft(createInitialEntityFormDraft(null));
     setSelectedMergeTargetId('');
   };
 
@@ -95,8 +96,9 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
     setArchivedExpanded,
     modal,
     setModal,
-    nameInput,
-    setNameInput,
+    draft,
+    setDraft,
+    updateDraft,
     selectedMergeTargetId,
     setSelectedMergeTargetId,
     mobileMenuEntityId,
@@ -111,9 +113,10 @@ function buildEntityModalActionHandlers(params: {
   activeCategory: EntityType;
   isArchivedExpanded: boolean;
   modal: EntityModalState | null;
-  nameInput: string;
+  draft: EntityFormDraft;
   modalConflictEntity: EntityRecord | null;
   effectiveMergeTargetId: string;
+  refCounts: Record<string, EntityReferenceBreakdown>;
   categoryCandidates: readonly EntityCandidate[];
   state: ReturnType<typeof useEntitiesPanelLocalState>;
   store: ReturnType<typeof useAppStore.getState>;
@@ -124,20 +127,28 @@ function buildEntityModalActionHandlers(params: {
     activeCategory,
     isArchivedExpanded,
     modal,
-    nameInput,
+    draft,
     modalConflictEntity,
     effectiveMergeTargetId,
+    refCounts,
     categoryCandidates,
     state,
     store,
   } = params;
 
   return {
-    openRenameModal: (entity: EntityRecord) => {
+    openAddModal: () => {
+      if (!canManageEntities) return;
+      const nextModal: EntityModalState = { kind: 'add', entityType: activeCategory };
+      state.setDraft(createInitialEntityFormDraft(nextModal));
+      state.setModal(nextModal);
+    },
+    openEditModal: (entity: EntityRecord) => {
       if (!canManageEntities) return;
       state.setMobileMenuEntityId(null);
-      state.setNameInput(entity.name);
-      state.setModal({ kind: 'rename', entity });
+      const nextModal: EntityModalState = { kind: 'edit', entity };
+      state.setDraft(createInitialEntityFormDraft(nextModal));
+      state.setModal(nextModal);
     },
     openMergeModal: (source: EntityRecord) => {
       if (!canManageEntities) return;
@@ -146,18 +157,12 @@ function buildEntityModalActionHandlers(params: {
       state.setSelectedMergeTargetId(targets[0]?.entity_id ?? '');
       state.setModal({ kind: 'merge', source });
     },
-    openUnlinkRemoveModal: (entity: EntityRecord) => {
+    openDeleteModal: (entity: EntityRecord) => {
       if (!canManageEntities) return;
+      const count = refCounts[entity.entity_id]?.total ?? 0;
+      if (count > 0) return;
       state.setMobileMenuEntityId(null);
-      state.setModal({ kind: 'unlink_remove', entity });
-    },
-    openMergeUnlinkedModal: (issue: UnlinkedReconciliationIssue) => {
-      if (!canManageEntities) return;
-      const activeTargets = categoryCandidates.filter(
-        (c) => c.status === 'active' && Boolean(c.entity_id),
-      );
-      state.setSelectedMergeTargetId(activeTargets[0]?.entity_id ?? '');
-      state.setModal({ kind: 'merge_unlinked', issue });
+      state.setModal({ kind: 'delete', entity });
     },
     handleSelectCategory: (cat: EntityType) => {
       state.setActiveCategory(cat);
@@ -169,21 +174,26 @@ function buildEntityModalActionHandlers(params: {
       state.setArchivedExpanded(nextMap);
       if (workspaceId) setEntitiesManagerSessionState(workspaceId, { archivedExpanded: nextMap });
     },
-    handleSubmitAdd: (e: React.FormEvent) => {
+    handleSubmitForm: (e: React.FormEvent) => {
       e.preventDefault();
-      const trimmed = nameInput.trim();
-      if (!canManageEntities || modal?.kind !== 'add' || !trimmed || modalConflictEntity) return;
-      void store
-        .createEntity({ entity_type: modal.entityType, name: trimmed })
-        .then((created) => created && state.closeModal());
-    },
-    handleSubmitRename: (e: React.FormEvent) => {
-      e.preventDefault();
-      const trimmed = nameInput.trim();
-      if (!canManageEntities || modal?.kind !== 'rename' || !trimmed || modalConflictEntity) return;
-      void store
-        .renameEntity(modal.entity.entity_id, trimmed)
-        .then((updated) => updated && state.closeModal());
+      const targetType = resolveModalFormEntityType(modal);
+      if (
+        !canManageEntities ||
+        !modal ||
+        !targetType ||
+        !isEntityFormDraftValid(targetType, draft) ||
+        modalConflictEntity
+      ) {
+        return;
+      }
+      const payload = buildEntityMutationFromDraft(targetType, draft);
+      if (modal.kind === 'add') {
+        void store.createEntity(payload).then((created) => created && state.closeModal());
+      } else if (modal.kind === 'edit') {
+        void store
+          .updateEntity(modal.entity.entity_id, payload)
+          .then((updated) => updated && state.closeModal());
+      }
     },
     handleConfirmMerge: () => {
       if (!canManageEntities || modal?.kind !== 'merge' || !effectiveMergeTargetId) return;
@@ -191,17 +201,9 @@ function buildEntityModalActionHandlers(params: {
         .mergeEntities(modal.source.entity_id, effectiveMergeTargetId)
         .then((ok) => ok && state.closeModal());
     },
-    handleConfirmMergeUnlinked: () => {
-      if (!canManageEntities || modal?.kind !== 'merge_unlinked' || !effectiveMergeTargetId) return;
-      void store
-        .resolveUnlinkedMerge(modal.issue, effectiveMergeTargetId)
-        .then((ok) => ok && state.closeModal());
-    },
-    handleConfirmUnlinkRemove: () => {
-      if (!canManageEntities || modal?.kind !== 'unlink_remove') return;
-      void store
-        .unlinkAndRemoveEntity(modal.entity.entity_id)
-        .then((ok) => ok && state.closeModal());
+    handleConfirmDelete: () => {
+      if (!canManageEntities || modal?.kind !== 'delete') return;
+      void store.deleteEntity(modal.entity.entity_id).then((ok) => ok && state.closeModal());
     },
     handleArchiveEntity: (entity: EntityRecord) => {
       if (!canManageEntities) return;
@@ -221,20 +223,23 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   const {
     activeCategory,
     modal,
-    nameInput,
+    draft,
     selectedMergeTargetId,
     mobileMenuEntityId,
     setSelectedMergeTargetId,
   } = state;
 
   const eDict = dict.entities;
-  const entitiesReady = snapshot ? isEntitiesInitialized(snapshot) : false;
   const migrationStatus = snapshot?.schemaMigrationStatus?.status;
   const isReadOnly = !activeWorkspace?.canEdit;
+  const isReadOnlyLegacy = migrationStatus === 'read_only_legacy';
   const isHeaderValidationFailed = migrationStatus === 'header_validation_failed';
   const isMigrationFailed = migrationStatus === 'migration_failed';
   const canManageEntities = Boolean(
-    activeWorkspace?.canEdit && entitiesReady && !isHeaderValidationFailed && !isMigrationFailed,
+    activeWorkspace?.canEdit &&
+      !isReadOnlyLegacy &&
+      !isHeaderValidationFailed &&
+      !isMigrationFailed,
   );
 
   const entityById = useMemo(
@@ -242,17 +247,6 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
     [snapshot?.entities],
   );
   const refCounts = useMemo(() => (snapshot ? getEntityReferenceCounts(snapshot) : {}), [snapshot]);
-  const reconciliationCounts = useMemo(
-    () =>
-      snapshot
-        ? countReconciliationIssuesByType(snapshot)
-        : { merchant: 0, carrier: 0, payment_card: 0 },
-    [snapshot],
-  );
-  const categoryIssues = useMemo<ReconciliationIssue[]>(
-    () => (snapshot ? detectReconciliationIssues(snapshot, activeCategory) : []),
-    [snapshot, activeCategory],
-  );
   const categoryCandidates = useMemo(
     () => (snapshot ? getEntityCandidates(snapshot, activeCategory) : []),
     [snapshot, activeCategory],
@@ -267,7 +261,7 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   );
 
   useEffect(() => {
-    if (modal?.kind === 'merge' || modal?.kind === 'merge_unlinked') {
+    if (modal?.kind === 'merge') {
       setSelectedMergeTargetId((prev) =>
         mergeTargets.some((t) => t.entity_id === prev) ? prev : mergeTargets[0]?.entity_id ?? '',
       );
@@ -275,8 +269,8 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   }, [modal, mergeTargets, setSelectedMergeTargetId]);
 
   const modalConflictEntity = useMemo(
-    () => findConflictingEntity(snapshot, modal, nameInput),
-    [modal, nameInput, snapshot],
+    () => findConflictingEntity(snapshot, modal, draft),
+    [modal, draft, snapshot],
   );
 
   if (!activeWorkspace || !snapshot) return null;
@@ -301,13 +295,11 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
     protectionNotice: resolveEntitiesProtectionNotice({
       isHeaderValidationFailed,
       isMigrationFailed,
+      isReadOnlyLegacy,
       isReadOnly,
-      entitiesReady,
       eDict,
     }),
     refCounts,
-    reconciliationCounts,
-    categoryIssues,
     categoryCandidates,
     activeRows,
     archivedRows,
@@ -334,9 +326,10 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
       activeCategory,
       isArchivedExpanded,
       modal,
-      nameInput,
+      draft,
       modalConflictEntity,
       effectiveMergeTargetId,
+      refCounts,
       categoryCandidates,
       state,
       store,

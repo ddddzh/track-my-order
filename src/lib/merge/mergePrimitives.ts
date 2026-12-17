@@ -10,7 +10,7 @@ import type {
   ShipmentRecord,
   ShipmentStatus,
 } from '../../types/domain';
-import type { SheetCellValue } from '../google/schema';
+import { normalizeEntityRecord, type SheetCellValue } from '../google/schema';
 import type { CellPatchById, DataTabName } from '../google/sheetsClient';
 import type { PendingDriveOp, WorkspaceSyncMeta } from '../snapshotCache';
 
@@ -29,7 +29,8 @@ export type MergeUxNoticeKind =
   | 'split_conflict_reverted'
   | 'delete_cancelled_by_remote_edit'
   | 'local_edit_dropped_by_remote_delete'
-  | 'empty_shell_dropped';
+  | 'empty_shell_dropped'
+  | 'entity_delete_cancelled_by_reference';
 
 export interface RestoreDeletedPayload {
   orders: OrderRecord[];
@@ -287,27 +288,22 @@ export function attachmentRecordEqual(a: AttachmentRecord, b: AttachmentRecord):
 }
 
 export function entityRecordEqual(a: EntityRecord, b: EntityRecord): boolean {
+  const na = normalizeEntityRecord(a);
+  const nb = normalizeEntityRecord(b);
   return (
-    a.entity_id === b.entity_id &&
-    a.entity_type === b.entity_type &&
-    a.name === b.name &&
-    a.normalized_name === b.normalized_name &&
-    a.status === b.status &&
-    a.notes === b.notes
+    na.entity_id === nb.entity_id &&
+    na.entity_type === nb.entity_type &&
+    na.name === nb.name &&
+    na.normalized_name === nb.normalized_name &&
+    na.status === nb.status &&
+    na.notes === nb.notes &&
+    na.default_return_window_days === nb.default_return_window_days &&
+    na.default_return_window_anchor === nb.default_return_window_anchor &&
+    na.card_issuer === nb.card_issuer &&
+    na.card_product === nb.card_product &&
+    na.card_last_digits === nb.card_last_digits &&
+    na.card_holder === nb.card_holder
   );
-}
-
-export function stringArraysEqual(
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined,
-): boolean {
-  const arrA = a ?? [];
-  const arrB = b ?? [];
-  if (arrA.length !== arrB.length) return false;
-  for (let i = 0; i < arrA.length; i += 1) {
-    if (arrA[i] !== arrB[i]) return false;
-  }
-  return true;
 }
 
 function metaEqual(a: DatabaseMeta, b: DatabaseMeta): boolean {
@@ -315,11 +311,7 @@ function metaEqual(a: DatabaseMeta, b: DatabaseMeta): boolean {
     a.schema_version === b.schema_version &&
     a.root_folder_id === b.root_folder_id &&
     a.attachments_folder_id === b.attachments_folder_id &&
-    a.images_folder_id === b.images_folder_id &&
-    stringArraysEqual(a.saved_cards, b.saved_cards) &&
-    stringArraysEqual(a.saved_merchants, b.saved_merchants) &&
-    stringArraysEqual(a.saved_carriers, b.saved_carriers) &&
-    stringArraysEqual(a.ignored_unlinked, b.ignored_unlinked)
+    a.images_folder_id === b.images_folder_id
   );
 }
 

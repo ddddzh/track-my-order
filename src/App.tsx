@@ -38,9 +38,6 @@ const ReturnDetailSheet = lazyComponent(() =>
 const OrderFormSheet = lazyComponent(() =>
   import('./components/forms/OrderFormSheet').then((m) => m.OrderFormSheet),
 );
-const GoogleConfigModal = lazyComponent(() =>
-  import('./components/workspace/GoogleConfigModal').then((m) => m.GoogleConfigModal),
-);
 const ShareWorkspaceModal = lazyComponent(() =>
   import('./components/workspace/ShareWorkspaceModal').then((m) => m.ShareWorkspaceModal),
 );
@@ -249,14 +246,12 @@ export default function App() {
     activeShipmentId,
     activeReturnId,
     newOrderSheetOpen,
-    configModalOpen,
     shareModalOpen,
     busyMessage,
     errorMessage,
     toastMessage,
     toastAction,
     setNewOrderSheetOpen,
-    setConfigModalOpen,
     clearError,
     clearToast,
   } = useAppStore();
@@ -295,9 +290,6 @@ export default function App() {
       {activeReturnId && <ReturnDetailSheet />}
       {newOrderSheetOpen && (
         <OrderFormSheet open={newOrderSheetOpen} onClose={() => setNewOrderSheetOpen(false)} />
-      )}
-      {configModalOpen && (
-        <GoogleConfigModal open={configModalOpen} onClose={() => setConfigModalOpen(false)} />
       )}
       {shareModalOpen && <ShareWorkspaceModal />}
 

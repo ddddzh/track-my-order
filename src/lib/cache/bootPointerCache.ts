@@ -8,6 +8,7 @@ import {
   L1_SNAPSHOT_STORAGE_KEY,
   MAX_IDB_WORKSPACES,
   normalizeCacheAccountEmail,
+  normalizeCachedSnapshot,
   safeLocalStorage,
   type ActiveBootPointer,
   type CachedWorkspaceBundle,
@@ -80,9 +81,11 @@ export function parseL1Bundle(raw: string | null): CachedWorkspaceBundle | null 
     ) {
       return null;
     }
-    const localSnapshot = parsed.snapshot;
+    const localSnapshot = normalizeCachedSnapshot(parsed.snapshot);
     const baseSnapshot =
-      parsed.clean || !parsed.baseSnapshot ? cloneSnapshot(localSnapshot) : parsed.baseSnapshot;
+      parsed.clean || !parsed.baseSnapshot
+        ? cloneSnapshot(localSnapshot)
+        : normalizeCachedSnapshot(parsed.baseSnapshot);
     return {
       version: 1,
       accountEmail: normalizeCacheAccountEmail(parsed.accountEmail),

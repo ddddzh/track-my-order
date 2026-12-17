@@ -1,6 +1,6 @@
-# Google Cloud Console Minimal Setup Checklist
+# Google Cloud Console Deployer Setup Guide
 
-Track My Order is a pure client-side static web app using Google's **non-sensitive `https://www.googleapis.com/auth/drive.file`** scope (no CASA security audit required, completely free, no billing card needed). Complete these 5 steps (~5 minutes):
+Track My Order is a pure client-side static web app using Google's **non-sensitive `https://www.googleapis.com/auth/drive.file`** scope (no CASA security audit required, completely free, no billing card needed). Credentials are supplied at build time by the service deployer (`VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY`) rather than entered by end users in the app UI. Complete these steps (~5 minutes) when setting up a deployment:
 
 ## 1. Create a Google Cloud Project
 1. Open [Google Cloud Console](https://console.cloud.google.com/).
@@ -9,7 +9,7 @@ Track My Order is a pure client-side static web app using Google's **non-sensiti
 ## 2. Enable 3 Required APIs
 Go to **APIs & Services → Library**, search and click **Enable** for each:
 1. **Google Drive API** (creates the database Sheet & `attachments/` folders inside your chosen folder, uploads attachments, and checks Viewer/Editor ACLs)
-2. **Google Sheets API** (reads & writes the 6 normalized database worksheets)
+2. **Google Sheets API** (reads & writes the 7 normalized Schema `v2.0` database worksheets)
 3. **Google Picker API** (securely presents Google's official Drive folder/file picker)
 
 ## 3. Configure OAuth Consent Screen (Google Auth Platform)
@@ -43,8 +43,7 @@ Go to **APIs & Services → Library**, search and click **Enable** for each:
    - **API restrictions**: **Restrict key** → check **Google Picker API** only.
 3. Save and copy the **API Key**.
 
-## 6. Configure in Track My Order
-Choose any of the following (GitHub Actions Variables recommended for zero-config multi-device access):
-- **Option A (GitHub Actions Variables — Recommended)**: In your GitHub repo **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY`, then deploy the `release` branch.
-- **Option B (In-App Settings)**: Open Track My Order → **Google Config** → paste Client ID & API Key (saved locally in browser `localStorage`).
-- **Option C (Local `.env.local`)**: Copy `.env.example` to `.env.local` and fill both variables.
+## 6. Supply Build-Time Environment Variables
+Google OAuth Client ID and Picker API Key are injected exclusively via Vite build environment variables:
+- **Production (GitHub Actions Variables — Required for GitHub Pages)**: In your GitHub repo **Settings → Secrets and variables → Actions → Variables**, add `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY`, then deploy the `release` branch.
+- **Local Development (`.env.local`)**: Copy `.env.example` to `.env.local` and fill in `VITE_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_API_KEY`.

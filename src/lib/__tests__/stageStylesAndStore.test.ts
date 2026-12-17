@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { DatabaseSnapshot, MismatchReconciliationIssue, UnlinkedReconciliationIssue } from '../../types/domain';
+import type { DatabaseSnapshot } from '../../types/domain';
 import { createSeedDemoDatabase } from '../demoData';
 import { createMemoryWorkspaceDescriptor } from '../../services/workspaceService';
-import { makeIgnoredUnlinkedKey } from '../google/schema';
 import {
   COMPLETED_OUTCOME_STYLES,
   getReturnActionTone,
@@ -25,8 +24,6 @@ function setupMemoryStore(customSnapshot?: DatabaseSnapshot, canEdit = true) {
     activeWorkspace: ws,
     snapshot,
     entities: snapshot.entities ?? [],
-    reconciliationIssues: [],
-    reconciliationCounts: { merchant: 0, carrier: 0, payment_card: 0 },
     busyMessage: null,
     errorMessage: null,
     toastMessage: null,
@@ -39,14 +36,12 @@ describe('stageStyles.ts unified Groups 1–5 palette (single source of truth)',
     expect(S3D_FUTURE_OPACITY).toBe(0.22);
     expect(hexToRgba('#2563EB', 0.22)).toBe('rgba(37, 99, 235, 0.22)');
 
-    // Every stepper palette entry has exact 22% futureColor derived from dotColor
     for (const style of Object.values(STEPPER_STAGE_STYLES)) {
       expect(style.futureColor).toBe(hexToRgba(style.dotColor, 0.22));
       expect(style.tagBg).toMatch(/^#[0-9A-F]{6}$/i);
       expect(style.tagText).toMatch(/^#[0-9A-F]{6}$/i);
     }
 
-    // S1 In-Store Return unified purple (Drop-off) & indigo (Processing) exact hex values
     expect(STEPPER_STAGE_STYLES.return_dropoff_pending_return.tagBg).toBe('#F3E8FF');
     expect(STEPPER_STAGE_STYLES.return_dropoff_pending_return.tagText).toBe('#7E22CE');
     expect(STEPPER_STAGE_STYLES.return_processing_pending_refund.tagBg).toBe('#E0E7FF');
@@ -57,7 +52,6 @@ describe('stageStyles.ts unified Groups 1–5 palette (single source of truth)',
   });
 
   it('matches exact C1 unit chip, B5-4 tactile button, S5a countdown, and A3 header tokens', () => {
-    // C1 selective accent vs quiet gray
     expect(UNIT_CHIP_STYLES.pending).toMatchObject({ bg: '#FEF3C7', labelColor: '#92400E', emphasis: 'accent' });
     expect(UNIT_CHIP_STYLES.return).toMatchObject({ bg: '#F3E8FF', labelColor: '#6B21A8', emphasis: 'accent' });
     expect(UNIT_CHIP_STYLES.in_transit).toMatchObject({ bg: '#DBEAFE', labelColor: '#1D4ED8', emphasis: 'accent' });
@@ -75,7 +69,6 @@ describe('stageStyles.ts unified Groups 1–5 palette (single source of truth)',
       emphasis: 'quiet',
     });
 
-    // B5-4 tactile light-pastel buttons
     expect(QUICK_ACTION_BUTTON_STYLES.green.bg).toBe('#DCFCE7');
     expect(QUICK_ACTION_BUTTON_STYLES.green.color).toBe('#15803D');
     expect(QUICK_ACTION_BUTTON_STYLES.green.border).toBe('1px solid rgba(21,128,61,0.14)');
@@ -88,19 +81,17 @@ describe('stageStyles.ts unified Groups 1–5 palette (single source of truth)',
     expect(getReturnActionTone('packed')).toBe('purple');
     expect(getReturnActionTone('shipped')).toBe('indigo');
 
-    // S5a countdown tiers
     expect(S5A_COUNTDOWN_STYLES.plenty.hasCapsule).toBe(false);
     expect(S5A_COUNTDOWN_STYLES.plenty.bg).toBe('transparent');
     expect(S5A_COUNTDOWN_STYLES.urgent.hasCapsule).toBe(true);
     expect(S5A_COUNTDOWN_STYLES.expired.hasCapsule).toBe(true);
 
-    // A3 typography & empty pill
     expect(SECTION_HEADER_TYPOGRAPHY.color).toBe('#58585E');
     expect(SECTION_HEADER_PILL_STYLES.empty.bg).toBe('#F2F3F6');
   });
 });
 
-describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & tab redirect', () => {
+describe('useAppStore Schema 2.0 Entities CRUD, Delete Guard, *WithEntities sync & tab redirect', () => {
   beforeEach(() => {
     setupMemoryStore();
   });
@@ -116,166 +107,84 @@ describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & ta
     expect(useAppStore.getState().activeTab).toBe('settings');
   });
 
-  it('wires full Entity CRUD (create, rename, merge, archive, restore, unlinkAndRemove) and candidates', async () => {
+  it('wires full Entity CRUD (create structured merchant & card, updateEntity, merge, archive, restore, deleteEntity guard)', async () => {
     const store = useAppStore.getState();
-    const initialCandidates = store.getEntityCandidates('merchant');
-    expect(initialCandidates.length).toBeGreaterThanOrEqual(3);
+    expect(store.getEntityCandidates('merchant').length).toBeGreaterThanOrEqual(3);
 
-    // Create entity
-    const created = await store.createEntity({ entity_type: 'merchant', name: 'REI Co-op' });
-    expect(created).not.toBeNull();
-    expect(useAppStore.getState().entities.some((e) => e.entity_id === created!.entity_id)).toBe(true);
+    // 1. Create merchant with default return window policy
+    const createdMerchant = await store.createEntity({
+      entity_type: 'merchant',
+      name: 'REI Co-op',
+      default_return_window_days: 365,
+      default_return_window_anchor: 'order',
+      notes: 'Co-op member 1-year return window',
+    });
+    expect(createdMerchant).not.toBeNull();
+    expect(createdMerchant?.default_return_window_days).toBe(365);
+    expect(createdMerchant?.default_return_window_anchor).toBe('order');
 
-    // Rename Nike entity -> propagates to Nike order immediately
+    // 2. Create structured payment_card (5 fields: issuer, product, last digits up to 5, holder, note)
+    const createdCard = await useAppStore.getState().createEntity({
+      entity_type: 'payment_card',
+      card_issuer: 'Citi',
+      card_product: 'Custom Cash',
+      card_last_digits: '01003',
+      card_holder: 'PPG',
+      notes: '5% top category',
+    });
+    expect(createdCard?.name).toBe('PPG Citi Custom Cash 01003');
+    expect(createdCard?.card_last_digits).toBe('01003');
+
+    // 3. Update Nike merchant name & default policy -> propagates name to order WITHOUT altering order's existing saved return policy!
     const nikeEntity = useAppStore
       .getState()
       .getEntities('merchant')
-      .find((e) => e.normalized_name === 'nike.com')!;
-    const renamed = await useAppStore.getState().renameEntity(nikeEntity.entity_id, 'Nike Official');
-    expect(renamed?.name).toBe('Nike Official');
-    const updatedNikeOrder = useAppStore
+      .find((e) => e.entity_id === 'ent_mer_demo_nike')!;
+    const updatedNike = await useAppStore.getState().updateEntity(nikeEntity.entity_id, {
+      name: 'Nike Official',
+      default_return_window_days: 45,
+      default_return_window_anchor: 'order',
+    });
+    expect(updatedNike?.name).toBe('Nike Official');
+    const nikeOrder = useAppStore
       .getState()
       .snapshot!.orders.find((o) => o.order_id === 'ord_demo_nike')!;
-    expect(updatedNikeOrder.merchant).toBe('Nike Official');
+    expect(nikeOrder.merchant).toBe('Nike Official');
+    expect(nikeOrder.return_window_days).toBe(60); // Existing order's saved policy untouched!
 
-    // Archive & Restore
-    const archived = await useAppStore.getState().archiveEntity(created!.entity_id);
+    // 4. Archive & Restore
+    const archived = await useAppStore.getState().archiveEntity(createdMerchant!.entity_id);
     expect(archived?.status).toBe('archived');
-    const restored = await useAppStore.getState().restoreEntity(created!.entity_id);
+    const restored = await useAppStore.getState().restoreEntity(createdMerchant!.entity_id);
     expect(restored?.status).toBe('active');
 
-    // Merge Nike Official into REI Co-op
-    const merged = await useAppStore.getState().mergeEntities(nikeEntity.entity_id, created!.entity_id);
+    // 5. Delete guard: referenced entity CANNOT be deleted; unused card CAN be deleted
+    const blockedDelete = await useAppStore.getState().deleteEntity(nikeEntity.entity_id);
+    expect(blockedDelete).toBe(false);
+    expect(useAppStore.getState().errorMessage).toContain('ENTITY_IN_USE');
+    useAppStore.getState().clearError();
+
+    const deletedCard = await useAppStore.getState().deleteEntity(createdCard!.entity_id);
+    expect(deletedCard).toBe(true);
+    expect(
+      useAppStore.getState().entities.some((e) => e.entity_id === createdCard!.entity_id),
+    ).toBe(false);
+
+    // 6. Merge Nike Official into REI Co-op -> moves linked orders and deletes source
+    const merged = await useAppStore
+      .getState()
+      .mergeEntities(nikeEntity.entity_id, createdMerchant!.entity_id);
     expect(merged).toBe(true);
     expect(
-      useAppStore.getState().entities.some((e) => e.entity_id === nikeEntity.entity_id),
-    ).toBe(false);
-    expect(
       useAppStore.getState().snapshot!.orders.find((o) => o.order_id === 'ord_demo_nike')!
         .merchant_id,
-    ).toBe(created!.entity_id);
-
-    // Unlink & Remove preserves text snapshot and clears FK without creating NEEDS REVIEW noise
-    const removed = await useAppStore.getState().unlinkAndRemoveEntity(created!.entity_id);
-    expect(removed).toBe(true);
-    const unlinkedNikeOrder = useAppStore
-      .getState()
-      .snapshot!.orders.find((o) => o.order_id === 'ord_demo_nike')!;
-    expect(unlinkedNikeOrder.merchant_id).toBe('');
-    expect(unlinkedNikeOrder.merchant).toBe('REI Co-op');
-    expect(useAppStore.getState().getReconciliationIssues('merchant')).toHaveLength(0);
+    ).toBe(createdMerchant!.entity_id);
   });
 
-  it('wires all 5 RC2 reconciliation actions (merge/create/dismiss unlinked, adopt/revert mismatch)', async () => {
+  it('syncs createdEntities on shipment/return carrier transitions and order creation while linking cards strictly by ID', async () => {
     const db = createSeedDemoDatabase();
-    const nikeEntity = db.entities.find(
-      (e) => e.entity_type === 'merchant' && e.normalized_name === 'nike.com',
-    )!;
-    const soccerEntity = db.entities.find(
-      (e) => e.entity_type === 'merchant' && e.normalized_name === 'soccer.com',
-    )!;
-
-    // Inject: 1 mismatch on Nike order, 1 unlinked merchant on Marine Layer, 1 unlinked carrier on a shipment, 1 unlinked card
-    db.orders = db.orders.map((o) => {
-      if (o.order_id === 'ord_demo_nike') {
-        return { ...o, merchant_raw: 'Nike Store US' };
-      }
-      if (o.order_id === 'ord_demo_marinelayer') {
-        return { ...o, merchant: 'Uniqlo', merchant_id: '', merchant_raw: 'Uniqlo' };
-      }
-      if (o.order_id === 'ord_demo_soccer_sokito') {
-        return { ...o, merchant: 'soccer', merchant_id: '', merchant_raw: 'soccer' };
-      }
-      if (o.order_id === 'ord_demo_soccer_return') {
-        return { ...o, card: 'Manual Card', payment_card_id: '', card_raw: 'Manual Card' };
-      }
-      return o;
-    });
     setupMemoryStore(db);
 
-    const issues = useAppStore.getState().getReconciliationIssues();
-    expect(issues.length).toBeGreaterThanOrEqual(4);
-
-    // 1. Mismatch Revert -> restores raw cell to canonical entity name
-    const mismatch = issues.find(
-      (i): i is MismatchReconciliationIssue =>
-        i.kind === 'mismatch' && i.entityId === nikeEntity.entity_id,
-    )!;
-    expect(await useAppStore.getState().resolveMismatchRevert(mismatch)).toBe(true);
-    expect(
-      useAppStore.getState().snapshot!.orders.find((o) => o.order_id === 'ord_demo_nike')!
-        .merchant_raw,
-    ).toBe('nike.com');
-
-    // 2. Unlinked Merge -> links "soccer" to soccer.com
-    const unlinkedSoccer = useAppStore
-      .getState()
-      .getReconciliationIssues('merchant')
-      .find(
-        (i): i is UnlinkedReconciliationIssue =>
-          i.kind === 'unlinked' && i.normalizedText === 'soccer',
-      )!;
-    expect(await useAppStore.getState().resolveUnlinkedMerge(unlinkedSoccer, soccerEntity.entity_id)).toBe(
-      true,
-    );
-    expect(
-      useAppStore.getState().snapshot!.orders.find((o) => o.order_id === 'ord_demo_soccer_sokito')!
-        .merchant_id,
-    ).toBe(soccerEntity.entity_id);
-
-    // 3. Unlinked Create -> creates Uniqlo entity & links order
-    const unlinkedUniqlo = useAppStore
-      .getState()
-      .getReconciliationIssues('merchant')
-      .find(
-        (i): i is UnlinkedReconciliationIssue =>
-          i.kind === 'unlinked' && i.normalizedText === 'uniqlo',
-      )!;
-    const createdUniqlo = await useAppStore.getState().resolveUnlinkedCreate(unlinkedUniqlo);
-    expect(createdUniqlo?.name).toBe('Uniqlo');
-    expect(
-      useAppStore.getState().entities.some((e) => e.entity_id === createdUniqlo!.entity_id),
-    ).toBe(true);
-
-    // 4. Dismiss unlinked card -> persists in ignored_unlinked and clears NEEDS REVIEW
-    const unlinkedCard = useAppStore
-      .getState()
-      .getReconciliationIssues('payment_card')
-      .find((i): i is UnlinkedReconciliationIssue => i.kind === 'unlinked')!;
-    expect(await useAppStore.getState().dismissUnlinkedIssue(unlinkedCard)).toBe(true);
-    expect(useAppStore.getState().getReconciliationIssues('payment_card')).toHaveLength(0);
-
-    // 5. Mismatch Adopt -> renames canonical entity
-    const snapBeforeAdopt = useAppStore.getState().snapshot!;
-    const mutatedOrders = snapBeforeAdopt.orders.map((o) =>
-      o.order_id === 'ord_demo_nike' ? { ...o, merchant_raw: 'Nike.com Official' } : o,
-    );
-    setupMemoryStore({ ...snapBeforeAdopt, orders: mutatedOrders });
-    const adoptIssue = useAppStore
-      .getState()
-      .getReconciliationIssues('merchant')
-      .find((i): i is MismatchReconciliationIssue => i.kind === 'mismatch')!;
-    const adopted = await useAppStore.getState().resolveMismatchAdopt(adoptIssue);
-    expect(adopted?.name).toBe('Nike.com Official');
-    expect(useAppStore.getState().reconciliationIssues).toHaveLength(0);
-    expect(useAppStore.getState().reconciliationCounts).toEqual({
-      merchant: 0,
-      carrier: 0,
-      payment_card: 0,
-    });
-  });
-
-  it('syncs createdEntities and nextMeta immediately on *WithEntities shipment/return updates and order creates', async () => {
-    const db = createSeedDemoDatabase();
-    // Pre-ignore a carrier key so we verify nextMeta clears ignored_unlinked when carrier is recreated
-    db.meta.ignored_unlinked = [
-      makeIgnoredUnlinkedKey('carrier', 'OnTrac'),
-      makeIgnoredUnlinkedKey('carrier', 'LaserShip'),
-      makeIgnoredUnlinkedKey('carrier', 'Purolator'),
-    ];
-    setupMemoryStore(db);
-
-    // 1. updateShipmentStatus via persistShipmentStatusChangeWithEntities
     await useAppStore.getState().updateShipmentStatus('shp_nk_2', 'shipped', {
       carrier: 'OnTrac',
       date: '2026-12-04',
@@ -283,11 +192,7 @@ describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & ta
     expect(
       useAppStore.getState().entities.some((e) => e.entity_type === 'carrier' && e.name === 'OnTrac'),
     ).toBe(true);
-    expect(useAppStore.getState().snapshot!.meta.ignored_unlinked).not.toContain(
-      makeIgnoredUnlinkedKey('carrier', 'OnTrac'),
-    );
 
-    // 2. updateReturn via persistUpdateReturnWithEntities
     await useAppStore.getState().updateReturn('ret_sc1_1', {
       carrier: 'LaserShip',
     });
@@ -296,11 +201,7 @@ describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & ta
         .getState()
         .entities.some((e) => e.entity_type === 'carrier' && e.name === 'LaserShip'),
     ).toBe(true);
-    expect(useAppStore.getState().snapshot!.meta.ignored_unlinked).not.toContain(
-      makeIgnoredUnlinkedKey('carrier', 'LaserShip'),
-    );
 
-    // 3. updateReturnStatus via persistReturnStatusChangeWithEntities
     await useAppStore.getState().updateReturnStatus('ret_sc1_1', 'delivered', {
       carrier: 'Purolator',
       date: '2026-12-05',
@@ -310,17 +211,13 @@ describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & ta
         .getState()
         .entities.some((e) => e.entity_type === 'carrier' && e.name === 'Purolator'),
     ).toBe(true);
-    expect(useAppStore.getState().snapshot!.meta.ignored_unlinked).not.toContain(
-      makeIgnoredUnlinkedKey('carrier', 'Purolator'),
-    );
 
-    // 4. addOrder syncs created merchant & card entities immediately
     const newOrderId = await useAppStore.getState().addOrder({
       merchant: 'Patagonia',
       order_number: 'PAT-100',
       order_date: '2026-12-06',
       total_amount: 199,
-      card: 'Chase Sapphire Reserve',
+      payment_card_id: 'ent_crd_demo_ppg',
       items: [{ name: 'Nano Puff Jacket', size: 'L', quantity: 1 }],
     });
     expect(newOrderId).not.toBeNull();
@@ -329,14 +226,14 @@ describe('useAppStore Entities CRUD, RC2 Reconciliation, *WithEntities sync & ta
         .getState()
         .entities.some((e) => e.entity_type === 'merchant' && e.name === 'Patagonia'),
     ).toBe(true);
-    expect(
-      useAppStore
-        .getState()
-        .entities.some((e) => e.entity_type === 'payment_card' && e.name === 'Chase Sapphire Reserve'),
-    ).toBe(true);
+    const patOrder = useAppStore
+      .getState()
+      .snapshot!.orders.find((o) => o.order_id === newOrderId)!;
+    expect(patOrder.payment_card_id).toBe('ent_crd_demo_ppg');
+    expect(patOrder.card).toBe('PPG Amex Platinum 1003');
   });
 
-  it('blocks Entity CRUD and RC2 mutations in read-only workspaces', async () => {
+  it('blocks Entity CRUD mutations in read-only workspaces', async () => {
     setupMemoryStore(undefined, false);
     const beforeCount = useAppStore.getState().entities.length;
 

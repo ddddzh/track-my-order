@@ -21,7 +21,6 @@ import type { DatabaseSnapshot, WorkspaceDescriptor } from '../../types/domain';
 import App from '../../App';
 import { createSeedDemoDatabase } from '../demoData';
 import { getValidAccessToken, invalidateCachedToken, resetAuthStateForTests } from '../google/auth';
-import { saveGoogleCredentials } from '../google/config';
 import { fetchDriveThumbnailBytesPassively } from '../google/driveClient';
 import { syncDynamicWebAppManifest } from '../pwaManifest';
 import { buildWorkspaceHash, parseWorkspaceLinkFromLocation } from '../workspaceUrl';
@@ -193,7 +192,8 @@ describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way backgro
 
     resetAuthStateForTests();
     resetSnapshotCacheForTests();
-    saveGoogleCredentials('123456-pwa.apps.googleusercontent.com', 'pwa-api-key');
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '123456-pwa.apps.googleusercontent.com');
+    vi.stubEnv('VITE_GOOGLE_API_KEY', 'pwa-api-key');
 
     useAppStore.setState({
       activeTab: 'inbox',
@@ -218,6 +218,7 @@ describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way backgro
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     resetAuthStateForTests();
     resetSnapshotCacheForTests();
     Object.defineProperty(globalThis, 'localStorage', { value: origLocal, configurable: true, writable: true });

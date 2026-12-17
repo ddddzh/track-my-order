@@ -2,13 +2,16 @@ import type {
   AnySheetTabName,
   CoreSheetTabName,
   DatabaseMeta,
-  OptionalSheetTabName,
 } from '../../../types/domain';
 import { nowIso } from '../../id';
 
-export const SCHEMA_VERSION = '1.5';
+export const SCHEMA_VERSION = '2.0';
 
-export const CORE_SHEET_TABS: readonly CoreSheetTabName[] = [
+/**
+ * Legacy 6 core tabs present in pre-v1.5 spreadsheets (used solely to detect legacy 6-tab sheets
+ * without `Entities` so `openGoogleWorkspace` opens them read-only without overwriting `_Meta`).
+ */
+export const LEGACY_SIX_CORE_TABS: readonly CoreSheetTabName[] = [
   '_Meta',
   'Orders',
   'Items',
@@ -17,18 +20,13 @@ export const CORE_SHEET_TABS: readonly CoreSheetTabName[] = [
   'Attachments',
 ];
 
-export const OPTIONAL_SHEET_TABS: readonly OptionalSheetTabName[] = ['Entities'];
-
-export const ALL_SHEET_TABS: readonly AnySheetTabName[] = [
-  ...CORE_SHEET_TABS,
-  ...OPTIONAL_SHEET_TABS,
+export const CORE_SHEET_TABS: readonly CoreSheetTabName[] = [
+  ...LEGACY_SIX_CORE_TABS,
+  'Entities',
 ];
 
-/**
- * Backward-compatible export containing the 6 core schema tabs.
- * Legacy v1.0-v1.4 spreadsheets are recognized via `CORE_SHEET_TABS` so they
- * never trigger destructive `_Meta` re-initialization or block read-only users.
- */
+export const ALL_SHEET_TABS: readonly AnySheetTabName[] = CORE_SHEET_TABS;
+
 export const SHEET_TABS: CoreSheetTabName[] = [...CORE_SHEET_TABS];
 
 export const SHEET_HEADERS: Record<AnySheetTabName, readonly string[]> = {
@@ -127,13 +125,20 @@ export const SHEET_HEADERS: Record<AnySheetTabName, readonly string[]> = {
     'notes',
     'created_at',
     'updated_at',
+    'default_return_window_days',
+    'default_return_window_anchor',
+    'card_issuer',
+    'card_product',
+    'card_last_digits',
+    'card_holder',
   ],
 };
 
 /**
- * Expected core column header prefixes shared across all Track My Order schema versions (v1.0-v1.5).
+ * Expected core column header prefixes across all 7 Schema v2.0 core tabs.
  * Trailing schema additions (`Orders.title`, `Orders.merchant_id`, `Orders.payment_card_id`,
- * `Shipments.carrier_id`, `Returns.carrier_id`) and any user custom trailing columns come after these prefixes.
+ * `Shipments.carrier_id`, `Returns.carrier_id`, `Entities` policy/card columns) and any user
+ * custom trailing columns come after these prefixes.
  */
 export const CORE_HEADER_PREFIXES: Record<CoreSheetTabName, readonly string[]> = {
   _Meta: ['key', 'value'],
@@ -187,6 +192,16 @@ export const CORE_HEADER_PREFIXES: Record<CoreSheetTabName, readonly string[]> =
     'updated_at',
   ],
   Attachments: SHEET_HEADERS.Attachments,
+  Entities: [
+    'entity_id',
+    'entity_type',
+    'name',
+    'normalized_name',
+    'status',
+    'notes',
+    'created_at',
+    'updated_at',
+  ],
 };
 
 export const PRIMARY_KEY_COLUMN: Record<Exclude<AnySheetTabName, '_Meta'>, string> = {
@@ -231,7 +246,7 @@ export const PLAIN_TEXT_COLUMNS: Partial<Record<AnySheetTabName, readonly string
     'carrier_id',
   ],
   Attachments: ['attachment_id', 'order_id', 'target_id', 'drive_file_id'],
-  Entities: ['entity_id'],
+  Entities: ['entity_id', 'card_last_digits'],
 };
 
 export type SheetCellValue = string | number;
@@ -367,10 +382,6 @@ export function createDefaultMeta(
     root_folder_id: rootFolderId,
     attachments_folder_id: attachmentsFolderId,
     images_folder_id: imagesFolderId,
-    saved_cards: [],
-    saved_merchants: [],
-    saved_carriers: [],
-    ignored_unlinked: [],
     created_at: now,
     updated_at: now,
   };
@@ -383,22 +394,9 @@ export function serializeMetaToRows(meta: DatabaseMeta): SheetCellValue[][] {
     ['root_folder_id', meta.root_folder_id || ''],
     ['attachments_folder_id', meta.attachments_folder_id || ''],
     ['images_folder_id', meta.images_folder_id || ''],
-    ['saved_cards', JSON.stringify(meta.saved_cards ?? [])],
-    ['saved_merchants', JSON.stringify(meta.saved_merchants ?? [])],
-    ['saved_carriers', JSON.stringify(meta.saved_carriers ?? [])],
-    ['ignored_unlinked', JSON.stringify(meta.ignored_unlinked ?? [])],
     ['created_at', meta.created_at || nowIso()],
     ['updated_at', meta.updated_at || nowIso()],
   ];
-}
-
-function parseJsonStringArray(raw: string | undefined): string[] {
-  try {
-    const parsed = JSON.parse(raw || '[]');
-    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
-  } catch {
-    return [];
-  }
 }
 
 export function parseMetaRows(rows: unknown[][] | undefined): DatabaseMeta {
@@ -419,10 +417,6 @@ export function parseMetaRows(rows: unknown[][] | undefined): DatabaseMeta {
   meta.images_folder_id = kv.get('images_folder_id') || '';
   meta.created_at = kv.get('created_at') || meta.created_at;
   meta.updated_at = kv.get('updated_at') || meta.updated_at;
-  meta.saved_cards = parseJsonStringArray(kv.get('saved_cards'));
-  meta.saved_merchants = parseJsonStringArray(kv.get('saved_merchants'));
-  meta.saved_carriers = parseJsonStringArray(kv.get('saved_carriers'));
-  meta.ignored_unlinked = parseJsonStringArray(kv.get('ignored_unlinked'));
 
   return meta;
 }

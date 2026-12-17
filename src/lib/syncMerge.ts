@@ -15,6 +15,9 @@ import {
 } from './merge/mergeDomainTables';
 import {
   mergeEntitiesPhaseA,
+  resurrectReferencedDeletedEntities,
+} from './merge/mergeEntities';
+import {
   resolveAggregateDeletesPhaseB,
   type WorkingLocalTables,
 } from './merge/mergeEntitiesAndResurrection';
@@ -189,6 +192,16 @@ export function mergeSnapshots3Way(
     uxNotices,
   });
 
+  resurrectReferencedDeletedEntities({
+    base,
+    local,
+    mergedEntities: phaseA.mergedEntities,
+    mergedOrdersMap,
+    mergedShipmentsMap,
+    mergedReturnsMap,
+    uxNotices,
+  });
+
   const { mergedAttachmentsMap, autoReparentedAttachmentIds } = mergeAttachmentsTable({
     baseAttachmentsById,
     remoteAttachmentsById,
@@ -199,12 +212,7 @@ export function mergeSnapshots3Way(
     mergedItemsMap,
   });
 
-  const { mergedMeta, hasEntities } = mergeDatabaseMetaPhaseF(
-    base,
-    remote,
-    local,
-    phaseA.mergedEntities,
-  );
+  const mergedMeta = mergeDatabaseMetaPhaseF(remote, local);
 
   const mergedSnapshot: DatabaseSnapshot = {
     meta: mergedMeta,
@@ -214,7 +222,6 @@ export function mergeSnapshots3Way(
     returns: preserveOrderWithAdditions(remote.returns, mergedReturnsMap, tables.returns, (r) => r.return_id),
     attachments: preserveOrderWithAdditions(remote.attachments, mergedAttachmentsMap, tables.attachments, (a) => a.attachment_id),
     entities: phaseA.mergedEntities,
-    hasEntitiesTab: hasEntities,
     schemaMigrationStatus: remote.schemaMigrationStatus ?? local.schemaMigrationStatus,
   };
 

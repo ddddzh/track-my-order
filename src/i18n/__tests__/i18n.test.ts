@@ -31,7 +31,6 @@ describe('i18n language packs', () => {
 
   it('maintains 100% key parity between en and zh-CN dictionaries', () => {
     expect(collectKeys(zh)).toEqual(collectKeys(en));
-    expect(zh.guide.steps.length).toBe(en.guide.steps.length);
   });
 
   it('interpolates placeholders and singular/plural forms cleanly with fmt()', () => {
@@ -65,9 +64,11 @@ describe('i18n language packs', () => {
     expect(en.status.stepper.pending_refund).toBe('Pending Refund');
     expect(zh.status.stepper.pending_refund).toBe('待退款');
 
-    // Group 5: Entities manager & RC2 reconciliation
-    expect(en.entities.reconcile.sectionTitle).toBe('Needs Review');
-    expect(zh.entities.reconcile.sectionTitle).toBe('待核对');
+    // Entities manager & structured merchant/card config
+    expect(en.entities.merchantPolicy.sectionLabel).toBe('Default Return Window');
+    expect(zh.entities.merchantPolicy.sectionLabel).toBe('默认退货窗口计算');
+    expect(en.entities.cardConfig.lastDigitsLabel).toBe('Last digits (up to 5)');
+    expect(zh.entities.cardConfig.lastDigitsLabel).toBe('卡号末位（最多 5 位数字）');
     expect(fmt(en.entities.combobox.createOption, { name: 'Patagonia' })).toBe('+ Create "Patagonia"');
     expect(fmt(zh.entities.combobox.createOption, { name: 'Patagonia' })).toBe('+ 新建「Patagonia」');
   });

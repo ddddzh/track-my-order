@@ -259,7 +259,14 @@ export function createOptimisticMutationExecutor(
     const hadPriorBacklog = hasUnsyncedChanges(effectiveBase, snapshot, prevSyncMeta);
 
     const memoryWs: WorkspaceDescriptor = { ...activeWorkspace, mode: 'memory' };
-    const computed = await params.computeLocal(memoryWs, snapshot);
+    let computed: Awaited<ReturnType<typeof params.computeLocal>>;
+    try {
+      computed = await params.computeLocal(memoryWs, snapshot);
+    } catch (err) {
+      const { message } = handleErrorMessage(err);
+      set({ errorMessage: message, busyMessage: null });
+      return null;
+    }
     if (get().activeWorkspace?.id !== activeWorkspace.id) return null;
 
     if (activeWorkspace.mode !== 'google') {

@@ -1,13 +1,13 @@
 import type {
   DatabaseMeta,
-  DatabaseSnapshot,
   EntityRecord,
-  EntityType,
   OrderRecord,
+  ReturnWindowAnchor,
   WorkspaceDescriptor,
 } from '../types/domain';
 import { buildOrderAttachmentsFolderName } from '../lib/attachmentNaming';
-import { nowIso } from '../lib/id';
+import { createId, nowIso } from '../lib/id';
+import { normalizeMerchantReturnPolicy } from '../lib/returnWindow';
 import type { WorkspaceLinkParams } from '../lib/workspaceUrl';
 import {
   APP_ROLE_ATTACHMENTS_ROOT,
@@ -23,9 +23,8 @@ import {
   type DriveFileMeta,
 } from '../lib/google/driveClient';
 import {
-  allocateDeterministicEntityId,
-  makeIgnoredUnlinkedKey,
   normalizeEntityName,
+  normalizeEntityRecord,
   resolveOrderMerchant,
 } from '../lib/google/schema';
 import {
@@ -158,7 +157,7 @@ export function resolveCanonicalMerchantForFolder(
   entities?: readonly EntityRecord[],
 ): string {
   if (!entities || entities.length === 0) return order.merchant;
-  const resolved = resolveOrderMerchant(order, entities, '');
+  const resolved = resolveOrderMerchant(order, entities);
   return resolved.displayName || order.merchant;
 }
 
@@ -443,13 +442,30 @@ export async function ensureOrderAttachmentsFolder(
   return pending;
 }
 
-export function resolveOrStageEntity(
+export function resolveLinkedPaymentCard(
+  entitiesPool: readonly EntityRecord[],
+  explicitCardId: string | undefined,
+): { entity_id: string; name: string } {
+  const cleanId = (explicitCardId ?? '').trim();
+  if (!cleanId) {
+    return { entity_id: '', name: '' };
+  }
+  const byId = entitiesPool.find(
+    (e) => e.entity_id === cleanId && e.entity_type === 'payment_card',
+  );
+  if (!byId) {
+    throw new Error(`ENTITY_NOT_FOUND: Payment card "${cleanId}" not found.`);
+  }
+  return { entity_id: byId.entity_id, name: byId.name };
+}
+
+export function resolveOrCreateNamedEntity(
   entitiesPool: EntityRecord[],
-  entityType: EntityType,
+  entityType: 'merchant' | 'carrier',
   rawName: string | undefined,
   explicitEntityId: string | undefined,
   now: string,
-  allowCreate: boolean,
+  initialMerchantPolicy?: { days: number | null; anchor: ReturnWindowAnchor },
 ): { entity_id: string; name: string; created: EntityRecord | null } {
   const explicitId = (explicitEntityId ?? '').trim();
   const cleanName = (rawName ?? '').trim();
@@ -478,64 +494,37 @@ export function resolveOrStageEntity(
     return { entity_id: exactActive.entity_id, name: exactActive.name, created: null };
   }
 
-  const exactAny = entitiesPool.find(
+  const exactArchived = entitiesPool.find(
     (e) =>
       e.entity_type === entityType &&
       normalizeEntityName(e.normalized_name || e.name) === norm,
   );
-  if (exactAny) {
-    return { entity_id: exactAny.entity_id, name: exactAny.name, created: null };
+  if (exactArchived) {
+    return { entity_id: exactArchived.entity_id, name: exactArchived.name, created: null };
   }
 
-  if (!allowCreate) {
-    return { entity_id: '', name: cleanName, created: null };
-  }
+  const prefix = entityType === 'merchant' ? 'ent_mer' : 'ent_car';
+  const merchantPolicy =
+    entityType === 'merchant' && initialMerchantPolicy
+      ? normalizeMerchantReturnPolicy(
+          'merchant',
+          initialMerchantPolicy.days,
+          initialMerchantPolicy.anchor,
+        )
+      : { days: null, anchor: '' as ReturnWindowAnchor };
 
-  const entityId = allocateDeterministicEntityId(entityType, norm, entitiesPool);
-  const created: EntityRecord = {
-    entity_id: entityId,
+  const created = normalizeEntityRecord({
+    entity_id: createId(prefix),
     entity_type: entityType,
     name: cleanName,
     normalized_name: norm,
     status: 'active',
     notes: '',
+    default_return_window_days: merchantPolicy.days,
+    default_return_window_anchor: merchantPolicy.anchor,
     created_at: now,
     updated_at: now,
-  };
+  });
   entitiesPool.push(created);
   return { entity_id: created.entity_id, name: created.name, created };
-}
-
-/**
- * Removes newly created entity keys from `_Meta.ignored_unlinked` when present.
- */
-export function reconcileIgnoredUnlinkedForCreatedEntities(
-  currentSnapshot: DatabaseSnapshot | undefined,
-  entitiesReady: boolean,
-  createdEntities: readonly EntityRecord[],
-  now: string,
-): { nextMeta?: DatabaseMeta; metaPatch: Record<string, string> } {
-  const metaPatch: Record<string, string> = {};
-  if (!currentSnapshot) {
-    return { nextMeta: undefined, metaPatch };
-  }
-  let nextMeta = currentSnapshot.meta;
-  if (
-    entitiesReady &&
-    createdEntities.length > 0 &&
-    (currentSnapshot.meta.ignored_unlinked?.length ?? 0) > 0
-  ) {
-    const createdKeys = new Set(
-      createdEntities.map((e) => makeIgnoredUnlinkedKey(e.entity_type, e.normalized_name)),
-    );
-    const filteredIgnored = (currentSnapshot.meta.ignored_unlinked ?? []).filter(
-      (k) => !createdKeys.has(k),
-    );
-    if (filteredIgnored.length !== (currentSnapshot.meta.ignored_unlinked ?? []).length) {
-      nextMeta = { ...currentSnapshot.meta, ignored_unlinked: filteredIgnored, updated_at: now };
-      metaPatch.ignored_unlinked = JSON.stringify(filteredIgnored);
-      metaPatch.updated_at = now;
-    }
-  }
-  return { nextMeta, metaPatch };
 }

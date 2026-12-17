@@ -2,13 +2,12 @@ import type {
   AttachmentRecord,
   DatabaseMeta,
   DatabaseSnapshot,
-  EntityRecord,
   ItemRecord,
   ReturnRecord,
   ShipmentRecord,
 } from '../../types/domain';
 import { buildAttachmentFileName } from '../attachmentNaming';
-import { makeIgnoredUnlinkedKey, SCHEMA_VERSION } from '../google/schema';
+import { SCHEMA_VERSION } from '../google/schema';
 import type { WorkspaceSyncMeta } from '../snapshotCache';
 import type { WorkingLocalTables } from './mergeEntitiesAndResurrection';
 import {
@@ -234,49 +233,16 @@ export function mergeAttachmentsTable(params: {
 }
 
 export function mergeDatabaseMetaPhaseF(
-  base: DatabaseSnapshot,
   remote: DatabaseSnapshot,
   local: DatabaseSnapshot,
-  mergedEntities: readonly EntityRecord[],
-): { mergedMeta: DatabaseMeta; hasEntities: boolean } {
-  const baseIgnored = new Set(base.meta.ignored_unlinked ?? []);
-  const remoteIgnored = new Set(remote.meta.ignored_unlinked ?? []);
-  const localIgnored = new Set(local.meta.ignored_unlinked ?? []);
-
-  const mergedIgnoredSet = new Set<string>(baseIgnored);
-  for (const k of remoteIgnored) if (!baseIgnored.has(k)) mergedIgnoredSet.add(k);
-  for (const k of localIgnored) if (!baseIgnored.has(k)) mergedIgnoredSet.add(k);
-  for (const k of baseIgnored) {
-    if (!remoteIgnored.has(k) || !localIgnored.has(k)) mergedIgnoredSet.delete(k);
-  }
-  for (const ent of mergedEntities) {
-    mergedIgnoredSet.delete(makeIgnoredUnlinkedKey(ent.entity_type, ent.normalized_name));
-  }
-
-  const hasEntities = Boolean(remote.hasEntitiesTab || local.hasEntitiesTab);
-  const mergeStringSet = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
-    Array.from(new Set([...(a ?? []), ...(b ?? [])]));
-
-  const mergedMeta: DatabaseMeta = {
-    ...remote.meta,
+): DatabaseMeta {
+  return {
     schema_version: remote.meta.schema_version || local.meta.schema_version || SCHEMA_VERSION,
     root_folder_id: remote.meta.root_folder_id || local.meta.root_folder_id || '',
     attachments_folder_id:
       remote.meta.attachments_folder_id || local.meta.attachments_folder_id || '',
     images_folder_id: remote.meta.images_folder_id || local.meta.images_folder_id || '',
-    saved_merchants: hasEntities
-      ? remote.meta.saved_merchants
-      : mergeStringSet(remote.meta.saved_merchants, local.meta.saved_merchants),
-    saved_cards: hasEntities
-      ? remote.meta.saved_cards
-      : mergeStringSet(remote.meta.saved_cards, local.meta.saved_cards),
-    saved_carriers: hasEntities
-      ? remote.meta.saved_carriers
-      : mergeStringSet(remote.meta.saved_carriers, local.meta.saved_carriers),
-    ignored_unlinked: Array.from(mergedIgnoredSet),
     created_at: remote.meta.created_at || local.meta.created_at,
     updated_at: remote.meta.updated_at,
   };
-
-  return { mergedMeta, hasEntities };
 }

@@ -33,6 +33,7 @@ interface MetadataComboboxProps {
   entityId?: string;
   onChange: (next: MetadataComboboxValue) => void;
   candidates?: readonly EntityCandidate[];
+  allowCreate?: boolean;
   label?: string;
   labelTrailing?: ReactNode;
   inputId?: string;
@@ -52,6 +53,7 @@ export function MetadataCombobox({
   entityId = '',
   onChange,
   candidates: explicitCandidates,
+  allowCreate = true,
   label,
   labelTrailing,
   inputId,
@@ -70,6 +72,7 @@ export function MetadataCombobox({
     entityId,
     onChange,
     explicitCandidates,
+    allowCreate,
     inputId,
     placeholder,
     disabled,
@@ -87,6 +90,7 @@ export function MetadataCombobox({
     isLocked,
     isOpen,
     activeIndex,
+    displayedInputValue,
     state,
     typeSingular,
     typePlural,
@@ -158,7 +162,7 @@ export function MetadataCombobox({
           required={required}
           disabled={isLocked}
           readOnly={isLocked}
-          value={value}
+          value={displayedInputValue}
           placeholder={resolvedPlaceholder}
           aria-label={ariaLabel ?? (label ? undefined : typeSingular)}
           aria-expanded={isOpen && !isLocked}
@@ -199,7 +203,7 @@ export function MetadataCombobox({
           </span>
         )}
 
-        {!isLocked && value.length > 0 && (
+        {!isLocked && (displayedInputValue.length > 0 || entityId.length > 0) && (
           <button
             type="button"
             data-combobox-clear="true"
@@ -233,7 +237,7 @@ export function MetadataCombobox({
         )}
       </div>
 
-      {!isOpen && !isLocked && state.exactArchivedMatch && !isCurrentlyLinkedArchived && (
+      {!isOpen && !isLocked && allowCreate && state.exactArchivedMatch && !isCurrentlyLinkedArchived && (
         <div
           data-combobox-archived-inline="true"
           className="mt-1.5 flex items-center gap-1.5 rounded-xl bg-[#FEF3C7] px-2.5 py-1.5 text-[12px] text-[#92400E]"

@@ -19,14 +19,15 @@ import {
   SCHEMA_VERSION,
 } from '../lib/google/schema';
 import {
-  ensureEntitiesTab,
+  deleteMetaKeysRaw,
   ensureTrailingSchemaColumns,
   fetchCoreTabHeaders,
   fetchFullDatabase,
   getSpreadsheetStructure,
   hasAllCoreSchemaTabs,
-  hasEntitiesTab,
+  hasLegacySixCoreTabs,
   initializeDatabaseSpreadsheet,
+  patchMetaKeysRaw,
 } from '../lib/google/sheetsClient';
 import {
   getCachedImagesFolderForWorkspace,
@@ -34,10 +35,7 @@ import {
   mapToWorkspaceAccessError,
   WorkspaceAccessError,
 } from './workspaceCore';
-import {
-  deduplicateEntitiesInSheet,
-  migrateLegacySnapshotToEntities,
-} from './entityMigrationService';
+import { deduplicatePhysicalEntityIdRowsInSheet } from './entityCatalogService';
 import {
   deriveWorkspaceCapabilities,
   isDedicatedWorkspaceRoot,
@@ -48,11 +46,17 @@ type SpreadsheetStructure = Awaited<ReturnType<typeof getSpreadsheetStructure>>;
 
 interface OpenSchemaState {
   effectiveCanEdit: boolean;
-  entitiesTabAvailable: boolean;
-  entitiesTabJustCreated: boolean;
+  includeEntitiesTab: boolean;
   coreHeadersValid: boolean;
   schemaMigrationStatus: SchemaMigrationStatus;
 }
+
+const LEGACY_META_ARRAY_KEYS = [
+  'saved_cards',
+  'saved_merchants',
+  'saved_carriers',
+  'ignored_unlinked',
+] as const;
 
 function buildHeaderFailureStatus(
   mismatches: ReadonlyArray<{ tab: CoreSheetTabName; reason: string }>,
@@ -62,6 +66,22 @@ function buildHeaderFailureStatus(
     reason: mismatches.map((m) => m.reason).join(' '),
     mismatches: mismatches.map((m) => ({ tab: m.tab, reason: m.reason })),
   };
+}
+
+function hasUnlinkedLegacyEntityRows(snapshot: DatabaseSnapshot): boolean {
+  for (const order of snapshot.orders) {
+    if (order.merchant.trim() && !(order.merchant_id ?? '').trim()) return true;
+    if (order.card.trim() && !(order.payment_card_id ?? '').trim()) return true;
+  }
+  for (const shp of snapshot.shipments) {
+    if (shp.carrier.trim() && !(shp.carrier_id ?? '').trim()) return true;
+  }
+  for (const ret of snapshot.returns) {
+    if (ret.return_method === 'mail' && ret.carrier.trim() && !(ret.carrier_id ?? '').trim()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function prepareSpreadsheetSchemaOnOpen(
@@ -74,13 +94,23 @@ async function prepareSpreadsheetSchemaOnOpen(
 ): Promise<OpenSchemaState> {
   const state: OpenSchemaState = {
     effectiveCanEdit: driveCanEdit,
-    entitiesTabAvailable: hasEntitiesTab(structure),
-    entitiesTabJustCreated: false,
+    includeEntitiesTab: true,
     coreHeadersValid: true,
     schemaMigrationStatus: { status: 'ok' },
   };
 
   if (!hasAllCoreSchemaTabs(structure)) {
+    // B2: Never overwrite _Meta or initialize a legacy 6-tab sheet that lacks `Entities`.
+    if (hasLegacySixCoreTabs(structure)) {
+      state.effectiveCanEdit = false;
+      state.includeEntitiesTab = false;
+      state.schemaMigrationStatus = {
+        status: 'read_only_legacy',
+        reason: 'Legacy pre-v1.5 spreadsheet without Entities tab; opened in read-only mode.',
+      };
+      return state;
+    }
+
     if (!driveCanEdit) {
       throw new WorkspaceAccessError(
         'READ_ONLY_UNINIT',
@@ -89,13 +119,13 @@ async function prepareSpreadsheetSchemaOnOpen(
         'This Google Sheet has not been initialized for Track My Order and your account only has read-only access.',
       );
     }
+
     try {
       await initializeDatabaseSpreadsheet(spreadsheetId, {
         rootFolderId: rootFolderId || linkHints?.folderId || '',
         attachmentsFolderId: linkHints?.attachmentsFolderId || '',
         imagesFolderId: linkHints?.imagesFolderId || '',
       });
-      state.entitiesTabAvailable = true;
       return state;
     } catch (err) {
       throw mapToWorkspaceAccessError(err, link);
@@ -103,9 +133,6 @@ async function prepareSpreadsheetSchemaOnOpen(
   }
 
   if (!driveCanEdit) {
-    state.schemaMigrationStatus = state.entitiesTabAvailable
-      ? { status: 'ok' }
-      : { status: 'read_only_legacy' };
     return state;
   }
 
@@ -114,17 +141,10 @@ async function prepareSpreadsheetSchemaOnOpen(
     const colResult = await ensureTrailingSchemaColumns(spreadsheetId, structure, coreHeaders);
     if (!colResult.ok) {
       state.coreHeadersValid = false;
+      state.effectiveCanEdit = false;
       state.schemaMigrationStatus = buildHeaderFailureStatus(colResult.validation.mismatches);
       return state;
     }
-    const entResult = await ensureEntitiesTab(spreadsheetId, structure, coreHeaders);
-    if (!entResult.ok) {
-      state.coreHeadersValid = false;
-      state.schemaMigrationStatus = buildHeaderFailureStatus(entResult.validation.mismatches);
-      return state;
-    }
-    state.entitiesTabAvailable = true;
-    state.entitiesTabJustCreated = entResult.created;
   } catch (err) {
     if (isSessionExpiredError(err)) throw err;
     state.coreHeadersValid = false;
@@ -137,28 +157,48 @@ async function prepareSpreadsheetSchemaOnOpen(
   return state;
 }
 
-async function runEntityMigrationOrDedupeOnOpen(
+async function finalizeSchemaV2AndDedupeOnOpen(
   spreadsheetId: string,
   snapshot: DatabaseSnapshot,
   rawEntitiesRows: unknown[][] | undefined,
   state: OpenSchemaState,
 ): Promise<DatabaseSnapshot> {
   let nextSnapshot = snapshot;
-  if (state.effectiveCanEdit && state.coreHeadersValid && state.entitiesTabAvailable) {
-    const needsLegacyMigration =
-      state.entitiesTabJustCreated ||
-      compareSchemaVersion(nextSnapshot.meta.schema_version, SCHEMA_VERSION) < 0;
+
+  if (state.effectiveCanEdit && state.coreHeadersValid && state.includeEntitiesTab) {
     try {
-      if (needsLegacyMigration) {
-        nextSnapshot = await migrateLegacySnapshotToEntities(spreadsheetId, nextSnapshot);
-      } else {
-        const dupPlan = planEntityRowDeduplication(rawEntitiesRows);
-        if (dupPlan.plannedDeletes.length > 0 || Object.keys(dupPlan.remapEntityIds).length > 0) {
-          nextSnapshot = await deduplicateEntitiesInSheet(
-            spreadsheetId,
-            rawEntitiesRows,
-            nextSnapshot,
-          );
+      const dupPlan = planEntityRowDeduplication(rawEntitiesRows);
+      if (dupPlan.plannedDeletes.length > 0) {
+        nextSnapshot = await deduplicatePhysicalEntityIdRowsInSheet(
+          spreadsheetId,
+          rawEntitiesRows,
+          nextSnapshot,
+        );
+      }
+
+      if (compareSchemaVersion(nextSnapshot.meta.schema_version, SCHEMA_VERSION) < 0) {
+        if (hasUnlinkedLegacyEntityRows(nextSnapshot)) {
+          state.effectiveCanEdit = false;
+          state.schemaMigrationStatus = {
+            status: 'migration_failed',
+            reason:
+              'Spreadsheet contains unlinked legacy merchant, card, or carrier values without entity IDs.',
+          };
+        } else {
+          const now = nowIso();
+          await patchMetaKeysRaw(spreadsheetId, {
+            schema_version: SCHEMA_VERSION,
+            updated_at: now,
+          });
+          await deleteMetaKeysRaw(spreadsheetId, LEGACY_META_ARRAY_KEYS);
+          nextSnapshot = {
+            ...nextSnapshot,
+            meta: {
+              ...nextSnapshot.meta,
+              schema_version: SCHEMA_VERSION,
+              updated_at: now,
+            },
+          };
         }
       }
     } catch (err) {
@@ -171,19 +211,10 @@ async function runEntityMigrationOrDedupeOnOpen(
     }
   }
 
-  const failedStatus =
-    state.schemaMigrationStatus.status === 'header_validation_failed' ||
-    state.schemaMigrationStatus.status === 'migration_failed';
-  return failedStatus
-    ? {
-        ...nextSnapshot,
-        hasEntitiesTab: false,
-        schemaMigrationStatus: state.schemaMigrationStatus,
-      }
-    : {
-        ...nextSnapshot,
-        schemaMigrationStatus: state.schemaMigrationStatus,
-      };
+  return {
+    ...nextSnapshot,
+    schemaMigrationStatus: state.schemaMigrationStatus,
+  };
 }
 
 async function resolveOpenedParentFolderName(
@@ -315,13 +346,13 @@ export async function openGoogleWorkspace(
   let fetched: Awaited<ReturnType<typeof fetchFullDatabase>>;
   try {
     fetched = await fetchFullDatabase(spreadsheetId, {
-      hasEntitiesTab: schemaState.entitiesTabAvailable,
+      includeEntitiesTab: schemaState.includeEntitiesTab,
     });
   } catch (err) {
     throw mapToWorkspaceAccessError(err, link);
   }
 
-  const snapshot = await runEntityMigrationOrDedupeOnOpen(
+  const snapshot = await finalizeSchemaV2AndDedupeOnOpen(
     spreadsheetId,
     fetched.snapshot,
     fetched.rawEntitiesRows,

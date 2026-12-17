@@ -1,4 +1,4 @@
-export type SettingsSubPage = 'main' | 'entities' | 'stats' | 'inspector' | 'guide';
+export type SettingsSubPage = 'main' | 'entities' | 'stats' | 'inspector';
 
 interface SettingsViewSessionState {
   subPage: SettingsSubPage;

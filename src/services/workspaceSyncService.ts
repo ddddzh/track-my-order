@@ -52,7 +52,8 @@ import {
   resolveCanonicalMerchantForFolder,
   WorkspaceAccessError,
 } from './workspaceCore';
-import { deduplicateEntitiesInSheet } from './entityMigrationService';
+import { deduplicatePhysicalEntityIdRowsInSheet } from './entityCatalogService';
+import { syncSingleOrderDriveFolderOnUpdate } from './orderItemPersistenceService';
 import { rememberWorkspace } from './workspaceLifecycleService';
 import { openGoogleWorkspace } from './workspaceOpenService';
 
@@ -170,7 +171,7 @@ export async function revalidateGoogleWorkspaceFast(
 
   try {
     [fullDb, driveMeta] = await Promise.all([
-      fetchFullDatabase(spreadsheetId, { hasEntitiesTab: true }),
+      fetchFullDatabase(spreadsheetId),
       getDriveFileMetadata(spreadsheetId),
     ]);
   } catch (err) {
@@ -210,15 +211,14 @@ export async function revalidateGoogleWorkspaceFast(
 
   let snapshot: DatabaseSnapshot = {
     ...fullDb.snapshot,
-    hasEntitiesTab: true,
     schemaMigrationStatus: { status: 'ok' },
   };
 
   if (driveMeta.capabilities?.canEdit) {
     const dupPlan = planEntityRowDeduplication(fullDb.rawEntitiesRows);
-    if (dupPlan.plannedDeletes.length > 0 || Object.keys(dupPlan.remapEntityIds).length > 0) {
+    if (dupPlan.plannedDeletes.length > 0) {
       try {
-        snapshot = await deduplicateEntitiesInSheet(
+        snapshot = await deduplicatePhysicalEntityIdRowsInSheet(
           spreadsheetId,
           fullDb.rawEntitiesRows,
           snapshot,
@@ -383,6 +383,36 @@ export async function persistDirectNewOrderRemote(
   const { metaPatch } = buildRemoteWritePlan(preSnap, nextSnap);
   if (Object.keys(metaPatch).length > 0) {
     await patchMetaKeysRaw(spreadsheetId, metaPatch);
+  }
+}
+
+export async function persistDirectSnapshotDiffRemote(
+  spreadsheetId: string,
+  preSnap: DatabaseSnapshot,
+  nextSnap: DatabaseSnapshot,
+): Promise<void> {
+  const plan = buildRemoteWritePlan(preSnap, nextSnap);
+  await executeRemoteWritePlan(spreadsheetId, plan);
+}
+
+export async function persistDirectUpdateOrderRemote(
+  workspace: WorkspaceDescriptor,
+  preSnap: DatabaseSnapshot,
+  nextSnap: DatabaseSnapshot,
+  orderId: string,
+): Promise<void> {
+  const plan = buildRemoteWritePlan(preSnap, nextSnap);
+  await executeRemoteWritePlan(workspace.id, plan);
+  if (workspace.mode !== 'google') return;
+  const prevOrder = preSnap.orders.find((o) => o.order_id === orderId);
+  const nextOrder = nextSnap.orders.find((o) => o.order_id === orderId);
+  if (prevOrder && nextOrder) {
+    await syncSingleOrderDriveFolderOnUpdate(
+      prevOrder,
+      nextOrder,
+      preSnap.entities,
+      nextSnap.entities,
+    );
   }
 }
 

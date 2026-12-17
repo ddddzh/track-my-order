@@ -97,6 +97,12 @@ function makeEntity(
     normalized_name: normalizeEntityName(name),
     status: 'active',
     notes: '',
+    default_return_window_days: null,
+    default_return_window_anchor: '',
+    card_issuer: '',
+    card_product: '',
+    card_last_digits: '',
+    card_holder: '',
     created_at: '2026-11-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
   };
@@ -107,14 +113,12 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
     order_id: 'ord_1',
     merchant: 'nike.com',
     merchant_id: '',
-    merchant_raw: 'nike.com',
     title: '',
     order_number: 'ORD-9999',
     order_date: '2026-12-01',
     total_amount: 120,
     card: 'Amex Gold',
     payment_card_id: '',
-    card_raw: 'Amex Gold',
     status_override: '',
     return_window_days: 30,
     return_window_anchor: 'delivery',
@@ -155,7 +159,6 @@ function makeShipment(overrides: Partial<ShipmentRecord> = {}): ShipmentRecord {
     label: 'Parcel 1',
     carrier: 'UPS',
     carrier_id: '',
-    carrier_raw: 'UPS',
     tracking_number: '1Z999AA10123456784',
     tracking_url: '',
     status: 'shipped',
@@ -175,7 +178,6 @@ function makeReturn(overrides: Partial<ReturnRecord> = {}): ReturnRecord {
     rma_number: 'RMA-555',
     carrier: 'UPS',
     carrier_id: '',
-    carrier_raw: 'UPS',
     tracking_number: '',
     tracking_url: '',
     status: 'pending',
@@ -201,7 +203,6 @@ function makeSnapshot(parts: Partial<DatabaseSnapshot> = {}): DatabaseSnapshot {
     returns: [],
     attachments: [],
     entities: [],
-    hasEntitiesTab: true,
     ...parts,
   };
 }
@@ -220,7 +221,6 @@ function mountWorkspaceState(
     activeShipmentId: null,
     activeReturnId: null,
     newOrderSheetOpen: false,
-    configModalOpen: false,
     shareModalOpen: false,
     busyMessage: null,
     errorMessage: null,
@@ -257,7 +257,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_deliv',
       merchant: 'nike.com',
       merchant_id: 'ent_mer_nike',
-      merchant_raw: 'nike.com',
       order_number: 'NK-DELIV-777',
       order_date: '2026-12-08',
       total_amount: 245.5,
@@ -270,7 +269,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_decide',
       merchant: 'marine layer',
       merchant_id: 'ent_mer_ml',
-      merchant_raw: 'marine layer',
       order_number: 'ML-DECIDE-888',
       order_date: '2026-12-03',
       total_amount: 0,
@@ -283,7 +281,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_dropoff',
       merchant: 'soccer.com',
       merchant_id: 'ent_mer_soccer',
-      merchant_raw: 'soccer.com',
       order_number: 'SC-DROP-999',
       order_date: '2026-12-02',
       total_amount: 310,
@@ -296,7 +293,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_proc',
       merchant: 'uniqlo',
       merchant_id: 'ent_mer_uniqlo',
-      merchant_raw: 'uniqlo',
       order_number: 'UQ-PROC-111',
       order_date: '2026-11-28',
       total_amount: 188.25,
@@ -309,7 +305,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_comp_recent',
       merchant: 'nike.com',
       merchant_id: 'ent_mer_nike',
-      merchant_raw: 'nike.com',
       order_number: 'NK-COMP-222',
       order_date: '2026-12-01',
       total_amount: 150,
@@ -322,7 +317,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_arch_nov',
       merchant: 'marine layer',
       merchant_id: 'ent_mer_ml',
-      merchant_raw: 'marine layer',
       order_number: 'ML-ARCH-333',
       order_date: '2026-11-05',
       total_amount: 95,
@@ -335,7 +329,6 @@ function buildFullScenarioSnapshot(): DatabaseSnapshot {
       order_id: 'ord_arch_oct',
       merchant: 'uniqlo',
       merchant_id: 'ent_mer_uniqlo',
-      merchant_raw: 'uniqlo',
       order_number: 'UQ-ARCH-444',
       order_date: '2026-10-01',
       total_amount: null,
@@ -915,18 +908,17 @@ describe('OrdersView: R3d field pruning, LD1+S1 fixed-column alignment & S5a cou
     // 1. Empty title (auto-generated): picks up canonical merchant both on stale snapshot and real rename path
     expect(
       buildCanonicalOrderTitle(
-        makeOrder({ merchant: 'nike.com', merchant_raw: 'nike.com', title: '' }),
+        makeOrder({ merchant: 'nike.com', title: '' }),
         [shoeItem],
         nikeGroup,
       ),
     ).toBe('Nike Official | Pegasus 41 | Black · 10');
 
-    // Real persistRenameEntity path: both order.merchant and order.merchant_raw equal the renamed entity name
+    // Real persistUpdateEntity rename path: order.merchant equals the renamed entity name
     expect(
       buildCanonicalOrderTitle(
         makeOrder({
           merchant: 'Amazon US',
-          merchant_raw: 'Amazon US',
           merchant_id: 'ent_mer_amz',
           title: '',
         }),
@@ -938,7 +930,6 @@ describe('OrdersView: R3d field pruning, LD1+S1 fixed-column alignment & S5a cou
     // 2. Non-empty custom titles are returned verbatim — consistent with getOrderDisplayTitle, NEVER doubled
     const renamedWithSavedTitle = makeOrder({
       merchant: 'Amazon US',
-      merchant_raw: 'Amazon US',
       merchant_id: 'ent_mer_amz',
       title: 'Amazon | AirPods',
     });

@@ -2,7 +2,6 @@ import type {
   DatabaseMeta,
   DatabaseSnapshot,
   EntityRecord,
-  EntityType,
   ItemRecord,
   OrderRecord,
   OrderStatusOverride,
@@ -15,7 +14,6 @@ import { createId, nowIso, todayDateString } from '../lib/id';
 import { renameDriveFile, trashDriveFile } from '../lib/google/driveClient';
 import {
   entityRecordToMap,
-  isEntitiesInitialized,
   itemRecordToMap,
   orderRecordToMap,
   type SheetCellValue,
@@ -23,14 +21,13 @@ import {
 import {
   appendRecordsRaw,
   deleteRowsById,
-  patchMetaKeysRaw,
   updateCellsByIdRaw,
 } from '../lib/google/sheetsClient';
 import {
   evictOrderAttachmentFolderCache,
-  reconcileIgnoredUnlinkedForCreatedEntities,
   resolveCanonicalMerchantForFolder,
-  resolveOrStageEntity,
+  resolveLinkedPaymentCard,
+  resolveOrCreateNamedEntity,
 } from './workspaceCore';
 import { buildNewItemRecords, type NewItemInput } from './itemPersistenceService';
 
@@ -41,7 +38,7 @@ export interface NewOrderInput {
   order_number: string;
   order_date: string;
   total_amount: number | null;
-  card: string;
+  card?: string;
   payment_card_id?: string;
   return_window_days?: number | null;
   return_window_anchor?: ReturnWindowAnchor;
@@ -50,7 +47,7 @@ export interface NewOrderInput {
   items: NewItemInput[];
 }
 
-interface OrderUpdatePatch {
+export interface OrderUpdatePatch {
   merchant?: string;
   merchant_id?: string;
   title?: string;
@@ -70,46 +67,30 @@ function normalizeReturnWindowDays(days: number | null | undefined): number | nu
   return days && days > 0 ? Math.round(days) : null;
 }
 
-function reconcileOrderMeta(
-  currentSnapshot: DatabaseSnapshot,
-  entitiesReady: boolean,
-  order: Pick<OrderRecord, 'merchant' | 'card'>,
-  createdEntities: readonly EntityRecord[],
-  now: string,
-): { nextMeta: DatabaseMeta; metaPatch: Record<string, string> } {
-  if (entitiesReady) {
-    const res = reconcileIgnoredUnlinkedForCreatedEntities(
-      currentSnapshot,
-      true,
-      createdEntities,
-      now,
-    );
-    return { nextMeta: res.nextMeta ?? currentSnapshot.meta, metaPatch: res.metaPatch };
+/**
+ * Derives the per-merchant default return policy when a brand-new (first-time) merchant
+ * is created from an order submission:
+ * - Positive `days` -> `{ days, anchor: anchor || 'delivery' }`
+ * - Explicit `0` or `null` without a one-off `return_deadline` -> `{ days: 0, anchor: '' }` (No Returns)
+ * - Unspecified (`undefined`) or one-off fixed `return_deadline` -> `{ days: null, anchor: '' }`
+ */
+function deriveFirstTimeMerchantPolicy(
+  days: number | null | undefined,
+  anchor: ReturnWindowAnchor | undefined,
+  deadline: string | undefined,
+): { days: number | null; anchor: ReturnWindowAnchor } {
+  if (days === undefined && anchor === undefined) {
+    return { days: null, anchor: '' };
   }
-
-  const metaPatch: Record<string, string> = {};
-  let nextMeta = currentSnapshot.meta;
-  const merchants = new Set(currentSnapshot.meta.saved_merchants);
-  if (order.merchant) merchants.add(order.merchant);
-  const cards = new Set(currentSnapshot.meta.saved_cards);
-  if (order.card) cards.add(order.card);
-
-  const merchantsChanged = merchants.size !== currentSnapshot.meta.saved_merchants.length;
-  const cardsChanged = cards.size !== currentSnapshot.meta.saved_cards.length;
-  if (merchantsChanged || cardsChanged) {
-    const nextMerchants = Array.from(merchants);
-    const nextCards = Array.from(cards);
-    nextMeta = {
-      ...currentSnapshot.meta,
-      saved_merchants: nextMerchants,
-      saved_cards: nextCards,
-      updated_at: now,
-    };
-    if (merchantsChanged) metaPatch.saved_merchants = JSON.stringify(nextMerchants);
-    if (cardsChanged) metaPatch.saved_cards = JSON.stringify(nextCards);
-    metaPatch.updated_at = now;
+  if (typeof days === 'number' && Number.isFinite(days) && days > 0) {
+    const validAnchor: ReturnWindowAnchor =
+      anchor === 'order' || anchor === 'shipment' || anchor === 'delivery' ? anchor : 'delivery';
+    return { days: Math.round(days), anchor: validAnchor };
   }
-  return { nextMeta, metaPatch };
+  if ((days === 0 || days === null) && !(deadline ?? '').trim()) {
+    return { days: 0, anchor: '' };
+  }
+  return { days: null, anchor: '' };
 }
 
 export async function persistNewOrder(
@@ -124,53 +105,38 @@ export async function persistNewOrder(
 }> {
   const now = nowIso();
   const orderId = createId('ord');
-  const entitiesReady = isEntitiesInitialized(currentSnapshot);
   const entityPool: EntityRecord[] = [...(currentSnapshot.entities ?? [])];
   const createdEntities: EntityRecord[] = [];
 
-  let merchantName = input.merchant.trim();
-  let merchantId = (input.merchant_id ?? '').trim();
-  let cardName = input.card.trim();
-  let paymentCardId = (input.payment_card_id ?? '').trim();
-
-  if (entitiesReady) {
-    const resolvedMerchant = resolveOrStageEntity(
-      entityPool,
-      'merchant',
-      merchantName,
-      merchantId,
-      now,
-      true,
-    );
-    merchantName = resolvedMerchant.name;
-    merchantId = resolvedMerchant.entity_id;
-    if (resolvedMerchant.created) createdEntities.push(resolvedMerchant.created);
-
-    const resolvedCard = resolveOrStageEntity(
-      entityPool,
-      'payment_card',
-      cardName,
-      paymentCardId,
-      now,
-      true,
-    );
-    cardName = resolvedCard.name;
-    paymentCardId = resolvedCard.entity_id;
-    if (resolvedCard.created) createdEntities.push(resolvedCard.created);
+  const firstTimePolicy = deriveFirstTimeMerchantPolicy(
+    input.return_window_days,
+    input.return_window_anchor,
+    input.return_deadline,
+  );
+  const resolvedMerchant = resolveOrCreateNamedEntity(
+    entityPool,
+    'merchant',
+    input.merchant,
+    input.merchant_id,
+    now,
+    firstTimePolicy,
+  );
+  if (resolvedMerchant.created) {
+    createdEntities.push(resolvedMerchant.created);
   }
+
+  const resolvedCard = resolveLinkedPaymentCard(entityPool, input.payment_card_id);
 
   const order: OrderRecord = {
     order_id: orderId,
-    merchant: merchantName,
-    merchant_id: merchantId,
-    merchant_raw: merchantName,
+    merchant: resolvedMerchant.name,
+    merchant_id: resolvedMerchant.entity_id,
     title: (input.title ?? '').trim(),
     order_number: input.order_number.trim(),
     order_date: input.order_date.trim() || todayDateString(),
     total_amount: input.total_amount,
-    card: cardName,
-    payment_card_id: paymentCardId,
-    card_raw: cardName,
+    card: resolvedCard.name,
+    payment_card_id: resolvedCard.entity_id,
     status_override: '',
     return_window_days: normalizeReturnWindowDays(input.return_window_days),
     return_window_anchor: input.return_window_anchor ?? '',
@@ -182,13 +148,6 @@ export async function persistNewOrder(
   };
 
   const items = buildNewItemRecords(orderId, input.items, now);
-  const { nextMeta, metaPatch } = reconcileOrderMeta(
-    currentSnapshot,
-    entitiesReady,
-    order,
-    createdEntities,
-    now,
-  );
 
   if (workspace.mode === 'google') {
     if (createdEntities.length > 0) {
@@ -198,94 +157,97 @@ export async function persistNewOrder(
     if (items.length > 0) {
       await appendRecordsRaw(workspace.id, 'Items', items.map(itemRecordToMap));
     }
-    if (Object.keys(metaPatch).length > 0) {
-      await patchMetaKeysRaw(workspace.id, metaPatch);
-    }
   }
 
-  return { order, items, nextMeta, createdEntities };
+  return { order, items, nextMeta: currentSnapshot.meta, createdEntities };
 }
 
-function resolvePatchedOrderEntityField(params: {
-  entityType: EntityType;
-  existingText: string;
-  existingId: string | undefined;
-  existingRaw: string | undefined;
-  patchText: string | undefined;
-  patchId: string | undefined;
-  entitiesReady: boolean;
+function resolvePatchedMerchantField(params: {
+  existingMerchant: string;
+  existingMerchantId: string | undefined;
+  patchMerchant: string | undefined;
+  patchMerchantId: string | undefined;
+  firstTimePolicy: { days: number | null; anchor: ReturnWindowAnchor };
   entityPool: EntityRecord[];
   createdEntities: EntityRecord[];
   orderPatchCells: Record<string, SheetCellValue>;
-  textColumn: 'merchant' | 'card';
-  idColumn: 'merchant_id' | 'payment_card_id';
   now: string;
-}): { text: string; entityId: string; rawText: string | undefined } {
+}): { merchant: string; merchantId: string } {
   const {
-    entityType,
-    existingText,
-    existingId,
-    existingRaw,
-    patchText,
-    patchId,
-    entitiesReady,
+    existingMerchant,
+    existingMerchantId,
+    patchMerchant,
+    patchMerchantId,
+    firstTimePolicy,
     entityPool,
     createdEntities,
     orderPatchCells,
-    textColumn,
-    idColumn,
     now,
   } = params;
 
-  let nextText = existingText;
-  let nextId = existingId ?? '';
-  let nextRaw = existingRaw;
-
-  if (patchText === undefined && patchId === undefined) {
-    return { text: nextText, entityId: nextId, rawText: nextRaw };
+  if (patchMerchant === undefined && patchMerchantId === undefined) {
+    return { merchant: existingMerchant, merchantId: existingMerchantId ?? '' };
   }
 
-  const trimmedText = patchText !== undefined ? patchText.trim() : existingText;
-  if (!entitiesReady) {
-    nextText = trimmedText;
-    nextId = (patchId ?? existingId ?? '').trim();
-    nextRaw = trimmedText;
-    orderPatchCells[textColumn] = nextText;
-    return { text: nextText, entityId: nextId, rawText: nextRaw };
-  }
+  const trimmedText = patchMerchant !== undefined ? patchMerchant.trim() : existingMerchant;
+  let nextMerchant = existingMerchant;
+  let nextMerchantId = existingMerchantId ?? '';
 
-  if (patchId !== undefined && patchId.trim()) {
-    const resolved = resolveOrStageEntity(entityPool, entityType, trimmedText, patchId, now, true);
-    nextText = resolved.name;
-    nextId = resolved.entity_id;
-    nextRaw = resolved.name;
+  if (patchMerchantId !== undefined && patchMerchantId.trim()) {
+    const resolved = resolveOrCreateNamedEntity(
+      entityPool,
+      'merchant',
+      trimmedText,
+      patchMerchantId,
+      now,
+      firstTimePolicy,
+    );
+    nextMerchant = resolved.name;
+    nextMerchantId = resolved.entity_id;
     if (resolved.created) createdEntities.push(resolved.created);
-  } else if (patchText !== undefined) {
+  } else if (patchMerchant !== undefined) {
     if (!trimmedText) {
-      nextText = '';
-      nextId = '';
-      nextRaw = '';
+      nextMerchant = '';
+      nextMerchantId = '';
     } else {
-      const resolved = resolveOrStageEntity(
+      const resolved = resolveOrCreateNamedEntity(
         entityPool,
-        entityType,
+        'merchant',
         trimmedText,
         undefined,
         now,
-        true,
+        firstTimePolicy,
       );
-      nextText = resolved.name;
-      nextId = resolved.entity_id;
-      nextRaw = resolved.name;
+      nextMerchant = resolved.name;
+      nextMerchantId = resolved.entity_id;
       if (resolved.created) createdEntities.push(resolved.created);
     }
-  } else if (patchId === '') {
-    nextId = '';
+  } else if (patchMerchantId === '') {
+    nextMerchant = '';
+    nextMerchantId = '';
   }
 
-  orderPatchCells[idColumn] = nextId;
-  orderPatchCells[textColumn] = nextText;
-  return { text: nextText, entityId: nextId, rawText: nextRaw };
+  orderPatchCells.merchant_id = nextMerchantId;
+  orderPatchCells.merchant = nextMerchant;
+  return { merchant: nextMerchant, merchantId: nextMerchantId };
+}
+
+function resolvePatchedPaymentCardField(params: {
+  existingCard: string;
+  existingCardId: string | undefined;
+  patchCardId: string | undefined;
+  entityPool: readonly EntityRecord[];
+  orderPatchCells: Record<string, SheetCellValue>;
+}): { card: string; paymentCardId: string } {
+  const { existingCard, existingCardId, patchCardId, entityPool, orderPatchCells } = params;
+  // N3: Untouched payment_card_id passes through unchanged (including dangling IDs).
+  if (patchCardId === undefined) {
+    return { card: existingCard, paymentCardId: existingCardId ?? '' };
+  }
+  const resolved = resolveLinkedPaymentCard(entityPool, patchCardId);
+  orderPatchCells.payment_card_id = resolved.entity_id;
+  orderPatchCells.card = resolved.name;
+  return { card: resolved.name, paymentCardId: resolved.entity_id };
 }
 
 function applyScalarOrderPatch(
@@ -353,17 +315,15 @@ function applyScalarOrderPatch(
   };
 }
 
-async function syncSingleOrderDriveFolderOnUpdate(
+export async function syncSingleOrderDriveFolderOnUpdate(
   existing: OrderRecord,
   order: OrderRecord,
   prevEntities: readonly EntityRecord[] | undefined,
-  createdEntities: readonly EntityRecord[],
+  nextEntities: readonly EntityRecord[] | undefined,
 ): Promise<void> {
   if (!order.attachments_folder_id) return;
   const oldMerchant = resolveCanonicalMerchantForFolder(existing, prevEntities);
-  const nextEntitiesPool =
-    createdEntities.length > 0 ? [...(prevEntities ?? []), ...createdEntities] : prevEntities;
-  const newMerchant = resolveCanonicalMerchantForFolder(order, nextEntitiesPool);
+  const newMerchant = resolveCanonicalMerchantForFolder(order, nextEntities);
   const oldFolderName = buildOrderAttachmentsFolderName(existing, oldMerchant);
   const newFolderName = buildOrderAttachmentsFolderName(order, newMerchant);
   if (newFolderName === oldFolderName) return;
@@ -385,64 +345,46 @@ export async function persistUpdateOrder(
   createdEntities: EntityRecord[];
 }> {
   const now = nowIso();
-  const entitiesReady = isEntitiesInitialized(currentSnapshot);
   const entityPool: EntityRecord[] = [...(currentSnapshot.entities ?? [])];
   const createdEntities: EntityRecord[] = [];
   const orderPatchCells: Record<string, SheetCellValue> = { updated_at: now };
 
-  const merchantRes = resolvePatchedOrderEntityField({
-    entityType: 'merchant',
-    existingText: existing.merchant,
-    existingId: existing.merchant_id,
-    existingRaw: existing.merchant_raw,
-    patchText: patch.merchant,
-    patchId: patch.merchant_id,
-    entitiesReady,
-    entityPool,
-    createdEntities,
-    orderPatchCells,
-    textColumn: 'merchant',
-    idColumn: 'merchant_id',
-    now,
-  });
-
-  const cardRes = resolvePatchedOrderEntityField({
-    entityType: 'payment_card',
-    existingText: existing.card,
-    existingId: existing.payment_card_id,
-    existingRaw: existing.card_raw,
-    patchText: patch.card,
-    patchId: patch.payment_card_id,
-    entitiesReady,
-    entityPool,
-    createdEntities,
-    orderPatchCells,
-    textColumn: 'card',
-    idColumn: 'payment_card_id',
-    now,
-  });
-
   const scalarFields = applyScalarOrderPatch(existing, patch, orderPatchCells);
+  const firstTimePolicy = deriveFirstTimeMerchantPolicy(
+    scalarFields.return_window_days,
+    scalarFields.return_window_anchor,
+    scalarFields.return_deadline,
+  );
+
+  const merchantRes = resolvePatchedMerchantField({
+    existingMerchant: existing.merchant,
+    existingMerchantId: existing.merchant_id,
+    patchMerchant: patch.merchant,
+    patchMerchantId: patch.merchant_id,
+    firstTimePolicy,
+    entityPool,
+    createdEntities,
+    orderPatchCells,
+    now,
+  });
+
+  const cardRes = resolvePatchedPaymentCardField({
+    existingCard: existing.card,
+    existingCardId: existing.payment_card_id,
+    patchCardId: patch.payment_card_id,
+    entityPool,
+    orderPatchCells,
+  });
 
   const order: OrderRecord = {
     ...existing,
-    merchant: merchantRes.text,
-    merchant_id: merchantRes.entityId,
-    merchant_raw: merchantRes.rawText,
-    card: cardRes.text,
-    payment_card_id: cardRes.entityId,
-    card_raw: cardRes.rawText,
+    merchant: merchantRes.merchant,
+    merchant_id: merchantRes.merchantId,
+    card: cardRes.card,
+    payment_card_id: cardRes.paymentCardId,
     ...scalarFields,
     updated_at: now,
   };
-
-  const { nextMeta, metaPatch } = reconcileOrderMeta(
-    currentSnapshot,
-    entitiesReady,
-    order,
-    createdEntities,
-    now,
-  );
 
   if (workspace.mode === 'google') {
     if (createdEntities.length > 0) {
@@ -451,18 +393,10 @@ export async function persistUpdateOrder(
     await updateCellsByIdRaw(workspace.id, [
       { tab: 'Orders', id: order.order_id, cells: orderPatchCells },
     ]);
-    if (Object.keys(metaPatch).length > 0) {
-      await patchMetaKeysRaw(workspace.id, metaPatch);
-    }
-    await syncSingleOrderDriveFolderOnUpdate(
-      existing,
-      order,
-      currentSnapshot.entities,
-      createdEntities,
-    );
+    await syncSingleOrderDriveFolderOnUpdate(existing, order, currentSnapshot.entities, entityPool);
   }
 
-  return { order, nextMeta, createdEntities };
+  return { order, nextMeta: currentSnapshot.meta, createdEntities };
 }
 
 export async function persistDeleteOrderCascade(

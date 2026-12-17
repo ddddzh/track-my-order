@@ -129,7 +129,6 @@ export function ConnectScreen() {
     openWorkspaceViaPicker,
     openGoogleWorkspaceByLink,
     refreshDiscoveredWorkspaces,
-    setConfigModalOpen,
     clearPendingLink,
     openShareModal,
   } = useAppStore();
@@ -194,16 +193,15 @@ export function ConnectScreen() {
           iosPwa={iosPwa}
           busy={busy}
           onClearPendingLink={clearPendingLink}
-          onPrimarySignIn={() =>
-            hasGoogleConfig
-              ? void signInWithGoogle({ switchAccount: false })
-              : setConfigModalOpen(true)
-          }
+          onPrimarySignIn={() => {
+            if (!hasGoogleConfig) return;
+            void signInWithGoogle({ switchAccount: false });
+          }}
           onSwitchAccountSignIn={() => {
+            if (!hasGoogleConfig) return;
             if (!confirmAccountDiscardIfNeeded()) return;
             void signInWithGoogle({ switchAccount: true });
           }}
-          onOpenConfigModal={() => setConfigModalOpen(true)}
         />
       ) : (
         <div className="mt-6 space-y-5">

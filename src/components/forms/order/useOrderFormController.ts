@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OrderRecord, OrderStatusOverride, ReturnWindowAnchor } from '../../../types/domain';
-import { addDaysToIsoDate, isValidIsoDate } from '../../../lib/returnWindow';
 import {
   getEntityCandidates,
+  normalizeEntityName,
   resolveOrderMerchant,
   resolveOrderPaymentCard,
 } from '../../../lib/google/schema';
@@ -21,6 +21,7 @@ import {
   parseCurrencyAmount,
   type OrderFormBaseline,
 } from '../formDirtyPatch';
+import { useOrderReturnPolicy } from './useOrderReturnPolicy';
 
 export interface DraftItemGroup {
   key: string;
@@ -139,17 +140,6 @@ export function useOrderFormController({
       editingOrder?.payment_card_id ||
       (!editingOrder ? defaultActiveCard?.entity_id ?? '' : ''),
   );
-  const [returnWindowDays, setReturnWindowDays] = useState(() =>
-    editingOrder
-      ? editingOrder.return_window_days !== null
-        ? String(editingOrder.return_window_days)
-        : ''
-      : '30',
-  );
-  const [returnWindowAnchor, setReturnWindowAnchor] = useState<ReturnWindowAnchor>(() =>
-    editingOrder ? editingOrder.return_window_anchor || '' : 'delivery',
-  );
-  const [returnDeadline, setReturnDeadline] = useState(() => editingOrder?.return_deadline || '');
   const [statusOverride, setStatusOverride] = useState<OrderStatusOverride>(
     () => editingOrder?.status_override || '',
   );
@@ -158,6 +148,44 @@ export function useOrderFormController({
   const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
   const initialBaselineRef = useRef<OrderFormBaseline | null>(null);
   const staged = useStagedAttachments();
+
+  const returnPolicy = useOrderReturnPolicy({
+    open,
+    editingOrder,
+    entities: snapshot?.entities ?? [],
+    merchantId,
+    orderDate,
+  });
+  const {
+    selectedMerchantEntity,
+    effectiveDefault,
+    returnWindowDays,
+    returnWindowAnchor,
+    returnDeadline,
+    canResetReturnPolicy,
+    previewWindowDates,
+    applyMerchantPolicyIfUnmodified,
+    handleReturnWindowDaysChange,
+    handleReturnWindowAnchorChange,
+    handleReturnDeadlineChange,
+    handleResetReturnPolicy,
+  } = returnPolicy;
+
+  const handleMerchantChange = ({ name, entityId }: { name: string; entityId: string }) => {
+    setMerchant(name);
+    let resolvedId = entityId;
+    if (!resolvedId && name.trim()) {
+      const norm = normalizeEntityName(name);
+      const exactActive = merchantCandidates.find(
+        (c) => c.status === 'active' && normalizeEntityName(c.normalized_name || c.name) === norm,
+      );
+      if (exactActive) {
+        resolvedId = exactActive.entity_id;
+      }
+    }
+    setMerchantId(resolvedId);
+    applyMerchantPolicyIfUnmodified(resolvedId);
+  };
 
   useEffect(() => {
     staged.reset();
@@ -204,11 +232,6 @@ export function useOrderFormController({
       );
       setCard(initCard);
       setPaymentCardId(initCardId);
-      setReturnWindowDays(
-        editingOrder.return_window_days !== null ? String(editingOrder.return_window_days) : '',
-      );
-      setReturnWindowAnchor(editingOrder.return_window_anchor || '');
-      setReturnDeadline(editingOrder.return_deadline);
       setStatusOverride(editingOrder.status_override);
       setNotes(editingOrder.notes);
     } else {
@@ -221,9 +244,6 @@ export function useOrderFormController({
       setTotalAmount('');
       setCard(defaultActiveCard?.name ?? '');
       setPaymentCardId(defaultActiveCard?.entity_id ?? '');
-      setReturnWindowDays('30');
-      setReturnWindowAnchor('delivery');
-      setReturnDeadline('');
       setStatusOverride('');
       setNotes('');
       setGroups([emptyDraftItemGroup()]);
@@ -248,23 +268,6 @@ export function useOrderFormController({
         }));
     return generateOrderTitle({ merchant: merchant || editingOrder?.merchant || '' }, sourceItems);
   }, [editingOrder, snapshot?.items, expandedItems, merchant]);
-
-  const previewWindowDates = useMemo(() => {
-    const days = parseInt(returnWindowDays, 10);
-    if (isValidIsoDate(returnDeadline)) {
-      return {
-        reminder: addDaysToIsoDate(returnDeadline, -10),
-        deadline: returnDeadline,
-      };
-    }
-    if (days > 0 && returnWindowAnchor === 'order' && isValidIsoDate(orderDate)) {
-      return {
-        reminder: addDaysToIsoDate(orderDate, Math.max(0, days - 10)),
-        deadline: addDaysToIsoDate(orderDate, days),
-      };
-    }
-    return null;
-  }, [returnWindowDays, returnWindowAnchor, returnDeadline, orderDate]);
 
   const handleFinishAndClose = (createdOrderId?: string | null) => {
     const targetId = createdOrderId ?? committedOrderId;
@@ -368,9 +371,10 @@ export function useOrderFormController({
     cardCandidates,
     initialMerchantDisplayName: initialMerchant?.displayName || editingOrder?.merchant || '',
     merchant,
-    setMerchant,
     merchantId,
-    setMerchantId,
+    handleMerchantChange,
+    selectedMerchantName: selectedMerchantEntity?.name ?? '',
+    effectiveReturnPolicySource: effectiveDefault.source,
     title,
     setTitle,
     orderNumber,
@@ -384,11 +388,13 @@ export function useOrderFormController({
     paymentCardId,
     setPaymentCardId,
     returnWindowDays,
-    setReturnWindowDays,
+    setReturnWindowDays: handleReturnWindowDaysChange,
     returnWindowAnchor,
-    setReturnWindowAnchor,
+    setReturnWindowAnchor: handleReturnWindowAnchorChange,
     returnDeadline,
-    setReturnDeadline,
+    setReturnDeadline: handleReturnDeadlineChange,
+    canResetReturnPolicy,
+    handleResetReturnPolicy,
     statusOverride,
     setStatusOverride,
     notes,

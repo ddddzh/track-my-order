@@ -225,10 +225,10 @@ function hasSurvivingRowOtherThan(
 }
 
 /**
- * Safely deletes planned duplicate `Entities` rows by re-reading the live `Entities` tab
+ * Safely deletes planned physical duplicate `Entities` rows (Pass 1) by re-reading the live `Entities` tab
  * right before issuing `deleteDimension`. A planned row is deleted ONLY if:
- * 1. The live row at that exact rowNumber still holds the planned losing `(entityId, entityType, normalizedName)`, AND
- * 2. At least one surviving row for `survivorEntityId` still exists at a different row number.
+ * 1. The live row at that exact rowNumber still holds the planned `entityId`, AND
+ * 2. At least one other surviving row with that exact `entityId` still exists at a different row number.
  * Protects against concurrent double-dedupe races deleting shifted unrelated rows or throwing 400 out-of-range.
  */
 export async function deleteVerifiedDuplicateEntityRows(
@@ -244,16 +244,12 @@ export async function deleteVerifiedDuplicateEntityRows(
 
   const liveByRow = new Map<number, EntityRecord>();
   const liveRowsById = new Map<string, Set<number>>();
-  const liveCountByKey = new Map<string, number>();
 
   for (const item of liveParsed) {
     liveByRow.set(item.rowNumber, item.entity);
     const idSet = liveRowsById.get(item.entity.entity_id);
     if (idSet) idSet.add(item.rowNumber);
     else liveRowsById.set(item.entity.entity_id, new Set([item.rowNumber]));
-
-    const key = `${item.entity.entity_type}\u0000${item.entity.normalized_name}`;
-    liveCountByKey.set(key, (liveCountByKey.get(key) ?? 0) + 1);
   }
 
   const sortedTargets = Array.from(
@@ -263,25 +259,18 @@ export async function deleteVerifiedDuplicateEntityRows(
   const verifiedRowNumbers: number[] = [];
   for (const target of sortedTargets) {
     const live = liveByRow.get(target.rowNumber);
-    if (
-      !live ||
-      live.entity_id !== target.entityId ||
-      live.entity_type !== target.entityType ||
-      live.normalized_name !== target.normalizedName
-    ) {
+    if (!live || live.entity_id !== target.entityId) {
       continue;
     }
 
-    const key = `${target.entityType}\u0000${target.normalizedName}`;
-    const remainingForKey = liveCountByKey.get(key) ?? 0;
-    if (remainingForKey <= 1) continue;
-    if (!hasSurvivingRowOtherThan(liveRowsById.get(target.survivorEntityId), target.rowNumber)) {
+    const idRows = liveRowsById.get(target.entityId);
+    if (!idRows || idRows.size <= 1) continue;
+    if (!hasSurvivingRowOtherThan(idRows, target.rowNumber)) {
       continue;
     }
 
     verifiedRowNumbers.push(target.rowNumber);
-    liveCountByKey.set(key, remainingForKey - 1);
-    liveRowsById.get(target.entityId)?.delete(target.rowNumber);
+    idRows.delete(target.rowNumber);
   }
 
   if (verifiedRowNumbers.length > 0) {
@@ -378,4 +367,58 @@ export async function patchMetaKeysRaw(
       }),
     },
   );
+}
+
+/**
+ * Safely deletes deprecated `_Meta` key rows by re-reading live `_Meta!A:B`, verifying Column A
+ * key names (`rowNum >= 2`), and deleting matching rows in strictly descending row order.
+ */
+export async function deleteMetaKeysRaw(
+  spreadsheetId: string,
+  keysToDelete: readonly string[],
+): Promise<{ deletedKeys: string[] }> {
+  const targetKeys = new Set(keysToDelete.map((k) => k.trim()).filter(Boolean));
+  if (targetKeys.size === 0) return { deletedKeys: [] };
+
+  const res = await sheetsFetch<{ values?: unknown[][] }>(
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
+      '_Meta!A:B',
+    )}?valueRenderOption=UNFORMATTED_VALUE`,
+  );
+
+  const existingRows = res.values ?? [];
+  const matches: Array<{ rowNumber: number; key: string }> = [];
+  for (let i = 1; i < existingRows.length; i++) {
+    const key = String(existingRows[i]?.[0] ?? '').trim();
+    if (key && targetKeys.has(key)) {
+      matches.push({ rowNumber: i + 1, key });
+    }
+  }
+
+  if (matches.length === 0) return { deletedKeys: [] };
+
+  const structure = await getSpreadsheetStructure(spreadsheetId);
+  const metaSheetId = structure.sheets?.find((s) => s.properties?.title === '_Meta')?.properties
+    ?.sheetId;
+  if (metaSheetId === undefined) return { deletedKeys: [] };
+
+  matches.sort((a, b) => b.rowNumber - a.rowNumber);
+  const requests = matches.map((m) => ({
+    deleteDimension: {
+      range: {
+        sheetId: metaSheetId,
+        dimension: 'ROWS',
+        startIndex: m.rowNumber - 1,
+        endIndex: m.rowNumber,
+      },
+    },
+  }));
+
+  await sheetsFetch(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests }),
+  });
+
+  return { deletedKeys: matches.map((m) => m.key) };
 }

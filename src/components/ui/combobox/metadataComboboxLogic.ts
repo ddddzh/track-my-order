@@ -39,8 +39,10 @@ export function computeMetadataComboboxState(
   options?: {
     filterByQuery?: boolean;
     isLocked?: boolean;
+    allowCreate?: boolean;
   },
 ): MetadataComboboxState {
+  const allowCreate = options?.allowCreate !== false;
   const activeCandidates = candidates
     .filter((c) => c.status === 'active')
     .slice()
@@ -72,8 +74,17 @@ export function computeMetadataComboboxState(
 
   const rawFiltered = shouldFilter
     ? activeCandidates.filter((c) => {
-        const norm = normalizeEntityName(c.normalized_name || c.name);
-        return norm.includes(normalizedQuery);
+        const haystacks = [
+          c.normalized_name || c.name,
+          c.card_issuer,
+          c.card_product,
+          c.card_last_digits,
+          c.card_holder,
+          c.notes,
+        ];
+        return haystacks.some(
+          (part) => Boolean(part) && normalizeEntityName(part!).includes(normalizedQuery),
+        );
       })
     : activeCandidates;
 
@@ -82,8 +93,9 @@ export function computeMetadataComboboxState(
       ? [exactActiveMatch, ...rawFiltered.filter((c) => c !== exactActiveMatch)]
       : rawFiltered;
 
-  const isStagedNew = Boolean(trimmedQuery && !exactActiveMatch && !exactArchivedMatch);
-  const canStageCreate = Boolean(!options?.isLocked && isStagedNew);
+  const isStagedNew =
+    allowCreate && Boolean(trimmedQuery && !exactActiveMatch && !exactArchivedMatch);
+  const canStageCreate = Boolean(allowCreate && !options?.isLocked && isStagedNew);
 
   return {
     activeCandidates,

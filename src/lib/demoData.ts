@@ -1,22 +1,43 @@
-import type { DatabaseSnapshot, EntityRecord, EntityType } from '../types/domain';
+import type { DatabaseSnapshot, EntityRecord, EntityType, ReturnWindowAnchor } from '../types/domain';
 import {
-  createDeterministicEntityId,
   normalizeEntityName,
+  normalizeEntityRecord,
   SCHEMA_VERSION,
 } from './google/schema';
 
-function makeSeedEntity(entityType: EntityType, name: string, createdAt: string, updatedAt: string): EntityRecord {
+function makeSeedEntity(
+  entityId: string,
+  entityType: EntityType,
+  name: string,
+  createdAt: string,
+  updatedAt: string,
+  extras?: {
+    default_return_window_days?: number | null;
+    default_return_window_anchor?: ReturnWindowAnchor;
+    card_issuer?: string;
+    card_product?: string;
+    card_last_digits?: string;
+    card_holder?: string;
+    notes?: string;
+  },
+): EntityRecord {
   const normalized_name = normalizeEntityName(name);
-  return {
-    entity_id: createDeterministicEntityId(entityType, normalized_name),
+  return normalizeEntityRecord({
+    entity_id: entityId,
     entity_type: entityType,
     name,
     normalized_name,
     status: 'active',
-    notes: '',
+    notes: extras?.notes ?? '',
+    default_return_window_days: extras?.default_return_window_days ?? null,
+    default_return_window_anchor: extras?.default_return_window_anchor ?? '',
+    card_issuer: extras?.card_issuer ?? '',
+    card_product: extras?.card_product ?? '',
+    card_last_digits: extras?.card_last_digits ?? '',
+    card_holder: extras?.card_holder ?? '',
     created_at: createdAt,
     updated_at: updatedAt,
-  };
+  });
 }
 
 /**
@@ -30,18 +51,18 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
   const now = '2026-12-03T22:00:00.000Z';
   const created = '2026-08-07T12:00:00.000Z';
 
-  const merchantNikeId = createDeterministicEntityId('merchant', 'nike.com');
-  const merchantMarineLayerId = createDeterministicEntityId('merchant', 'marine layer');
-  const merchantSoccerId = createDeterministicEntityId('merchant', 'soccer.com');
+  const merchantNikeId = 'ent_mer_demo_nike';
+  const merchantMarineLayerId = 'ent_mer_demo_marinelayer';
+  const merchantSoccerId = 'ent_mer_demo_soccer';
 
-  const cardPpgId = createDeterministicEntityId('payment_card', 'PPG Amex Platinum 1003');
-  const cardCsId = createDeterministicEntityId('payment_card', 'Amex Platinum CS 1002');
-  const cardSchwabId = createDeterministicEntityId('payment_card', 'Amex Platinum Charles Schwab');
+  const cardPpgId = 'ent_crd_demo_ppg';
+  const cardCsId = 'ent_crd_demo_cs';
+  const cardSchwabId = 'ent_crd_demo_schwab';
 
-  const carrierUpsId = createDeterministicEntityId('carrier', 'UPS');
-  const carrierDhlId = createDeterministicEntityId('carrier', 'DHL');
-  const carrierUspsId = createDeterministicEntityId('carrier', 'USPS');
-  const carrierFedexId = createDeterministicEntityId('carrier', 'FedEx');
+  const carrierUpsId = 'ent_car_demo_ups';
+  const carrierDhlId = 'ent_car_demo_dhl';
+  const carrierUspsId = 'ent_car_demo_usps';
+  const carrierFedexId = 'ent_car_demo_fedex';
 
   return {
     meta: {
@@ -49,13 +70,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       root_folder_id: 'demo_folder_root',
       attachments_folder_id: 'demo_folder_attachments',
       images_folder_id: 'demo_folder_images',
-      saved_cards: [
-        'PPG Amex Platinum 1003',
-        'Amex Platinum CS 1002',
-        'Amex Platinum Charles Schwab',
-      ],
-      saved_merchants: ['nike.com', 'marine layer', 'soccer.com'],
-      saved_carriers: ['UPS', 'USPS', 'FedEx', 'DHL'],
       created_at: created,
       updated_at: now,
     },
@@ -64,14 +78,12 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         order_id: 'ord_demo_nike',
         merchant: 'nike.com',
         merchant_id: merchantNikeId,
-        merchant_raw: 'nike.com',
         title: '',
         order_number: 'C01630469625',
         order_date: '2026-11-26',
         total_amount: 629.11,
         card: 'PPG Amex Platinum 1003',
         payment_card_id: cardPpgId,
-        card_raw: 'PPG Amex Platinum 1003',
         status_override: '',
         return_window_days: 60,
         return_window_anchor: 'delivery',
@@ -85,14 +97,12 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         order_id: 'ord_demo_marinelayer',
         merchant: 'marine layer',
         merchant_id: merchantMarineLayerId,
-        merchant_raw: 'marine layer',
         title: '',
         order_number: 'S-3663501',
         order_date: '2026-11-27',
         total_amount: 1113.76,
         card: 'PPG Amex Platinum 1003',
         payment_card_id: cardPpgId,
-        card_raw: 'PPG Amex Platinum 1003',
         status_override: '',
         return_window_days: 30,
         return_window_anchor: 'delivery',
@@ -106,14 +116,12 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         order_id: 'ord_demo_soccer_sokito',
         merchant: 'soccer.com',
         merchant_id: merchantSoccerId,
-        merchant_raw: 'soccer.com',
         title: '',
         order_number: 'zding233+soccer-a@gmail.com',
         order_date: '2026-11-15',
         total_amount: 703.74,
         card: 'Amex Platinum CS 1002',
         payment_card_id: cardCsId,
-        card_raw: 'Amex Platinum CS 1002',
         status_override: '',
         return_window_days: 25,
         return_window_anchor: 'order',
@@ -127,14 +135,12 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         order_id: 'ord_demo_soccer_return',
         merchant: 'soccer.com',
         merchant_id: merchantSoccerId,
-        merchant_raw: 'soccer.com',
         title: '',
         order_number: '0438256363',
         order_date: '2026-08-07',
         total_amount: 375.32,
         card: 'Amex Platinum Charles Schwab',
         payment_card_id: cardSchwabId,
-        card_raw: 'Amex Platinum Charles Schwab',
         status_override: '',
         return_window_days: 30,
         return_window_anchor: 'delivery',
@@ -792,7 +798,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 1',
         carrier: 'UPS',
         carrier_id: carrierUpsId,
-        carrier_raw: 'UPS',
         tracking_number: '1Z25Y0500362747241',
         tracking_url:
           'https://www.ups.com/track?track=yes&trackNums=1Z25Y0500362747241&loc=en_US&requester=ST/trackdetails',
@@ -808,7 +813,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 2',
         carrier: 'UPS',
         carrier_id: carrierUpsId,
-        carrier_raw: 'UPS',
         tracking_number: '1ZYW72270317888686',
         tracking_url:
           'https://www.ups.com/track?track=yes&trackNums=1ZYW72270317888686&loc=en_US&requester=ST/trackdetails',
@@ -824,7 +828,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 3',
         carrier: 'UPS',
         carrier_id: carrierUpsId,
-        carrier_raw: 'UPS',
         tracking_number: '1Z174W8F0332153157',
         tracking_url:
           'https://www.ups.com/track?track=yes&trackNums=1Z174W8F0332153157&loc=en_US',
@@ -840,7 +843,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 4',
         carrier: 'UPS',
         carrier_id: carrierUpsId,
-        carrier_raw: 'UPS',
         tracking_number: '1ZH4F3010312053693',
         tracking_url:
           'https://www.ups.com/track?track=yes&trackNums=1ZH4F3010312053693&loc=en_US',
@@ -858,7 +860,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 1',
         carrier: 'DHL',
         carrier_id: carrierDhlId,
-        carrier_raw: 'DHL',
         tracking_number: '420940859261290316837839241121',
         tracking_url:
           'https://webtrack.dhlglobalmail.com/orders/33872611284771043/details/420940859261290316837839241121',
@@ -874,7 +875,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 2',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9434636208310291051726',
         tracking_url: 'https://tools.usps.com/tracking/9434636208310291051726',
         status: 'shipped',
@@ -889,7 +889,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 3',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9434650105795041039054',
         tracking_url: 'https://tools.usps.com/tracking/9434650105795041039054',
         status: 'shipped',
@@ -904,7 +903,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 4',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9400136208310336250570',
         tracking_url: 'https://tools.usps.com/tracking/9400136208310336250570',
         status: 'shipped',
@@ -919,7 +917,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 5',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9400136208310336181805',
         tracking_url: 'https://tools.usps.com/tracking/9400136208310336181805',
         status: 'shipped',
@@ -934,7 +931,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 6',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9400136208310336120491',
         tracking_url: 'https://tools.usps.com/tracking/9400136208310336120491',
         status: 'shipped',
@@ -949,7 +945,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 1',
         carrier: 'FedEx',
         carrier_id: carrierFedexId,
-        carrier_raw: 'FedEx',
         tracking_number: '383162322307',
         tracking_url:
           'https://www.fedex.com/wtrk/track/?tracknumbers=383162322307&locale=en_US',
@@ -965,7 +960,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         label: 'Shipment 1',
         carrier: 'FedEx',
         carrier_id: carrierFedexId,
-        carrier_raw: 'FedEx',
         tracking_number: '385016327906',
         tracking_url: 'fedex.com/fedextrack/wtrk/track?trknbr=385016327906',
         status: 'delivered',
@@ -983,7 +977,6 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
         rma_number: '',
         carrier: 'USPS',
         carrier_id: carrierUspsId,
-        carrier_raw: 'USPS',
         tracking_number: '9202394653041557740945',
         tracking_url: '',
         status: 'return_completed',
@@ -1016,17 +1009,37 @@ export function createSeedDemoDatabase(): DatabaseSnapshot {
       },
     ],
     entities: [
-      makeSeedEntity('merchant', 'nike.com', created, now),
-      makeSeedEntity('merchant', 'marine layer', created, now),
-      makeSeedEntity('merchant', 'soccer.com', created, now),
-      makeSeedEntity('carrier', 'UPS', created, now),
-      makeSeedEntity('carrier', 'DHL', created, now),
-      makeSeedEntity('carrier', 'USPS', created, now),
-      makeSeedEntity('carrier', 'FedEx', created, now),
-      makeSeedEntity('payment_card', 'PPG Amex Platinum 1003', created, now),
-      makeSeedEntity('payment_card', 'Amex Platinum CS 1002', created, now),
-      makeSeedEntity('payment_card', 'Amex Platinum Charles Schwab', created, now),
+      makeSeedEntity(merchantNikeId, 'merchant', 'nike.com', created, now, {
+        default_return_window_days: 60,
+        default_return_window_anchor: 'delivery',
+      }),
+      makeSeedEntity(merchantMarineLayerId, 'merchant', 'marine layer', created, now, {
+        default_return_window_days: 30,
+        default_return_window_anchor: 'delivery',
+      }),
+      makeSeedEntity(merchantSoccerId, 'merchant', 'soccer.com', created, now, {
+        default_return_window_days: 30,
+        default_return_window_anchor: 'delivery',
+      }),
+      makeSeedEntity(carrierUpsId, 'carrier', 'UPS', created, now),
+      makeSeedEntity(carrierDhlId, 'carrier', 'DHL', created, now),
+      makeSeedEntity(carrierUspsId, 'carrier', 'USPS', created, now),
+      makeSeedEntity(carrierFedexId, 'carrier', 'FedEx', created, now),
+      makeSeedEntity(cardPpgId, 'payment_card', 'PPG Amex Platinum 1003', created, now, {
+        card_holder: 'PPG',
+        card_issuer: 'Amex',
+        card_product: 'Platinum',
+        card_last_digits: '1003',
+      }),
+      makeSeedEntity(cardCsId, 'payment_card', 'Amex Platinum CS 1002', created, now, {
+        card_issuer: 'Amex',
+        card_product: 'Platinum CS',
+        card_last_digits: '1002',
+      }),
+      makeSeedEntity(cardSchwabId, 'payment_card', 'Amex Platinum Charles Schwab', created, now, {
+        card_issuer: 'Amex',
+        card_product: 'Platinum Charles Schwab',
+      }),
     ],
-    hasEntitiesTab: true,
   };
 }

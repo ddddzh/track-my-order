@@ -10,8 +10,8 @@ import type {
 } from '../../types/domain';
 import {
   createDefaultMeta,
-  detectReconciliationIssues,
   normalizeEntityName,
+  normalizeEntityRecord,
 } from '../google/schema';
 import { cloneSnapshot, createEmptySyncMeta, type WorkspaceSyncMeta } from '../snapshotCache';
 import {
@@ -27,14 +27,12 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
     order_id: 'ord_1',
     merchant: 'Nike',
     merchant_id: 'ent_mer_nike',
-    merchant_raw: 'Nike',
     title: 'Nike Running',
     order_number: 'NK-1001',
     order_date: '2026-12-01',
     total_amount: 160,
     card: 'Amex Gold',
     payment_card_id: 'ent_crd_amex',
-    card_raw: 'Amex Gold',
     status_override: '',
     return_window_days: 30,
     return_window_anchor: 'delivery',
@@ -75,7 +73,6 @@ function makeShipment(overrides: Partial<ShipmentRecord> = {}): ShipmentRecord {
     label: 'Parcel 1',
     carrier: 'UPS',
     carrier_id: 'ent_car_ups',
-    carrier_raw: 'UPS',
     tracking_number: '1Z999AA10123456784',
     tracking_url: '',
     status: 'pending',
@@ -95,7 +92,6 @@ function makeReturn(overrides: Partial<ReturnRecord> = {}): ReturnRecord {
     rma_number: 'RMA-1',
     carrier: 'UPS',
     carrier_id: 'ent_car_ups',
-    carrier_raw: 'UPS',
     tracking_number: '',
     tracking_url: '',
     status: 'requested',
@@ -116,8 +112,9 @@ function makeEntity(
   id: string,
   type: EntityRecord['entity_type'],
   name: string,
+  overrides: Partial<EntityRecord> = {},
 ): EntityRecord {
-  return {
+  return normalizeEntityRecord({
     entity_id: id,
     entity_type: type,
     name,
@@ -126,15 +123,13 @@ function makeEntity(
     notes: '',
     created_at: '2026-12-01T00:00:00.000Z',
     updated_at: '2026-12-01T00:00:00.000Z',
-  };
+    ...overrides,
+  });
 }
 
 function makeBaseSnapshot(): DatabaseSnapshot {
   return {
-    meta: {
-      ...createDefaultMeta('fld_root', 'fld_att', 'fld_img'),
-      ignored_unlinked: ['merchant:oldshop'],
-    },
+    meta: createDefaultMeta('fld_root', 'fld_att', 'fld_img'),
     orders: [makeOrder()],
     items: [makeItem()],
     shipments: [makeShipment()],
@@ -142,10 +137,12 @@ function makeBaseSnapshot(): DatabaseSnapshot {
     attachments: [],
     entities: [
       makeEntity('ent_mer_nike', 'merchant', 'Nike'),
-      makeEntity('ent_crd_amex', 'payment_card', 'Amex Gold'),
+      makeEntity('ent_crd_amex', 'payment_card', 'Amex Gold', {
+        card_issuer: 'Amex',
+        card_product: 'Gold',
+      }),
       makeEntity('ent_car_ups', 'carrier', 'UPS'),
     ],
-    hasEntitiesTab: true,
   };
 }
 
@@ -351,28 +348,46 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
     expect(minted.orders[0].notes).toBe('Important warranty serial #99182');
   });
 
-  it('remaps concurrent duplicate Entity creations, normalizes in_store Returns, and 3-way merges Meta.ignored_unlinked', () => {
+  it('remaps concurrent duplicate Merchant creations (never collapsing distinct payment_card IDs) and normalizes in_store Returns', () => {
     const base = makeBaseSnapshot();
     base.returns = [makeReturn({ status: 'shipped', tracking_number: '1Z111' })];
 
     const remote = cloneSnapshot(base);
-    remote.entities.push(makeEntity('ent_mer_uniqlo_rem', 'merchant', 'Uniqlo'));
-    remote.meta.ignored_unlinked = ['merchant:oldshop', 'carrier:dhl'];
+    remote.entities.push(
+      makeEntity('ent_mer_uniqlo_rem', 'merchant', 'Uniqlo', {
+        default_return_window_days: 30,
+        default_return_window_anchor: 'order',
+      }),
+    );
+    remote.entities.push(
+      makeEntity('ent_crd_chase_rem', 'payment_card', 'Chase Freedom 4505', {
+        card_issuer: 'Chase',
+        card_product: 'Freedom',
+        card_last_digits: '4505',
+      }),
+    );
 
     const local = cloneSnapshot(base);
-    local.entities.push(makeEntity('ent_mer_uniqlo_loc', 'merchant', 'UNIQLO'));
+    local.entities.push(
+      makeEntity('ent_mer_uniqlo_loc', 'merchant', 'UNIQLO', {
+        notes: 'Final sale exclusions apply',
+      }),
+    );
+    local.entities.push(
+      makeEntity('ent_crd_chase_loc', 'payment_card', 'Chase Freedom 4505', {
+        card_issuer: 'Chase',
+        card_product: 'Freedom',
+        card_last_digits: '4505',
+      }),
+    );
     local.orders.push(
       makeOrder({
         order_id: 'ord_uq',
         merchant: 'UNIQLO',
         merchant_id: 'ent_mer_uniqlo_loc',
-        merchant_raw: 'UNIQLO',
       }),
     );
-    // Switch return_method to in_store locally without clearing mail fields manually
     local.returns[0].return_method = 'in_store';
-    // Local removed merchant:oldshop from ignored_unlinked and added payment_card:chase
-    local.meta.ignored_unlinked = ['payment_card:chase'];
 
     expect(countUnsyncedChanges(base, local)).toBeGreaterThan(0);
 
@@ -382,27 +397,27 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
     );
     expect(uqEntities).toHaveLength(1);
     expect(uqEntities[0].entity_id).toBe('ent_mer_uniqlo_rem');
+    // Concurrent creation merge preserves remote name + remote return policy + local notes!
+    expect(uqEntities[0].default_return_window_days).toBe(30);
+    expect(uqEntities[0].default_return_window_anchor).toBe('order');
+    expect(uqEntities[0].notes).toBe('Final sale exclusions apply');
+
+    // Distinct payment_card IDs are NEVER collapsed by name during Phase A!
+    const chaseCards = res.mergedSnapshot.entities.filter((e) =>
+      e.entity_id.startsWith('ent_crd_chase_'),
+    );
+    expect(chaseCards).toHaveLength(2);
 
     const uqOrder = res.mergedSnapshot.orders.find((o) => o.order_id === 'ord_uq')!;
     expect(uqOrder.merchant_id).toBe('ent_mer_uniqlo_rem');
     expect(uqOrder.merchant).toBe('Uniqlo');
-    expect(uqOrder.merchant_raw).toBe('Uniqlo');
-    // Zero false-positive RC2 reconciliation mismatches after Entity dedup!
-    expect(detectReconciliationIssues(res.mergedSnapshot)).toEqual([]);
 
-    // in_store return sanitized mail carrier/tracking & invalid mail intermediate status
     const mergedRet = res.mergedSnapshot.returns[0];
     expect(mergedRet.return_method).toBe('in_store');
     expect(mergedRet.carrier).toBe('');
     expect(mergedRet.carrier_id).toBe('');
     expect(mergedRet.tracking_number).toBe('');
     expect(mergedRet.status).toBe('pending');
-
-    // 3-way set merge on ignored_unlinked: oldshop removed locally, dhl added remotely, chase added locally
-    expect(res.mergedSnapshot.meta.ignored_unlinked?.sort()).toEqual([
-      'carrier:dhl',
-      'payment_card:chase',
-    ]);
     expect(snapshotsEqual(res.mergedSnapshot, cloneSnapshot(res.mergedSnapshot))).toBe(true);
   });
 
@@ -415,7 +430,6 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
         order_id: 'ord_2',
         merchant: 'Nike',
         merchant_id: 'ent_mer_nike',
-        merchant_raw: 'Nike',
       }),
     );
     base.returns = [makeReturn({ return_id: 'ret_1', status: 'requested' })];
@@ -448,13 +462,11 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
       ...remote.orders[0],
       merchant: 'Adidas',
       merchant_id: 'ent_mer_adidas',
-      merchant_raw: 'Adidas',
       updated_at: '2026-12-10T01:00:00.000Z',
     };
     remote.orders[1] = {
       ...remote.orders[1],
       merchant: 'Nike Official',
-      merchant_raw: 'Nike Official',
     };
     remote.returns[0] = {
       ...remote.returns[0],
@@ -505,7 +517,6 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
     expect(mergedOrd1.merchant).toBe('Adidas');
     expect(mergedOrd1.merchant_id).toBe('ent_mer_adidas');
     expect(mergedOrd1.notes).toBe('Local note edit');
-    expect(detectReconciliationIssues(res.mergedSnapshot)).toEqual([]);
 
     // 2) Return status MUST monotonically stay at 'shipped' (not regressed to 'packed'!) while preserving packed_date
     expect(res.mergedSnapshot.returns[0].status).toBe('shipped');
@@ -577,5 +588,96 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
       base,
     );
     expect(minted.items[0].shipment_id).toBe('shp_1');
+  });
+
+  it('merges merchant return policies atomically, re-synthesizes concurrent payment_card edits, and resurrects referenced deleted entities (H1/H2/L5/N5)', () => {
+    const base = makeBaseSnapshot();
+    const unusedCard = makeEntity('ent_crd_citi', 'payment_card', 'Citi Custom Cash 7777', {
+      card_issuer: 'Citi',
+      card_product: 'Custom Cash',
+      card_last_digits: '7777',
+    });
+    base.entities.push(unusedCard);
+
+    const remote = cloneSnapshot(base);
+    // Remote sets Nike policy to No Returns (0, '') and adds card_holder 'PPG' to Amex Gold
+    remote.entities = remote.entities.map((e) => {
+      if (e.entity_id === 'ent_mer_nike') {
+        return {
+          ...e,
+          default_return_window_days: 0,
+          default_return_window_anchor: '',
+          updated_at: '2026-12-10T01:00:00.000Z',
+        };
+      }
+      if (e.entity_id === 'ent_crd_amex') {
+        return normalizeEntityRecord({
+          ...e,
+          card_holder: 'PPG',
+          name: 'PPG Amex Gold',
+          updated_at: '2026-12-10T01:00:00.000Z',
+        });
+      }
+      return e;
+    });
+    // Remote ALSO creates a brand-new order referencing ent_crd_citi!
+    remote.orders.push(
+      makeOrder({
+        order_id: 'ord_remote_citi',
+        card: 'Citi Custom Cash 7777',
+        payment_card_id: 'ent_crd_citi',
+      }),
+    );
+
+    const local = cloneSnapshot(base);
+    // Local sets Nike policy to (45, 'order') with newer timestamp, adds card_last_digits '1009' to Amex Gold,
+    // AND deletes ent_crd_citi while unaware of remote's new order!
+    local.entities = local.entities
+      .filter((e) => e.entity_id !== 'ent_crd_citi')
+      .map((e) => {
+        if (e.entity_id === 'ent_mer_nike') {
+          return {
+            ...e,
+            default_return_window_days: 45,
+            default_return_window_anchor: 'order',
+            updated_at: '2026-12-10T02:00:00.000Z',
+          };
+        }
+        if (e.entity_id === 'ent_crd_amex') {
+          return normalizeEntityRecord({
+            ...e,
+            card_last_digits: '1009',
+            name: 'Amex Gold 1009',
+            updated_at: '2026-12-10T02:00:00.000Z',
+          });
+        }
+        return e;
+      });
+
+    const res = mergeSnapshots3Way(base, remote, local);
+
+    // 1. Atomic policy merge: newer local (45, 'order') wins cleanly without producing impossible (0, 'order') or (45, '')
+    const mergedNike = res.mergedSnapshot.entities.find((e) => e.entity_id === 'ent_mer_nike')!;
+    expect(mergedNike.default_return_window_days).toBe(45);
+    expect(mergedNike.default_return_window_anchor).toBe('order');
+
+    // 2. Payment card split-field merge re-synthesizes canonical display name & propagates to Orders.card
+    const mergedAmex = res.mergedSnapshot.entities.find((e) => e.entity_id === 'ent_crd_amex')!;
+    expect(mergedAmex.name).toBe('PPG Amex Gold 1009');
+    expect(res.mergedSnapshot.orders.find((o) => o.order_id === 'ord_1')?.card).toBe(
+      'PPG Amex Gold 1009',
+    );
+
+    // 3. Entity resurrection: locally deleted ent_crd_citi is resurrected because ord_remote_citi references it,
+    //    never scheduled for remote delete, and emits entity_delete_cancelled_by_reference UX notice!
+    expect(res.mergedSnapshot.entities.some((e) => e.entity_id === 'ent_crd_citi')).toBe(true);
+    expect(res.remoteWritePlan.deletes.Entities).toBeUndefined();
+    expect(
+      res.uxNotices.some(
+        (n) =>
+          n.kind === 'entity_delete_cancelled_by_reference' &&
+          n.label === 'Citi Custom Cash 7777',
+      ),
+    ).toBe(true);
   });
 });

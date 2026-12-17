@@ -1,4 +1,4 @@
-type IdPrefix = 'ord' | 'itm' | 'shp' | 'ret' | 'att';
+type IdPrefix = 'ord' | 'itm' | 'shp' | 'ret' | 'att' | 'ent_mer' | 'ent_car' | 'ent_crd';
 
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';
 
