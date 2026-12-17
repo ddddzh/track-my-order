@@ -1151,6 +1151,25 @@ export const en = {
     returnAttachmentsEmpty: 'No QR codes, receipts, or screenshots attached yet',
   },
 
+  barcodeScanner: {
+    scanBtn: 'Scan',
+    scanBtnTitle: 'Scan tracking barcode with camera or from an image',
+    sheetTitle: 'Scan Tracking Barcode',
+    sheetSubtitle: 'Reads tracking # only — does not upload images',
+    startingCamera: 'Starting camera...',
+    viewfinderHint: 'Center the shipping label barcode (~15–25 cm away)',
+    cameraUnavailable:
+      'Live camera unavailable or permission declined — use "Scan from Image" below.',
+    scanFromImageBtn: 'Scan from Image / Photo',
+    scanningImage: 'Reading barcode...',
+    noBarcodeInImage:
+      'No valid shipping barcode found in that image. Try a clearer close-up of the barcode.',
+    pasteHint: 'Tip: You can also paste a label screenshot (⌘V / Ctrl+V)',
+    autoDetectedFromUpload: 'Barcode detected: {carrier} · {tracking}',
+    autoDetectSuggested: 'Found barcode: {carrier} · {tracking}',
+    applyDetectedBtn: 'Apply',
+  },
+
   sync: {
     cachedStatus: 'Cached',
     cachedWithTime: 'Cached · {time}',

@@ -11,6 +11,7 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import {
   flushStagedAttachments,
@@ -271,16 +272,28 @@ export function ReturnTransitionSheet({
           {(dialogKind === 'shipped' || dialogKind === 'requested') && (
             <>
               <div className="p-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <label className="text-[12px] font-medium text-[#8E8E93]">
                     {t.trackingOptional}
                   </label>
-                  {detectedCarrier && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                      <Truck className="h-3 w-3" />
-                      {detectedCarrier}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {detectedCarrier && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
+                        <Truck className="h-3 w-3" />
+                        {detectedCarrier}
+                      </span>
+                    )}
+                    <TrackingBarcodeScanButton
+                      disabled={statusCommitted || Boolean(busyMessage)}
+                      testId="return-transition-scan-barcode-btn"
+                      onDetected={(res) => {
+                        setTrackingNumber(res.trackingNumber);
+                        if (!trackingUrl.trim() && res.trackingUrl) {
+                          setTrackingUrl(res.trackingUrl);
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
                 <input
                   type="text"

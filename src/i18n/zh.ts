@@ -1142,6 +1142,23 @@ export const zh: TranslationDict = {
     returnAttachmentsEmpty: '暂未上传退货二维码、小票或退款截图',
   },
 
+  barcodeScanner: {
+    scanBtn: '扫码',
+    scanBtnTitle: '打开摄像头或从图片识别快递条形码',
+    sheetTitle: '扫描快递条形码',
+    sheetSubtitle: '仅读取快递单号填入表单，不会上传图片',
+    startingCamera: '正在启动摄像头...',
+    viewfinderHint: '将面单条形码横向置于框内（保持约 15–25cm 距离）',
+    cameraUnavailable: '摄像头暂不可用或未授权，可直接点击下方「从图片 / 相册扫码」。',
+    scanFromImageBtn: '从图片 / 相册扫码',
+    scanningImage: '正在识别条形码...',
+    noBarcodeInImage: '未在该图片中识别到有效的快递面单条形码，请尝试更清晰的条码特写。',
+    pasteHint: '提示：也可直接粘贴面单截图 (⌘V / Ctrl+V) 识码',
+    autoDetectedFromUpload: '已从图片识别单号：{carrier} · {tracking}',
+    autoDetectSuggested: '图片识别到单号：{carrier} · {tracking}',
+    applyDetectedBtn: '填入替换',
+  },
+
   sync: {
     cachedStatus: '已缓存',
     cachedWithTime: '已缓存 · {time}',
