@@ -1,16 +1,6 @@
 import { useEffect, useRef } from 'react';
-import {
-  AlertCircle,
-  Camera,
-  FileText,
-  Loader2,
-  Sparkles,
-  Star,
-  Upload,
-  X,
-} from 'lucide-react';
+import { AlertCircle, Camera, Sparkles, Star, X } from 'lucide-react';
 import type { CanonicalAttachmentTag } from '../../types/domain';
-import { formatFileSize } from '../../lib/attachmentCompression';
 import {
   getAttachmentTagLabel,
   getAttachmentTagMeta,
@@ -18,6 +8,7 @@ import {
   isPdfFileLike,
 } from '../../lib/attachmentTags';
 import { useI18n } from '../../i18n';
+import { StagedAttachmentDraftList } from './StagedAttachmentDraftList';
 import {
   shouldIgnoreClipboardImagePaste,
   type StagedAttachmentsController,
@@ -111,8 +102,6 @@ export function ContextualAttachmentDropzone({
     onSelectQuickTag?.(tagOpt);
     retagDrafts(() => tagOpt, { respectPinned: true });
   };
-
-  const canTogglePerDraftQuickTag = Boolean(quickTagOptions && quickTagOptions.length > 1);
 
   return (
     <div
@@ -242,110 +231,14 @@ export function ContextualAttachmentDropzone({
           <span>{allowPdf ? a.pickOrPastePdfHint : a.pickOrPasteHint}</span>
         </button>
       ) : (
-        <div className="space-y-2">
-          <div className="space-y-1.5">
-            {drafts.map((draft) => {
-              const tagMeta = getAttachmentTagMeta(draft.category);
-              const tagLabel = getAttachmentTagLabel(draft.category, locale);
-              const cycleQuickTag = () => {
-                if (!quickTagOptions || quickTagOptions.length < 2) return;
-                const idx = quickTagOptions.indexOf(draft.category);
-                const nextTag = quickTagOptions[(idx + 1) % quickTagOptions.length];
-                retagSingleDraft(draft.id, nextTag);
-              };
-
-              return (
-                <div
-                  key={draft.id}
-                  className="flex items-center gap-2.5 rounded-xl bg-[#F2F2F7]/85 px-2.5 py-2"
-                >
-                  {draft.isPdf ? (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#FF3B30]/10 text-[#FF3B30]">
-                      <FileText className="h-5 w-5" />
-                    </div>
-                  ) : draft.previewUrl ? (
-                    <img
-                      src={draft.previewUrl}
-                      alt={draft.originalFile.name}
-                      className="h-10 w-10 shrink-0 rounded-lg bg-white object-cover ring-1 ring-black/[0.06]"
-                    />
-                  ) : (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-[#8E8E93] ring-1 ring-black/[0.06]">
-                      <Upload className="h-4 w-4" />
-                    </div>
-                  )}
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {canTogglePerDraftQuickTag ? (
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={cycleQuickTag}
-                          style={{ backgroundColor: tagMeta.pillBg, color: tagMeta.pillText }}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-black/[0.08] transition hover:opacity-85"
-                        >
-                          {tagMeta.isImportant && <Star className="h-2.5 w-2.5 fill-current" />}
-                          {tagLabel}
-                        </button>
-                      ) : (
-                        <span
-                          style={{ backgroundColor: tagMeta.pillBg, color: tagMeta.pillText }}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                        >
-                          {tagMeta.isImportant && <Star className="h-2.5 w-2.5 fill-current" />}
-                          {tagLabel}
-                        </span>
-                      )}
-                      <span className="truncate text-[12px] font-medium text-[#1C1C1E]">
-                        {draft.originalFile.name}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[11px] tabular-nums text-[#6E6E73]">
-                      {draft.compressing ? (
-                        <span className="inline-flex items-center gap-1 text-[#007AFF]">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          {a.compressingFiles}
-                        </span>
-                      ) : draft.isPdf ? (
-                        fmt(a.pdfBadge, { size: formatFileSize(draft.compressedSize) })
-                      ) : draft.wasCompressed ? (
-                        <span className="text-[#15803D]">
-                          {fmt(a.compressedBadge, {
-                            orig: formatFileSize(draft.originalSize),
-                            next: formatFileSize(draft.compressedSize),
-                          })}
-                        </span>
-                      ) : (
-                        fmt(a.originalBadge, { size: formatFileSize(draft.compressedSize) })
-                      )}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => removeDraft(draft.id)}
-                    aria-label={dict.app.remove}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#8E8E93] hover:bg-black/[0.06] hover:text-[#1C1C1E]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-3 py-1 text-[12px] font-semibold text-[#007AFF] hover:bg-[#007AFF]/15 disabled:opacity-45"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            {a.addMoreBtn}
-          </button>
-        </div>
+        <StagedAttachmentDraftList
+          drafts={drafts}
+          quickTagOptions={quickTagOptions}
+          disabled={disabled}
+          onAddMore={() => fileInputRef.current?.click()}
+          onRemoveDraft={removeDraft}
+          onRetagSingleDraft={retagSingleDraft}
+        />
       )}
     </div>
   );
