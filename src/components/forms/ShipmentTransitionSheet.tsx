@@ -12,6 +12,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
   flushStagedAttachments,
   useStagedAttachments,
@@ -240,6 +241,13 @@ export function ShipmentTransitionSheet({
           quickTagOptions={isDelivered ? ['delivery_proof', 'received_photo'] : undefined}
           selectedQuickTag={isDelivered ? deliveredTagMode : undefined}
           onSelectQuickTag={isDelivered ? setDeliveredTagMode : undefined}
+          trackingAutoDetect={buildTrackingAutoDetect({
+            enabled: !isDelivered && !statusCommitted,
+            trackingNumber,
+            trackingUrl,
+            onTrackingNumberChange: setTrackingNumber,
+            onTrackingUrlChange: setTrackingUrl,
+          })}
           allowPdf
           disabled={Boolean(busyMessage)}
           testId="shipment-transition-attachments"

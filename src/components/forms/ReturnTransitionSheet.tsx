@@ -13,6 +13,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
   flushStagedAttachments,
   useStagedAttachments,
@@ -340,6 +341,13 @@ export function ReturnTransitionSheet({
           controller={staged}
           primaryTag={primaryTag}
           resolveTagForFile={dialogKind === 'requested' ? resolveReturnDropoffCodeTag : undefined}
+          trackingAutoDetect={buildTrackingAutoDetect({
+            enabled: (dialogKind === 'shipped' || dialogKind === 'requested') && !statusCommitted,
+            trackingNumber,
+            trackingUrl,
+            onTrackingNumberChange: setTrackingNumber,
+            onTrackingUrlChange: setTrackingUrl,
+          })}
           allowPdf
           pdfAutoNote={dialogKind === 'requested'}
           disabled={Boolean(busyMessage)}

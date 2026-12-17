@@ -3,6 +3,7 @@ import type { ItemRecord, OrderRecord, ReturnRecord } from '../../types/domain';
 import { getDefaultTagForReturnForm } from '../../lib/attachmentTags';
 import { SheetModal } from '../ui/SheetModal';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
   ReturnDetailsFieldsSection,
   ReturnEditDatesSection,
@@ -212,6 +213,13 @@ export function ReturnFormSheet({
             controller={staged}
             primaryTag={primaryAttachmentTag}
             resolveTagForFile={(file) => getDefaultTagForReturnForm(returnMethod, status, file)}
+            trackingAutoDetect={buildTrackingAutoDetect({
+              enabled: returnMethod === 'mail' && !committedReturnId,
+              trackingNumber,
+              trackingUrl,
+              onTrackingNumberChange: handleTrackingNumberChange,
+              onTrackingUrlChange: handleTrackingUrlChange,
+            })}
             allowPdf
             pdfAutoNote={isDropoffCodeStage}
             disabled={!canEdit || Boolean(busyMessage)}

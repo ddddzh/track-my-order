@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import BarcodeScannerSheet from '../../components/ui/BarcodeScannerSheet';
 import { TrackingBarcodeScanButton } from '../../components/ui/TrackingBarcodeScanButton';
+import {
+  DropzoneBarcodeBanner,
+  resolveUploadedBarcodeAction,
+} from '../../components/attachments/DropzoneBarcodeAutoDetect';
 import { resolveTracking } from '../carrier';
 import { scanShippingBarcodeFromImageData } from '../barcodeScanner';
 import {
@@ -362,5 +366,42 @@ describe('barcodeScanner — pixel-level 1D shipping label barcode decoding', ()
     );
     expect(sheetHtml).toContain('data-testid="barcode-scanner-sheet"');
     expect(sheetHtml).toContain('data-testid="scan-barcode-from-image-btn"');
+  });
+
+  it('auto-fills blank tracking on drop-off photo upload and suggests 1-tap replacement when pre-filled', () => {
+    const detected = {
+      trackingNumber: '1Z999AA10123456784',
+      carrier: 'UPS',
+      rawBarcode: '1Z999AA10123456784',
+      confidence: 100,
+    };
+
+    expect(resolveUploadedBarcodeAction('', detected)).toBe('auto_apply');
+    expect(resolveUploadedBarcodeAction('   ', detected)).toBe('auto_apply');
+    expect(resolveUploadedBarcodeAction('1z999aa10123456784', detected)).toBe('already_matches');
+    expect(resolveUploadedBarcodeAction('9400111899562537843214', detected)).toBe(
+      'suggest_replace',
+    );
+
+    const appliedHtml = renderToStaticMarkup(
+      createElement(DropzoneBarcodeBanner, {
+        state: { status: 'applied', result: detected },
+        onAcceptSuggestion: () => undefined,
+        onDismiss: () => undefined,
+      }),
+    );
+    expect(appliedHtml).toContain('data-testid="dropzone-barcode-applied"');
+    expect(appliedHtml).toContain('UPS');
+    expect(appliedHtml).toContain('1Z999AA10123456784');
+
+    const suggestedHtml = renderToStaticMarkup(
+      createElement(DropzoneBarcodeBanner, {
+        state: { status: 'suggested', result: detected },
+        onAcceptSuggestion: () => undefined,
+        onDismiss: () => undefined,
+      }),
+    );
+    expect(suggestedHtml).toContain('data-testid="dropzone-barcode-suggested"');
+    expect(suggestedHtml).toContain('1Z999AA10123456784');
   });
 });
