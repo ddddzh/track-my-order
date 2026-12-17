@@ -20,8 +20,10 @@ import type {
 } from '../../../types/domain';
 import { sanitizeExternalHttpUrl } from '../../attachmentPreview';
 import { ALL_ATTACHMENT_CATEGORIES } from '../../attachmentTags';
+import { normalizeMerchantReturnPolicy } from '../../returnWindow';
 import {
   buildEntityMap,
+  formatPaymentCardDisplayName,
   normalizeEntityName,
   parseEntityRowsWithNumbers,
 } from './entityIdsAndDedupe';
@@ -137,15 +139,38 @@ export function attachmentRecordToMap(a: AttachmentRecord): Record<string, Sheet
 }
 
 export function entityRecordToMap(e: EntityRecord): Record<string, SheetCellValue> {
+  const isCard = e.entity_type === 'payment_card';
+  const card_issuer = isCard ? (e.card_issuer ?? '').trim() : '';
+  const card_product = isCard ? (e.card_product ?? '').trim() : '';
+  const card_last_digits = isCard ? (e.card_last_digits ?? '').trim() : '';
+  const card_holder = isCard ? (e.card_holder ?? '').trim() : '';
+  const name = isCard
+    ? formatPaymentCardDisplayName(
+        { card_issuer, card_product, card_last_digits, card_holder },
+        e.name,
+      )
+    : e.name.trim();
+  const policy = normalizeMerchantReturnPolicy(
+    e.entity_type,
+    e.default_return_window_days,
+    e.default_return_window_anchor,
+  );
+
   return {
     entity_id: e.entity_id,
     entity_type: e.entity_type,
-    name: e.name,
-    normalized_name: normalizeEntityName(e.normalized_name || e.name),
+    name,
+    normalized_name: normalizeEntityName(name),
     status: e.status,
     notes: e.notes,
     created_at: e.created_at,
     updated_at: e.updated_at,
+    default_return_window_days: policy.days === null ? '' : policy.days,
+    default_return_window_anchor: policy.anchor,
+    card_issuer,
+    card_product,
+    card_last_digits,
+    card_holder,
   };
 }
 
@@ -233,14 +258,12 @@ function parseOrdersTab(
       order_id: orderId,
       merchant: resolveCanonical('merchant', merchantId, rawMerchant),
       merchant_id: merchantId,
-      merchant_raw: rawMerchant,
       title: str(readCol(row, header, 'title')).trim(),
       order_number: str(readCol(row, header, 'order_number')).trim(),
       order_date: str(readCol(row, header, 'order_date')).trim(),
       total_amount: nullableNumber(readCol(row, header, 'total_amount')),
       card: resolveCanonical('payment_card', paymentCardId, rawCard),
       payment_card_id: paymentCardId,
-      card_raw: rawCard,
       status_override: VALID_OVERRIDES.has(rawOverride) ? rawOverride : '',
       return_window_days:
         rawWindowDays !== null && rawWindowDays > 0 ? Math.round(rawWindowDays) : null,
@@ -307,7 +330,6 @@ function parseShipmentsTab(
       label: str(readCol(row, header, 'label')).trim(),
       carrier: resolveCanonical('carrier', carrierId, rawCarrier),
       carrier_id: carrierId,
-      carrier_raw: rawCarrier,
       tracking_number: str(readCol(row, header, 'tracking_number')).trim(),
       tracking_url: str(readCol(row, header, 'tracking_url')).trim(),
       status: VALID_SHIPMENT_STATUS.has(rawStatus) ? rawStatus : 'pending',
@@ -344,7 +366,6 @@ function parseReturnsTab(
       rma_number: str(readCol(row, header, 'rma_number')).trim(),
       carrier: resolveCanonical('carrier', carrierId, rawCarrier),
       carrier_id: carrierId,
-      carrier_raw: rawCarrier,
       tracking_number: str(readCol(row, header, 'tracking_number')).trim(),
       tracking_url: str(readCol(row, header, 'tracking_url')).trim(),
       status: VALID_RETURN_STATUS.has(rawStatus) ? rawStatus : 'pending',
@@ -409,7 +430,6 @@ export function parseFullDatabaseRanges(
   const meta = parseMetaRows(rawTables._Meta);
 
   // Entities (parsed first so Orders/Shipments/Returns reads prefer canonical Entities[id].name)
-  const hasEntitiesTab = rawTables.Entities !== undefined;
   const entities: EntityRecord[] = [];
   const seenEntityIds = new Set<string>();
   for (const { rowNumber, entity } of parseEntityRowsWithNumbers(rawTables.Entities)) {
@@ -443,7 +463,6 @@ export function parseFullDatabaseRanges(
       returns: parseReturnsTab(rawTables.Returns ?? [], rowIndexMap.Returns, resolveCanonical),
       attachments: parseAttachmentsTab(rawTables.Attachments ?? [], rowIndexMap.Attachments),
       entities,
-      hasEntitiesTab,
     },
     rowIndexMap,
   };

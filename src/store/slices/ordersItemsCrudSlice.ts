@@ -21,6 +21,7 @@ import {
 import {
   persistDirectAddedItemsRemote,
   persistDirectNewOrderRemote,
+  persistDirectUpdateOrderRemote,
 } from '../../services/workspaceSyncService';
 import { fmt, getDict } from '../../i18n';
 import { runWorkspaceExclusive, storeRuntime } from '../storeRuntime';
@@ -128,9 +129,8 @@ export function createOrdersItemsCrudSlice(
             toastMessage: getDict().messages.updatedOrder,
           };
         },
-        executeDirectRemote: async (googleWs, preSnap) => {
-          const preExisting = preSnap.orders.find((o) => o.order_id === orderId) ?? existing;
-          await persistUpdateOrder(googleWs, preSnap, preExisting, patch);
+        executeDirectRemote: async (googleWs, preSnap, updatedOrder, nextSnap) => {
+          await persistDirectUpdateOrderRemote(googleWs, preSnap, nextSnap, updatedOrder.order_id);
         },
       });
     },

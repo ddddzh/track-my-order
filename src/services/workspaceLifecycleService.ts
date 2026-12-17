@@ -311,7 +311,6 @@ export async function createGoogleWorkspace(options: {
     returns: [],
     attachments: [],
     entities: [],
-    hasEntitiesTab: true,
   };
 
   rememberWorkspace(workspace);

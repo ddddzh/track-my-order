@@ -38,15 +38,20 @@ export function DatabaseInspector() {
     Shipments: snapshot.shipments.length,
     Returns: snapshot.returns.length,
     Attachments: snapshot.attachments.length,
+    Entities: (snapshot.entities ?? []).length,
   };
 
   const handleCreateSmokeTestOrder = async () => {
+    const firstActiveCard = (snapshot.entities ?? []).find(
+      (e) => e.entity_type === 'payment_card' && e.status === 'active',
+    );
     await addOrder({
       merchant: 'test-merchant.com',
       order_number: '0042918273',
       order_date: '2026-12-03',
       total_amount: 199.95,
-      card: snapshot.meta.saved_cards[0] || 'Amex Platinum CS 1002',
+      card: firstActiveCard?.name ?? '',
+      payment_card_id: firstActiveCard?.entity_id ?? '',
       notes: 'RAW write smoke test (verifying leading zeros 0042918273 are preserved)',
       items: [
         {
@@ -79,6 +84,8 @@ export function DatabaseInspector() {
       rows = snapshot.returns as unknown as Array<Record<string, unknown>>;
     } else if (selectedTab === 'Attachments') {
       rows = snapshot.attachments as unknown as Array<Record<string, unknown>>;
+    } else if (selectedTab === 'Entities') {
+      rows = (snapshot.entities ?? []) as unknown as Array<Record<string, unknown>>;
     }
 
     return (
@@ -241,7 +248,7 @@ export function DatabaseInspector() {
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
           {SHEET_TABS.map((tab) => {
             const active = tab === selectedTab;
             return (

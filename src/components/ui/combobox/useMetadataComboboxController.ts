@@ -39,6 +39,7 @@ interface UseMetadataComboboxControllerParams {
   entityId: string;
   onChange: (next: MetadataComboboxValue) => void;
   explicitCandidates?: readonly EntityCandidate[];
+  allowCreate: boolean;
   inputId?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -52,6 +53,7 @@ export function useMetadataComboboxController({
   entityId,
   onChange,
   explicitCandidates,
+  allowCreate,
   inputId,
   placeholder,
   disabled,
@@ -77,7 +79,10 @@ export function useMetadataComboboxController({
 
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen && !isLocked);
   const [hasTypedFilter, setHasTypedFilter] = useState<boolean>(false);
+  const [filterQuery, setFilterQuery] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
+
+  const displayedInputValue = !allowCreate && filterQuery !== null ? filterQuery : value;
 
   const resolvedCandidates = useMemo<readonly EntityCandidate[]>(() => {
     if (explicitCandidates) return explicitCandidates;
@@ -87,11 +92,12 @@ export function useMetadataComboboxController({
 
   const state = useMemo(
     () =>
-      computeMetadataComboboxState(resolvedCandidates, value, {
+      computeMetadataComboboxState(resolvedCandidates, displayedInputValue, {
         filterByQuery: hasTypedFilter,
         isLocked,
+        allowCreate,
       }),
-    [resolvedCandidates, value, hasTypedFilter, isLocked],
+    [resolvedCandidates, displayedInputValue, hasTypedFilter, isLocked, allowCreate],
   );
 
   const typeSingular =
@@ -109,14 +115,36 @@ export function useMetadataComboboxController({
         : dict.entities.tabCards;
 
   const resolvedPlaceholder =
-    placeholder ?? fmt(dict.entities.combobox.searchPlaceholder, { type: typeSingular });
+    placeholder ??
+    fmt(
+      allowCreate
+        ? dict.entities.combobox.searchPlaceholder
+        : dict.entities.combobox.selectOnlyPlaceholder,
+      { type: typeSingular },
+    );
   const frequentPrefix = locale === 'zh-CN' ? '常用：' : 'Frequent:';
   const savedWithFormHint = locale === 'zh-CN' ? '随单保存' : 'Saved with form';
   const totalOptions = state.filteredCandidates.length + (state.canStageCreate ? 1 : 0);
 
+  const restoreBoundDisplayIfSelectOnly = () => {
+    if (allowCreate) return;
+    setFilterQuery(null);
+    if (!entityId && value) {
+      onChange({ name: '', entityId: '', isStagedNew: false });
+      return;
+    }
+    if (entityId) {
+      const bound = resolvedCandidates.find((c) => c.entity_id === entityId);
+      if (bound && bound.name !== value) {
+        onChange({ name: bound.name, entityId: bound.entity_id, isStagedNew: false });
+      }
+    }
+  };
+
   const closeDropdown = () => {
     setIsOpen(false);
     setHasTypedFilter(false);
+    setFilterQuery(null);
     setActiveIndex(-1);
   };
 
@@ -126,6 +154,7 @@ export function useMetadataComboboxController({
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setIsOpen(false);
         setHasTypedFilter(false);
+        setFilterQuery(null);
         setActiveIndex(-1);
       }
     };
@@ -144,6 +173,9 @@ export function useMetadataComboboxController({
   }, [isOpen, totalOptions, activeIndex]);
 
   const isCandidateSelected = (cand: EntityCandidate): boolean => {
+    if (!allowCreate) {
+      return Boolean(entityId && cand.entity_id && entityId === cand.entity_id);
+    }
     if (entityId && cand.entity_id) {
       return entityId === cand.entity_id;
     }
@@ -180,10 +212,19 @@ export function useMetadataComboboxController({
     const nextState = computeMetadataComboboxState(resolvedCandidates, nextRaw, {
       filterByQuery: true,
       isLocked,
+      allowCreate,
     });
     setHasTypedFilter(true);
     setIsOpen(true);
     setActiveIndex(nextState.filteredCandidates.length > 0 || nextState.canStageCreate ? 0 : -1);
+
+    if (!allowCreate) {
+      setFilterQuery(nextRaw);
+      if (!nextRaw.trim()) {
+        onChange({ name: '', entityId: '', isStagedNew: false });
+      }
+      return;
+    }
 
     if (nextState.exactActiveMatch) {
       onChange({
@@ -192,7 +233,7 @@ export function useMetadataComboboxController({
         isStagedNew: false,
       });
     } else if (nextState.exactArchivedMatch) {
-      onChange({ name: nextRaw, entityId: '', isStagedNew: false });
+      onChange({ name: nextRaw, entityId: nextState.exactArchivedMatch.entity_id, isStagedNew: false });
     } else {
       onChange({ name: nextRaw, entityId: '', isStagedNew: Boolean(nextRaw.trim()) });
     }
@@ -200,6 +241,7 @@ export function useMetadataComboboxController({
 
   const handleClear = () => {
     if (isLocked) return;
+    setFilterQuery(null);
     onChange({ name: '', entityId: '', isStagedNew: false });
     setHasTypedFilter(false);
     setActiveIndex(-1);
@@ -256,7 +298,6 @@ export function useMetadataComboboxController({
   };
 
   const handleComboboxBlur = (e: FocusEvent<HTMLElement>) => {
-    if (!isOpen) return;
     const nextTarget = e.relatedTarget as Node | null;
     if (
       shouldCloseComboboxOnBlur(nextTarget, [
@@ -265,7 +306,10 @@ export function useMetadataComboboxController({
         toggleRef.current,
       ])
     ) {
-      closeDropdown();
+      restoreBoundDisplayIfSelectOnly();
+      if (isOpen) {
+        closeDropdown();
+      }
     }
   };
 
@@ -306,6 +350,7 @@ export function useMetadataComboboxController({
     isLocked,
     isOpen,
     activeIndex,
+    displayedInputValue,
     state,
     typeSingular,
     typePlural,

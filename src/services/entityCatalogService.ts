@@ -1,24 +1,26 @@
 import type {
-  DatabaseMeta,
   DatabaseSnapshot,
   EntityRecord,
+  EntityStatus,
   EntityType,
   OrderRecord,
   ReturnRecord,
+  ReturnWindowAnchor,
   ShipmentRecord,
   WorkspaceDescriptor,
 } from '../types/domain';
 import { nowIso } from '../lib/id';
 import {
-  allocateDeterministicEntityId,
+  countEntityReferences,
   entityRecordToMap,
-  makeIgnoredUnlinkedKey,
-  normalizeEntityName,
+  normalizeEntityRecord,
+  planEntityRowDeduplication,
 } from '../lib/google/schema';
 import {
   appendRecordsRaw,
   deleteRowsById,
-  patchMetaKeysRaw,
+  deleteVerifiedDuplicateEntityRows,
+  fetchFullDatabase,
   updateCellsByIdRaw,
   type CellPatchById,
 } from '../lib/google/sheetsClient';
@@ -26,94 +28,72 @@ import {
   assertEditableWorkspace,
   syncOrderAttachmentFolderNames,
 } from './workspaceCore';
+import { propagateCanonicalEntityAcrossSnapshot } from './entityReferenceGraph';
 import {
-  propagateCanonicalEntityAcrossSnapshot,
-  unlinkEntityAcrossSnapshot,
-} from './entityReferenceGraph';
+  assertUniqueNormalizedEntityName,
+  buildNewEntityFromInput,
+  buildUpdatedEntityFromPatch,
+  diffEntityCells,
+} from './entityValidationHelpers';
+
+export interface CreateEntityInput {
+  entity_type: EntityType;
+  name?: string;
+  notes?: string;
+  default_return_window_days?: number | null;
+  default_return_window_anchor?: ReturnWindowAnchor | null;
+  card_issuer?: string;
+  card_product?: string;
+  card_last_digits?: string;
+  card_holder?: string;
+}
+
+export interface UpdateEntityPatch {
+  name?: string;
+  notes?: string;
+  default_return_window_days?: number | null;
+  default_return_window_anchor?: ReturnWindowAnchor | null;
+  card_issuer?: string;
+  card_product?: string;
+  card_last_digits?: string;
+  card_holder?: string;
+}
 
 export async function persistCreateEntity(
   workspace: WorkspaceDescriptor,
   snapshot: DatabaseSnapshot,
-  input: {
-    entity_type: EntityType;
-    name: string;
-    notes?: string;
-  },
+  input: CreateEntityInput,
 ): Promise<{
   entity: EntityRecord;
   nextSnapshot: DatabaseSnapshot;
 }> {
   assertEditableWorkspace(workspace);
-  const cleanName = input.name.trim();
-  if (!cleanName) {
-    throw new Error('ENTITY_NAME_EMPTY: Entity name cannot be empty.');
-  }
-
-  const norm = normalizeEntityName(cleanName);
   const existingEntities = snapshot.entities ?? [];
-  const conflict = existingEntities.find(
-    (e) =>
-      e.entity_type === input.entity_type &&
-      normalizeEntityName(e.normalized_name || e.name) === norm,
-  );
-  if (conflict) {
-    throw new Error(
-      conflict.status === 'archived'
-        ? `ENTITY_ARCHIVED_CONFLICT: "${conflict.name}" already exists in Archived entities. Restore it instead.`
-        : `ENTITY_ALREADY_EXISTS: "${conflict.name}" already exists.`,
-    );
-  }
-
-  const now = nowIso();
-  const entity: EntityRecord = {
-    entity_id: allocateDeterministicEntityId(input.entity_type, norm, existingEntities),
-    entity_type: input.entity_type,
-    name: cleanName,
-    normalized_name: norm,
-    status: 'active',
-    notes: (input.notes ?? '').trim(),
-    created_at: now,
-    updated_at: now,
-  };
-
-  const ignoreKey = makeIgnoredUnlinkedKey(entity.entity_type, entity.normalized_name);
-  const existingIgnored = snapshot.meta.ignored_unlinked ?? [];
-  const filteredIgnored = existingIgnored.filter((k) => k !== ignoreKey);
-  const ignoredChanged = filteredIgnored.length !== existingIgnored.length;
-  const nextMeta = ignoredChanged
-    ? { ...snapshot.meta, ignored_unlinked: filteredIgnored, updated_at: now }
-    : snapshot.meta;
+  const entity = buildNewEntityFromInput(existingEntities, input, nowIso());
 
   if (workspace.mode === 'google') {
     await appendRecordsRaw(workspace.id, 'Entities', [entityRecordToMap(entity)]);
-    if (ignoredChanged) {
-      await patchMetaKeysRaw(workspace.id, {
-        ignored_unlinked: JSON.stringify(filteredIgnored),
-        updated_at: now,
-      });
-    }
   }
 
   return {
     entity,
     nextSnapshot: {
       ...snapshot,
-      meta: nextMeta,
       entities: [...existingEntities, entity],
-      hasEntitiesTab: true,
     },
   };
 }
 
 /**
- * Renames an entity and propagates the new canonical name across ALL referencing rows:
- * covers BOTH `*_id === entityId` matches AND empty-`*_id` normalized text matches (backfilling `*_id`).
+ * Updates an entity's structured configuration (name, merchant default return policy,
+ * payment card fields, or notes) and propagates any canonical display-name change across
+ * ID-linked rows without modifying existing orders' saved return policies.
  */
-export async function persistRenameEntity(
+export async function persistUpdateEntity(
   workspace: WorkspaceDescriptor,
   snapshot: DatabaseSnapshot,
   entityId: string,
-  newName: string,
+  patch: UpdateEntityPatch,
 ): Promise<{
   entity: EntityRecord;
   updatedOrders: OrderRecord[];
@@ -122,64 +102,60 @@ export async function persistRenameEntity(
   nextSnapshot: DatabaseSnapshot;
 }> {
   assertEditableWorkspace(workspace);
-  const cleanName = newName.trim();
-  if (!cleanName) {
-    throw new Error('ENTITY_NAME_EMPTY: Entity name cannot be empty.');
-  }
-
   const existingEntities = snapshot.entities ?? [];
   const target = existingEntities.find((e) => e.entity_id === entityId);
   if (!target) {
     throw new Error(`ENTITY_NOT_FOUND: Entity "${entityId}" not found.`);
   }
 
-  const newNormalized = normalizeEntityName(cleanName);
-  const duplicate = existingEntities.find(
-    (e) =>
-      e.entity_id !== entityId &&
-      e.entity_type === target.entity_type &&
-      normalizeEntityName(e.normalized_name || e.name) === newNormalized,
-  );
-  if (duplicate) {
-    throw new Error(
-      `ENTITY_NAME_CONFLICT: "${duplicate.name}" already exists. Use Merge instead of Rename.`,
-    );
-  }
-
   const now = nowIso();
-  const updatedEntity: EntityRecord = {
-    ...target,
-    name: cleanName,
-    normalized_name: newNormalized,
-    updated_at: now,
-  };
-
-  const propagated = propagateCanonicalEntityAcrossSnapshot(
-    snapshot,
-    target,
-    updatedEntity.entity_id,
-    cleanName,
-    now,
+  const updatedEntity = buildUpdatedEntityFromPatch(target, patch, now);
+  assertUniqueNormalizedEntityName(
+    existingEntities,
+    updatedEntity.entity_type,
+    updatedEntity.normalized_name,
+    entityId,
+    true,
   );
+
+  const entityCells = diffEntityCells(target, updatedEntity, now);
+  const nameChanged = updatedEntity.name !== target.name;
+  const propagated = nameChanged
+    ? propagateCanonicalEntityAcrossSnapshot(
+        snapshot,
+        target,
+        updatedEntity.entity_id,
+        updatedEntity.name,
+        now,
+      )
+    : {
+        cellUpdates: [],
+        updatedOrders: [],
+        updatedShipments: [],
+        updatedReturns: [],
+        nextOrders: snapshot.orders,
+        nextShipments: snapshot.shipments,
+        nextReturns: snapshot.returns,
+      };
 
   const cellUpdates: CellPatchById[] = [
-    {
-      tab: 'Entities',
-      id: updatedEntity.entity_id,
-      cells: {
-        name: updatedEntity.name,
-        normalized_name: updatedEntity.normalized_name,
-        updated_at: now,
-      },
-    },
+    ...(Object.keys(entityCells).length > 0
+      ? [{ tab: 'Entities' as const, id: updatedEntity.entity_id, cells: entityCells }]
+      : []),
     ...propagated.cellUpdates,
   ];
 
-  if (workspace.mode === 'google') {
+  if (workspace.mode === 'google' && cellUpdates.length > 0) {
     await updateCellsByIdRaw(workspace.id, cellUpdates, { strictColumns: true });
   }
 
-  const nextEntities = existingEntities.map((e) => (e.entity_id === entityId ? updatedEntity : e));
+  const effectiveUpdated =
+    Object.keys(entityCells).length > 0
+      ? updatedEntity
+      : { ...updatedEntity, updated_at: target.updated_at };
+  const nextEntities = existingEntities.map((e) =>
+    e.entity_id === entityId ? effectiveUpdated : e,
+  );
   const nextSnapshot: DatabaseSnapshot = {
     ...snapshot,
     orders: propagated.nextOrders,
@@ -188,7 +164,11 @@ export async function persistRenameEntity(
     entities: nextEntities,
   };
 
-  if (updatedEntity.entity_type === 'merchant' && propagated.updatedOrders.length > 0) {
+  if (
+    nameChanged &&
+    updatedEntity.entity_type === 'merchant' &&
+    propagated.updatedOrders.length > 0
+  ) {
     await syncOrderAttachmentFolderNames(
       workspace,
       snapshot.orders,
@@ -199,7 +179,7 @@ export async function persistRenameEntity(
   }
 
   return {
-    entity: updatedEntity,
+    entity: effectiveUpdated,
     updatedOrders: propagated.updatedOrders,
     updatedShipments: propagated.updatedShipments,
     updatedReturns: propagated.updatedReturns,
@@ -207,12 +187,6 @@ export async function persistRenameEntity(
   };
 }
 
-/**
- * Merges `sourceEntityId` into `targetEntityId` (Constraints 5 & 6):
- * 1. Migrates ALL referencing rows (both `*_id === sourceEntityId` AND empty-`*_id` normalized text matches)
- *    to `targetEntityId` + `target.name` snapshot via targeted cell updates FIRST.
- * 2. Physically deletes the `sourceEntityId` row from `Entities` ONLY AFTER reference migration succeeds.
- */
 export async function persistMergeEntities(
   workspace: WorkspaceDescriptor,
   snapshot: DatabaseSnapshot,
@@ -293,10 +267,11 @@ export async function persistMergeEntities(
   };
 }
 
-export async function persistArchiveEntity(
+async function persistSetEntityStatus(
   workspace: WorkspaceDescriptor,
   snapshot: DatabaseSnapshot,
   entityId: string,
+  nextStatus: EntityStatus,
 ): Promise<{ entity: EntityRecord; nextSnapshot: DatabaseSnapshot }> {
   assertEditableWorkspace(workspace);
   const existingEntities = snapshot.entities ?? [];
@@ -306,11 +281,11 @@ export async function persistArchiveEntity(
   }
 
   const now = nowIso();
-  const updated: EntityRecord = {
+  const updated = normalizeEntityRecord({
     ...target,
-    status: 'archived',
+    status: nextStatus,
     updated_at: now,
-  };
+  });
 
   if (workspace.mode === 'google') {
     await updateCellsByIdRaw(
@@ -319,7 +294,7 @@ export async function persistArchiveEntity(
         {
           tab: 'Entities',
           id: updated.entity_id,
-          cells: { status: 'archived', updated_at: now },
+          cells: { status: nextStatus, updated_at: now },
         },
       ],
       { strictColumns: true },
@@ -333,6 +308,14 @@ export async function persistArchiveEntity(
       entities: existingEntities.map((e) => (e.entity_id === entityId ? updated : e)),
     },
   };
+}
+
+export async function persistArchiveEntity(
+  workspace: WorkspaceDescriptor,
+  snapshot: DatabaseSnapshot,
+  entityId: string,
+): Promise<{ entity: EntityRecord; nextSnapshot: DatabaseSnapshot }> {
+  return persistSetEntityStatus(workspace, snapshot, entityId, 'archived');
 }
 
 export async function persistRestoreEntity(
@@ -340,76 +323,19 @@ export async function persistRestoreEntity(
   snapshot: DatabaseSnapshot,
   entityId: string,
 ): Promise<{ entity: EntityRecord; nextSnapshot: DatabaseSnapshot }> {
-  assertEditableWorkspace(workspace);
-  const existingEntities = snapshot.entities ?? [];
-  const target = existingEntities.find((e) => e.entity_id === entityId);
-  if (!target) {
-    throw new Error(`ENTITY_NOT_FOUND: Entity "${entityId}" not found.`);
-  }
-
-  const now = nowIso();
-  const updated: EntityRecord = {
-    ...target,
-    status: 'active',
-    updated_at: now,
-  };
-
-  const ignoreKey = makeIgnoredUnlinkedKey(updated.entity_type, updated.normalized_name);
-  const existingIgnored = snapshot.meta.ignored_unlinked ?? [];
-  const filteredIgnored = existingIgnored.filter((k) => k !== ignoreKey);
-  const ignoredChanged = filteredIgnored.length !== existingIgnored.length;
-  const nextMeta = ignoredChanged
-    ? { ...snapshot.meta, ignored_unlinked: filteredIgnored, updated_at: now }
-    : snapshot.meta;
-
-  if (workspace.mode === 'google') {
-    await updateCellsByIdRaw(
-      workspace.id,
-      [
-        {
-          tab: 'Entities',
-          id: updated.entity_id,
-          cells: { status: 'active', updated_at: now },
-        },
-      ],
-      { strictColumns: true },
-    );
-    if (ignoredChanged) {
-      await patchMetaKeysRaw(workspace.id, {
-        ignored_unlinked: JSON.stringify(filteredIgnored),
-        updated_at: now,
-      });
-    }
-  }
-
-  return {
-    entity: updated,
-    nextSnapshot: {
-      ...snapshot,
-      meta: nextMeta,
-      entities: existingEntities.map((e) => (e.entity_id === entityId ? updated : e)),
-    },
-  };
+  return persistSetEntityStatus(workspace, snapshot, entityId, 'active');
 }
 
 /**
- * Unlink & Remove (Constraint 7):
- * 1. Clears `*_id` on referencing rows while strictly PRESERVING each row's historical text snapshot
- *    (falling back to `entity.name` only if the text cell was blank).
- * 2. Physically deletes ALL rows matching `entityId` from `Entities`.
- * 3. Records the unlinked text key(s) in `_Meta.ignored_unlinked` so `NEEDS REVIEW` does not
- *    immediately prompt the user to recreate the entity they intentionally removed.
+ * Deletes an entity ONLY when zero orders, shipments, or returns reference its `entity_id`
+ * locally and (for Google Sheets workspaces) on the live remote spreadsheet.
  */
-export async function persistUnlinkAndRemoveEntity(
+export async function persistDeleteEntity(
   workspace: WorkspaceDescriptor,
   snapshot: DatabaseSnapshot,
   entityId: string,
 ): Promise<{
   deletedEntityId: string;
-  unlinkedCount: number;
-  updatedOrders: OrderRecord[];
-  updatedShipments: ShipmentRecord[];
-  updatedReturns: ReturnRecord[];
   nextSnapshot: DatabaseSnapshot;
 }> {
   assertEditableWorkspace(workspace);
@@ -419,51 +345,53 @@ export async function persistUnlinkAndRemoveEntity(
     throw new Error(`ENTITY_NOT_FOUND: Entity "${entityId}" not found.`);
   }
 
-  const now = nowIso();
-  const unlinked = unlinkEntityAcrossSnapshot(snapshot, target, now);
-  const nextMeta: DatabaseMeta = {
-    ...snapshot.meta,
-    ignored_unlinked: unlinked.nextIgnored,
-    updated_at: now,
-  };
-
-  if (workspace.mode === 'google') {
-    if (unlinked.cellUpdates.length > 0) {
-      await updateCellsByIdRaw(workspace.id, unlinked.cellUpdates, { strictColumns: true });
-    }
-    await deleteRowsById(workspace.id, 'Entities', [target.entity_id]);
-    await patchMetaKeysRaw(workspace.id, {
-      ignored_unlinked: JSON.stringify(unlinked.nextIgnored),
-      updated_at: now,
-    });
+  const localUsage = countEntityReferences(snapshot, target);
+  if (localUsage.total > 0) {
+    throw new Error(
+      `ENTITY_IN_USE: Cannot delete "${target.name}" while referenced by ${localUsage.total} record(s).`,
+    );
   }
 
-  const nextEntities = existingEntities.filter((e) => e.entity_id !== target.entity_id);
-  const nextSnapshot: DatabaseSnapshot = {
-    ...snapshot,
-    meta: nextMeta,
-    orders: unlinked.nextOrders,
-    shipments: unlinked.nextShipments,
-    returns: unlinked.nextReturns,
-    entities: nextEntities,
-  };
-
-  if (target.entity_type === 'merchant' && unlinked.updatedOrders.length > 0) {
-    await syncOrderAttachmentFolderNames(
-      workspace,
-      snapshot.orders,
-      unlinked.updatedOrders,
-      existingEntities,
-      nextEntities,
-    );
+  if (workspace.mode === 'google') {
+    const remoteDb = await fetchFullDatabase(workspace.id);
+    const remoteUsage = countEntityReferences(remoteDb.snapshot, target);
+    if (remoteUsage.total > 0) {
+      throw new Error(
+        `ENTITY_IN_USE: Cannot delete "${target.name}" while referenced by ${remoteUsage.total} remote record(s).`,
+      );
+    }
+    await deleteRowsById(workspace.id, 'Entities', [target.entity_id]);
   }
 
   return {
     deletedEntityId: target.entity_id,
-    unlinkedCount: unlinked.cellUpdates.length,
-    updatedOrders: unlinked.updatedOrders,
-    updatedShipments: unlinked.updatedShipments,
-    updatedReturns: unlinked.updatedReturns,
-    nextSnapshot,
+    nextSnapshot: {
+      ...snapshot,
+      entities: existingEntities.filter((e) => e.entity_id !== target.entity_id),
+    },
+  };
+}
+
+/**
+ * Pass-1-only physical duplicate `entity_id` row cleanup on the `Entities` tab.
+ * Never merges distinct `entity_id` rows that happen to share a `normalized_name`.
+ */
+export async function deduplicatePhysicalEntityIdRowsInSheet(
+  spreadsheetId: string,
+  rawEntitiesRows: unknown[][] | undefined,
+  currentSnapshot: DatabaseSnapshot,
+): Promise<DatabaseSnapshot> {
+  const plan = planEntityRowDeduplication(rawEntitiesRows);
+  if (plan.plannedDeletes.length === 0) {
+    return {
+      ...currentSnapshot,
+      entities: plan.keepEntities.length > 0 ? plan.keepEntities : currentSnapshot.entities,
+    };
+  }
+
+  await deleteVerifiedDuplicateEntityRows(spreadsheetId, plan.plannedDeletes);
+  return {
+    ...currentSnapshot,
+    entities: plan.keepEntities,
   };
 }

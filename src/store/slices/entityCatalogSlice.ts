@@ -1,16 +1,12 @@
 import type { EntityRecord } from '../../types/domain';
+import { formatPaymentCardDisplayName } from '../../lib/google/schema';
 import {
   persistArchiveEntity,
   persistCreateEntity,
-  persistDismissUnlinkedIssue,
+  persistDeleteEntity,
   persistMergeEntities,
-  persistRenameEntity,
-  persistResolveMismatchAdopt,
-  persistResolveMismatchRevert,
-  persistResolveUnlinkedCreate,
-  persistResolveUnlinkedMerge,
   persistRestoreEntity,
-  persistUnlinkAndRemoveEntity,
+  persistUpdateEntity,
 } from '../../services/workspaceService';
 import { fmt, getDict } from '../../i18n';
 import type { AppState, ExecuteLockedCatalogMutationFn, StoreGet } from '../storeTypes';
@@ -21,24 +17,23 @@ export function createEntityCatalogSlice(
 ): Pick<
   AppState,
   | 'createEntity'
-  | 'renameEntity'
+  | 'updateEntity'
   | 'mergeEntities'
   | 'archiveEntity'
   | 'restoreEntity'
-  | 'unlinkAndRemoveEntity'
-  | 'resolveUnlinkedMerge'
-  | 'resolveUnlinkedCreate'
-  | 'resolveMismatchAdopt'
-  | 'resolveMismatchRevert'
-  | 'dismissUnlinkedIssue'
+  | 'deleteEntity'
 > {
   const findEntityDisplayName = (entityId: string): string =>
     (get().snapshot?.entities ?? []).find((e) => e.entity_id === entityId)?.name ?? entityId;
 
   return {
-    createEntity: async (input) =>
-      executeLockedCatalogMutation<EntityRecord | null>({
-        busyMessage: fmt(getDict().messages.creatingEntity, { name: input.name.trim() }),
+    createEntity: async (input) => {
+      const previewName =
+        input.entity_type === 'payment_card'
+          ? formatPaymentCardDisplayName(input, input.name)
+          : (input.name ?? '').trim();
+      return executeLockedCatalogMutation<EntityRecord | null>({
+        busyMessage: fmt(getDict().messages.creatingEntity, { name: previewName }),
         fallbackResult: null,
         runPersist: async (liveWs, liveSnap) => {
           const { entity, nextSnapshot } = await persistCreateEntity(liveWs, liveSnap, input);
@@ -48,26 +43,31 @@ export function createEntityCatalogSlice(
             result: entity,
           };
         },
-      }),
+      });
+    },
 
-    renameEntity: async (entityId, newName) =>
-      executeLockedCatalogMutation<EntityRecord | null>({
-        busyMessage: fmt(getDict().messages.renamingEntity, { name: newName.trim() }),
+    updateEntity: async (entityId, patch) => {
+      const targetName = findEntityDisplayName(entityId);
+      return executeLockedCatalogMutation<EntityRecord | null>({
+        busyMessage: fmt(getDict().messages.updatingEntity, {
+          name: (patch.name ?? '').trim() || targetName,
+        }),
         fallbackResult: null,
         runPersist: async (liveWs, liveSnap) => {
-          const { entity, nextSnapshot } = await persistRenameEntity(
+          const { entity, nextSnapshot } = await persistUpdateEntity(
             liveWs,
             liveSnap,
             entityId,
-            newName,
+            patch,
           );
           return {
             nextSnapshot,
-            toastMessage: fmt(getDict().messages.renamedEntity, { name: entity.name }),
+            toastMessage: fmt(getDict().messages.updatedEntity, { name: entity.name }),
             result: entity,
           };
         },
-      }),
+      });
+    },
 
     mergeEntities: async (sourceEntityId, targetEntityId) =>
       executeLockedCatalogMutation<boolean>({
@@ -123,124 +123,20 @@ export function createEntityCatalogSlice(
       });
     },
 
-    unlinkAndRemoveEntity: async (entityId) => {
+    deleteEntity: async (entityId) => {
       const targetName = findEntityDisplayName(entityId);
       return executeLockedCatalogMutation<boolean>({
-        busyMessage: fmt(getDict().messages.unlinkingEntity, { name: targetName }),
+        busyMessage: fmt(getDict().messages.deletingEntity, { name: targetName }),
         fallbackResult: false,
         runPersist: async (liveWs, liveSnap) => {
-          const { unlinkedCount, nextSnapshot } = await persistUnlinkAndRemoveEntity(
-            liveWs,
-            liveSnap,
-            entityId,
-          );
+          const { nextSnapshot } = await persistDeleteEntity(liveWs, liveSnap, entityId);
           return {
             nextSnapshot,
-            toastMessage: fmt(getDict().messages.unlinkedRemovedEntity, {
-              name: targetName,
-              count: unlinkedCount,
-            }),
+            toastMessage: fmt(getDict().messages.deletedEntity, { name: targetName }),
             result: true,
           };
         },
       });
     },
-
-    resolveUnlinkedMerge: async (issue, targetEntityId) =>
-      executeLockedCatalogMutation<boolean>({
-        busyMessage: getDict().messages.reconciling,
-        fallbackResult: false,
-        runPersist: async (liveWs, liveSnap) => {
-          const { target, nextSnapshot } = await persistResolveUnlinkedMerge(
-            liveWs,
-            liveSnap,
-            issue,
-            targetEntityId,
-          );
-          return {
-            nextSnapshot,
-            toastMessage: fmt(getDict().messages.reconcileMerged, {
-              count: issue.count,
-              name: target.name,
-            }),
-            result: true,
-          };
-        },
-      }),
-
-    resolveUnlinkedCreate: async (issue, customName) =>
-      executeLockedCatalogMutation<EntityRecord | null>({
-        busyMessage: getDict().messages.reconciling,
-        fallbackResult: null,
-        runPersist: async (liveWs, liveSnap) => {
-          const { entity, created, nextSnapshot } = await persistResolveUnlinkedCreate(
-            liveWs,
-            liveSnap,
-            issue,
-            customName,
-          );
-          return {
-            nextSnapshot,
-            toastMessage: fmt(
-              created ? getDict().messages.reconcileCreated : getDict().messages.reconcileMerged,
-              { name: entity.name, count: issue.count },
-            ),
-            result: entity,
-          };
-        },
-      }),
-
-    resolveMismatchAdopt: async (issue) =>
-      executeLockedCatalogMutation<EntityRecord | null>({
-        busyMessage: getDict().messages.reconciling,
-        fallbackResult: null,
-        runPersist: async (liveWs, liveSnap) => {
-          const { entity, nextSnapshot } = await persistResolveMismatchAdopt(
-            liveWs,
-            liveSnap,
-            issue,
-          );
-          return {
-            nextSnapshot,
-            toastMessage: fmt(getDict().messages.reconcileAdopted, { name: entity.name }),
-            result: entity,
-          };
-        },
-      }),
-
-    resolveMismatchRevert: async (issue) =>
-      executeLockedCatalogMutation<boolean>({
-        busyMessage: getDict().messages.reconciling,
-        fallbackResult: false,
-        runPersist: async (liveWs, liveSnap) => {
-          const { entity, nextSnapshot } = await persistResolveMismatchRevert(
-            liveWs,
-            liveSnap,
-            issue,
-          );
-          return {
-            nextSnapshot,
-            toastMessage: fmt(getDict().messages.reconcileReverted, {
-              count: issue.count,
-              name: entity.name,
-            }),
-            result: true,
-          };
-        },
-      }),
-
-    dismissUnlinkedIssue: async (issue) =>
-      executeLockedCatalogMutation<boolean>({
-        busyMessage: getDict().messages.reconciling,
-        fallbackResult: false,
-        runPersist: async (liveWs, liveSnap) => {
-          const { nextSnapshot } = await persistDismissUnlinkedIssue(liveWs, liveSnap, issue);
-          return {
-            nextSnapshot,
-            toastMessage: fmt(getDict().messages.reconcileDismissed, { text: issue.rawText }),
-            result: true,
-          };
-        },
-      }),
   };
 }

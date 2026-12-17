@@ -1,6 +1,5 @@
 import type { DatabaseSnapshot } from '../../types/domain';
 import type { PendingDriveOp } from '../../lib/snapshotCache';
-import { mergeSnapshots3Way } from '../../lib/syncMerge';
 import {
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
@@ -12,7 +11,7 @@ import {
   persistUpdateReturnWithEntities,
   persistUpdateShipment,
 } from '../../services/workspaceService';
-import { executeRemoteWritePlan } from '../../services/workspaceSyncService';
+import { persistDirectSnapshotDiffRemote } from '../../services/workspaceSyncService';
 import { fmt, getDict } from '../../i18n';
 import {
   mergeCreatedEntities,
@@ -62,30 +61,8 @@ export function createShipmentsReturnsCrudSlice(
                 : getDict().messages.createdShipment,
           };
         },
-        executeDirectRemote: async (googleWs, preSnap, shipmentId, nextSnap) => {
-          const shipment = nextSnap.shipments.find((s) => s.shipment_id === shipmentId)!;
-          const prevEntityIds = new Set((preSnap.entities ?? []).map((e) => e.entity_id));
-          const createdEntities = (nextSnap.entities ?? []).filter(
-            (e) => !prevEntityIds.has(e.entity_id),
-          );
-          const prevItemIds = new Set(preSnap.items.map((i) => i.item_id));
-          const splitNewItems = nextSnap.items.filter((i) => !prevItemIds.has(i.item_id));
-          const preItemsById = new Map(preSnap.items.map((i) => [i.item_id, i]));
-          const modifiedItems = nextSnap.items.filter((i) => {
-            const old = preItemsById.get(i.item_id);
-            return old && (old.shipment_id !== i.shipment_id || old.quantity !== i.quantity);
-          });
-
-          const plan = mergeSnapshots3Way(preSnap, preSnap, {
-            ...preSnap,
-            shipments: [...preSnap.shipments, shipment],
-            items: [
-              ...preSnap.items.map((i) => modifiedItems.find((m) => m.item_id === i.item_id) ?? i),
-              ...splitNewItems,
-            ],
-            entities: mergeCreatedEntities(preSnap.entities, createdEntities),
-          }).remoteWritePlan;
-          await executeRemoteWritePlan(googleWs.id, plan);
+        executeDirectRemote: async (googleWs, preSnap, _shipmentId, nextSnap) => {
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
     },
@@ -135,8 +112,7 @@ export function createShipmentsReturnsCrudSlice(
           };
         },
         executeDirectRemote: async (googleWs, preSnap, _res, nextSnap) => {
-          const plan = mergeSnapshots3Way(preSnap, preSnap, nextSnap).remoteWritePlan;
-          await executeRemoteWritePlan(googleWs.id, plan);
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
     },
@@ -175,16 +151,8 @@ export function createShipmentsReturnsCrudSlice(
                 : getDict().messages.updatedShipmentStatus,
           };
         },
-        executeDirectRemote: async (googleWs, preSnap) => {
-          const preTarget =
-            preSnap.shipments.find((s) => s.shipment_id === shipmentId) ?? target;
-          await persistShipmentStatusChangeWithEntities(
-            googleWs,
-            preSnap,
-            preTarget,
-            status,
-            dateOrOptions,
-          );
+        executeDirectRemote: async (googleWs, preSnap, _res, nextSnap) => {
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
       return Boolean(ok);
@@ -263,8 +231,7 @@ export function createShipmentsReturnsCrudSlice(
           };
         },
         executeDirectRemote: async (googleWs, preSnap, _returnId, nextSnap) => {
-          const plan = mergeSnapshots3Way(preSnap, preSnap, nextSnap).remoteWritePlan;
-          await executeRemoteWritePlan(googleWs.id, plan);
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
     },
@@ -293,9 +260,8 @@ export function createShipmentsReturnsCrudSlice(
             toastMessage: getDict().messages.updatedReturn,
           };
         },
-        executeDirectRemote: async (googleWs, preSnap) => {
-          const preExisting = preSnap.returns.find((r) => r.return_id === returnId) ?? existing;
-          await persistUpdateReturnWithEntities(googleWs, preSnap, preExisting, patch);
+        executeDirectRemote: async (googleWs, preSnap, _res, nextSnap) => {
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
     },
@@ -331,15 +297,8 @@ export function createShipmentsReturnsCrudSlice(
                 : getDict().messages.updatedReturnStatus,
           };
         },
-        executeDirectRemote: async (googleWs, preSnap) => {
-          const preTarget = preSnap.returns.find((r) => r.return_id === returnId) ?? target;
-          await persistReturnStatusChangeWithEntities(
-            googleWs,
-            preSnap,
-            preTarget,
-            status,
-            options,
-          );
+        executeDirectRemote: async (googleWs, preSnap, _res, nextSnap) => {
+          await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
       });
       return Boolean(ok);

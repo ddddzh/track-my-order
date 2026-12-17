@@ -1,5 +1,5 @@
 /**
- * Thin public facade for Google Sheets Schema v1.5 headers, row codecs, entity IDs, and RC2 reconciliation.
+ * Thin public facade for Google Sheets Schema v2.0 headers, row codecs, entity normalization, and ID resolution.
  * Sub-modules under `./schema/` depend strictly downward and never import this facade.
  */
 
@@ -11,7 +11,7 @@ export {
   CORE_HEADER_PREFIXES,
   CORE_SHEET_TABS,
   createDefaultMeta,
-  OPTIONAL_SHEET_TABS,
+  LEGACY_SIX_CORE_TABS,
   PLAIN_TEXT_COLUMNS,
   PRIMARY_KEY_COLUMN,
   SCHEMA_VERSION,
@@ -24,15 +24,14 @@ export {
 } from './schema/headersAndValidation';
 
 export {
-  allocateDeterministicEntityId,
   buildEntityMap,
-  createDeterministicEntityId,
-  isEntitiesInitialized,
-  makeIgnoredUnlinkedKey,
+  formatPaymentCardDisplayName,
+  isValidCardLastDigits,
   normalizeEntityName,
+  normalizeEntityRecord,
   parseEntityRowsWithNumbers,
   planEntityRowDeduplication,
-  sha256Hex,
+  sanitizeCardLastDigitsInput,
   type PlannedDuplicateEntityDelete,
 } from './schema/entityIdsAndDedupe';
 
@@ -55,8 +54,6 @@ export {
 
 export {
   countEntityReferences,
-  countReconciliationIssuesByType,
-  detectReconciliationIssues,
   getEntityCandidates,
   getEntityReferenceCounts,
   recordMatchesEntity,

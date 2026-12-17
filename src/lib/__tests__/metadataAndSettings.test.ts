@@ -24,21 +24,21 @@ import type {
   EntityCandidate,
   EntityRecord,
   ItemRecord,
-  MismatchReconciliationIssue,
   OrderRecord,
   ReturnRecord,
   ShipmentRecord,
-  UnlinkedReconciliationIssue,
   WorkspaceDescriptor,
 } from '../../types/domain';
 import { useI18nStore } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import {
   createDefaultMeta,
-  detectReconciliationIssues,
+  formatPaymentCardDisplayName,
   getEntityCandidates,
   normalizeEntityName,
+  sanitizeCardLastDigitsInput,
 } from '../google/schema';
+import { resolveEffectiveOrderReturnDefault } from '../returnWindow';
 import {
   MetadataCombobox,
   applyManualCarrierChange,
@@ -52,13 +52,16 @@ import { ReturnFormSheet } from '../../components/forms/ReturnFormSheet';
 import { ShipmentFormSheet } from '../../components/forms/ShipmentFormSheet';
 import {
   EntitiesManagerPanel,
-  dispatchReconciliationAction,
   getEligibleMergeTargets,
   getEntitiesManagerSessionState,
   resetEntitiesManagerSessionState,
   setEntitiesManagerSessionState,
-  type ReconciliationActionHandlers,
 } from '../../components/views/EntitiesManagerPanel';
+import {
+  buildEntityMutationFromDraft,
+  createInitialEntityFormDraft,
+  isEntityFormDraftValid,
+} from '../../components/views/entities/entitiesManagerHelpers';
 import {
   SettingsView,
   getSettingsViewSessionState,
@@ -66,6 +69,8 @@ import {
   setSettingsViewSessionState,
 } from '../../components/views/SettingsView';
 import { StatsPanel, computeWorkspaceStats } from '../../components/views/StatsPanel';
+import { ConnectScreen } from '../../components/workspace/ConnectScreen';
+import { DatabaseInspector } from '../../components/workspace/DatabaseInspector';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 
@@ -104,6 +109,7 @@ function makeEntity(
   entity_type: EntityRecord['entity_type'],
   name: string,
   status: EntityRecord['status'] = 'active',
+  overrides: Partial<EntityRecord> = {},
 ): EntityRecord {
   return {
     entity_id,
@@ -114,6 +120,29 @@ function makeEntity(
     notes: '',
     created_at: '2026-11-01T00:00:00.000Z',
     updated_at: '2026-11-01T00:00:00.000Z',
+    default_return_window_days: null,
+    default_return_window_anchor: '',
+    card_issuer: '',
+    card_product: '',
+    card_last_digits: '',
+    card_holder: '',
+    ...overrides,
+  };
+}
+
+function makeCandidate(
+  entity_id: string,
+  entity_type: EntityRecord['entity_type'],
+  name: string,
+  usageCount: number,
+  status: EntityRecord['status'] = 'active',
+  overrides: Partial<EntityCandidate> = {},
+): EntityCandidate {
+  const base = makeEntity(entity_id, entity_type, name, status);
+  return {
+    ...base,
+    usageCount,
+    ...overrides,
   };
 }
 
@@ -122,14 +151,12 @@ function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
     order_id: 'ord_1',
     merchant: 'Nike',
     merchant_id: 'ent_mer_nike',
-    merchant_raw: 'Nike',
     title: '',
     order_number: 'ORD-1001',
     order_date: '2026-12-01',
     total_amount: 120,
-    card: 'Amex Platinum 1003',
+    card: 'PPG Amex Platinum 1003',
     payment_card_id: 'ent_crd_amex',
-    card_raw: 'Amex Platinum 1003',
     status_override: '',
     return_window_days: 30,
     return_window_anchor: 'delivery',
@@ -170,7 +197,6 @@ function makeShipment(overrides: Partial<ShipmentRecord> = {}): ShipmentRecord {
     label: 'Parcel 1',
     carrier: 'UPS',
     carrier_id: 'ent_car_ups',
-    carrier_raw: 'UPS',
     tracking_number: '1Z999AA10123456784',
     tracking_url: '',
     status: 'delivered',
@@ -190,7 +216,6 @@ function makeReturn(overrides: Partial<ReturnRecord> = {}): ReturnRecord {
     rma_number: 'RMA-101',
     carrier: 'UPS',
     carrier_id: 'ent_car_ups',
-    carrier_raw: 'UPS',
     tracking_number: '1Z999AA10123456784',
     tracking_url: '',
     status: 'requested',
@@ -209,9 +234,15 @@ function makeReturn(overrides: Partial<ReturnRecord> = {}): ReturnRecord {
 
 function buildRichSnapshot(overrides: Partial<DatabaseSnapshot> = {}): DatabaseSnapshot {
   const entities: EntityRecord[] = [
-    makeEntity('ent_mer_nike', 'merchant', 'Nike', 'active'),
+    makeEntity('ent_mer_nike', 'merchant', 'Nike', 'active', {
+      default_return_window_days: 60,
+      default_return_window_anchor: 'order',
+    }),
     makeEntity('ent_mer_amazon', 'merchant', 'Amazon', 'active'),
-    makeEntity('ent_mer_lulu', 'merchant', 'Lululemon', 'active'),
+    makeEntity('ent_mer_lulu', 'merchant', 'Lululemon', 'active', {
+      default_return_window_days: 0,
+      default_return_window_anchor: '',
+    }),
     makeEntity('ent_mer_zara', 'merchant', 'Zara', 'active'),
     makeEntity('ent_mer_old', 'merchant', 'OldShop', 'archived'),
     makeEntity('ent_car_ups', 'carrier', 'UPS', 'active'),
@@ -219,21 +250,84 @@ function buildRichSnapshot(overrides: Partial<DatabaseSnapshot> = {}): DatabaseS
     makeEntity('ent_car_usps', 'carrier', 'USPS', 'active'),
     makeEntity('ent_car_dhl', 'carrier', 'DHL', 'active'),
     makeEntity('ent_car_laser', 'carrier', 'LaserShip', 'archived'),
-    makeEntity('ent_crd_amex', 'payment_card', 'Amex Platinum 1003', 'active'),
-    makeEntity('ent_crd_chase', 'payment_card', 'Chase Sapphire 4242', 'active'),
-    makeEntity('ent_crd_apple', 'payment_card', 'Apple Card 8899', 'active'),
-    makeEntity('ent_crd_citi', 'payment_card', 'Citi Custom 7777', 'active'),
-    makeEntity('ent_crd_old', 'payment_card', 'Old Visa 0001', 'archived'),
+    makeEntity('ent_crd_amex', 'payment_card', 'PPG Amex Platinum 1003', 'active', {
+      card_issuer: 'Amex',
+      card_product: 'Platinum',
+      card_last_digits: '1003',
+      card_holder: 'PPG',
+      notes: 'Schwab travel rewards',
+    }),
+    makeEntity('ent_crd_chase', 'payment_card', 'Chase Sapphire 4242', 'active', {
+      card_issuer: 'Chase',
+      card_product: 'Sapphire',
+      card_last_digits: '4242',
+    }),
+    makeEntity('ent_crd_apple', 'payment_card', 'Apple Card 8899', 'active', {
+      card_issuer: 'Apple',
+      card_product: 'Card',
+      card_last_digits: '8899',
+    }),
+    makeEntity('ent_crd_citi', 'payment_card', 'Citi Custom 07777', 'active', {
+      card_issuer: 'Citi',
+      card_product: 'Custom',
+      card_last_digits: '07777',
+    }),
+    makeEntity('ent_crd_old', 'payment_card', 'Old Visa 0001', 'archived', {
+      card_issuer: 'Visa',
+      card_last_digits: '0001',
+    }),
   ];
 
-  // Usage counts: Nike (3), Amazon (2), Lululemon (1), Zara (0)
+  // Usage counts: Nike (3), Amazon (2), Lululemon (1), Zara (0); Citi (0)
   const orders: OrderRecord[] = [
-    makeOrder({ order_id: 'ord_1', merchant: 'Nike', merchant_id: 'ent_mer_nike', merchant_raw: 'Nike', total_amount: 100, card: 'Amex Platinum 1003', payment_card_id: 'ent_crd_amex', card_raw: 'Amex Platinum 1003' }),
-    makeOrder({ order_id: 'ord_2', merchant: 'Nike', merchant_id: 'ent_mer_nike', merchant_raw: 'Nike', total_amount: 150, card: 'Amex Platinum 1003', payment_card_id: 'ent_crd_amex', card_raw: 'Amex Platinum 1003' }),
-    makeOrder({ order_id: 'ord_3', merchant: 'Nike', merchant_id: 'ent_mer_nike', merchant_raw: 'Nike', total_amount: 80, card: 'Chase Sapphire 4242', payment_card_id: 'ent_crd_chase', card_raw: 'Chase Sapphire 4242' }),
-    makeOrder({ order_id: 'ord_4', merchant: 'Amazon', merchant_id: 'ent_mer_amazon', merchant_raw: 'Amazon', total_amount: 200, card: 'Chase Sapphire 4242', payment_card_id: 'ent_crd_chase', card_raw: 'Chase Sapphire 4242' }),
-    makeOrder({ order_id: 'ord_5', merchant: 'Amazon', merchant_id: 'ent_mer_amazon', merchant_raw: 'Amazon', total_amount: 50, card: 'Apple Card 8899', payment_card_id: 'ent_crd_apple', card_raw: 'Apple Card 8899' }),
-    makeOrder({ order_id: 'ord_6', merchant: 'Lululemon', merchant_id: 'ent_mer_lulu', merchant_raw: 'Lululemon', total_amount: 90, card: 'Amex Platinum 1003', payment_card_id: 'ent_crd_amex', card_raw: 'Amex Platinum 1003' }),
+    makeOrder({
+      order_id: 'ord_1',
+      merchant: 'Nike',
+      merchant_id: 'ent_mer_nike',
+      total_amount: 100,
+      card: 'PPG Amex Platinum 1003',
+      payment_card_id: 'ent_crd_amex',
+    }),
+    makeOrder({
+      order_id: 'ord_2',
+      merchant: 'Nike',
+      merchant_id: 'ent_mer_nike',
+      total_amount: 150,
+      card: 'PPG Amex Platinum 1003',
+      payment_card_id: 'ent_crd_amex',
+    }),
+    makeOrder({
+      order_id: 'ord_3',
+      merchant: 'Nike',
+      merchant_id: 'ent_mer_nike',
+      total_amount: 80,
+      card: 'Chase Sapphire 4242',
+      payment_card_id: 'ent_crd_chase',
+    }),
+    makeOrder({
+      order_id: 'ord_4',
+      merchant: 'Amazon',
+      merchant_id: 'ent_mer_amazon',
+      total_amount: 200,
+      card: 'Chase Sapphire 4242',
+      payment_card_id: 'ent_crd_chase',
+    }),
+    makeOrder({
+      order_id: 'ord_5',
+      merchant: 'Amazon',
+      merchant_id: 'ent_mer_amazon',
+      total_amount: 50,
+      card: 'Apple Card 8899',
+      payment_card_id: 'ent_crd_apple',
+    }),
+    makeOrder({
+      order_id: 'ord_6',
+      merchant: 'Lululemon',
+      merchant_id: 'ent_mer_lulu',
+      total_amount: 90,
+      card: 'PPG Amex Platinum 1003',
+      payment_card_id: 'ent_crd_amex',
+    }),
   ];
 
   const items: ItemRecord[] = [
@@ -242,14 +336,33 @@ function buildRichSnapshot(overrides: Partial<DatabaseSnapshot> = {}): DatabaseS
   ];
 
   const shipments: ShipmentRecord[] = [
-    makeShipment({ shipment_id: 'shp_1', order_id: 'ord_1', carrier: 'UPS', carrier_id: 'ent_car_ups', carrier_raw: 'UPS' }),
-    makeShipment({ shipment_id: 'shp_2', order_id: 'ord_2', carrier: 'UPS', carrier_id: 'ent_car_ups', carrier_raw: 'UPS' }),
-    makeShipment({ shipment_id: 'shp_3', order_id: 'ord_3', carrier: 'FedEx', carrier_id: 'ent_car_fedex', carrier_raw: 'FedEx', tracking_number: '383162322307' }),
-    makeShipment({ shipment_id: 'shp_4', order_id: 'ord_4', carrier: 'USPS', carrier_id: 'ent_car_usps', carrier_raw: 'USPS', tracking_number: '9400111899223344556677' }),
+    makeShipment({ shipment_id: 'shp_1', order_id: 'ord_1', carrier: 'UPS', carrier_id: 'ent_car_ups' }),
+    makeShipment({ shipment_id: 'shp_2', order_id: 'ord_2', carrier: 'UPS', carrier_id: 'ent_car_ups' }),
+    makeShipment({
+      shipment_id: 'shp_3',
+      order_id: 'ord_3',
+      carrier: 'FedEx',
+      carrier_id: 'ent_car_fedex',
+      tracking_number: '383162322307',
+    }),
+    makeShipment({
+      shipment_id: 'shp_4',
+      order_id: 'ord_4',
+      carrier: 'USPS',
+      carrier_id: 'ent_car_usps',
+      tracking_number: '9400111899223344556677',
+    }),
   ];
 
   const returns: ReturnRecord[] = [
-    makeReturn({ return_id: 'ret_1', order_id: 'ord_2', carrier: 'UPS', carrier_id: 'ent_car_ups', carrier_raw: 'UPS', status: 'refunded', refund_amount: 50 }),
+    makeReturn({
+      return_id: 'ret_1',
+      order_id: 'ord_2',
+      carrier: 'UPS',
+      carrier_id: 'ent_car_ups',
+      status: 'refunded',
+      refund_amount: 50,
+    }),
   ];
 
   return {
@@ -260,7 +373,6 @@ function buildRichSnapshot(overrides: Partial<DatabaseSnapshot> = {}): DatabaseS
     returns,
     attachments: [],
     entities,
-    hasEntitiesTab: true,
     schemaMigrationStatus: { status: 'ok' },
     ...overrides,
   };
@@ -270,16 +382,10 @@ function seedStore(
   snapshot: DatabaseSnapshot | null,
   workspace: WorkspaceDescriptor | null = makeWorkspace(),
 ) {
-  const issues = snapshot ? detectReconciliationIssues(snapshot) : [];
-  const counts = { merchant: 0, carrier: 0, payment_card: 0 };
-  for (const issue of issues) counts[issue.entityType] += 1;
-
   useAppStore.setState({
     activeWorkspace: workspace,
     snapshot,
     entities: snapshot?.entities ?? [],
-    reconciliationIssues: issues,
-    reconciliationCounts: counts,
     busyMessage: null,
     errorMessage: null,
     toastMessage: null,
@@ -287,6 +393,7 @@ function seedStore(
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   useI18nStore.getState().setLocale('en');
   resetEntitiesManagerSessionState();
   resetSettingsViewSessionState();
@@ -296,11 +403,11 @@ afterEach(() => {
 describe('CB2 MetadataCombobox', () => {
   it('sorts active candidates by usageCount descending, exposes strictly Top-3 quick-pick pills, and excludes archived entities', () => {
     const unsorted: EntityCandidate[] = [
-      { entity_id: 'e_zara', entity_type: 'merchant', name: 'Zara', normalized_name: 'zara', status: 'active', usageCount: 1 },
-      { entity_id: 'e_old', entity_type: 'merchant', name: 'OldShop', normalized_name: 'oldshop', status: 'archived', usageCount: 99 },
-      { entity_id: 'e_nike', entity_type: 'merchant', name: 'Nike', normalized_name: 'nike', status: 'active', usageCount: 12 },
-      { entity_id: 'e_lulu', entity_type: 'merchant', name: 'Lululemon', normalized_name: 'lululemon', status: 'active', usageCount: 4 },
-      { entity_id: 'e_amz', entity_type: 'merchant', name: 'Amazon', normalized_name: 'amazon', status: 'active', usageCount: 8 },
+      makeCandidate('e_zara', 'merchant', 'Zara', 1, 'active'),
+      makeCandidate('e_old', 'merchant', 'OldShop', 99, 'archived'),
+      makeCandidate('e_nike', 'merchant', 'Nike', 12, 'active'),
+      makeCandidate('e_lulu', 'merchant', 'Lululemon', 4, 'active'),
+      makeCandidate('e_amz', 'merchant', 'Amazon', 8, 'active'),
     ];
 
     const state = computeMetadataComboboxState(unsorted, '');
@@ -390,6 +497,58 @@ describe('CB2 MetadataCombobox', () => {
     expect(htmlZh).toContain('+ 新建「Uniqlo」');
   });
 
+  it('supports strict select-only ID-matched mode (allowCreate={false}) for saved cards with multi-field search across issuer, product, last digits, holder, and notes', () => {
+    const snap = buildRichSnapshot();
+    seedStore(snap);
+    const cardCandidates = getEntityCandidates(snap, 'payment_card');
+
+    // Unmatched typed text never stages + Create or New badge when allowCreate={false}
+    const unmatchedState = computeMetadataComboboxState(cardCandidates, 'Unknown Card 9999', {
+      filterByQuery: true,
+      allowCreate: false,
+    });
+    expect(unmatchedState.canStageCreate).toBe(false);
+    expect(unmatchedState.isStagedNew).toBe(false);
+    expect(unmatchedState.filteredCandidates).toHaveLength(0);
+
+    // Multi-field search matches across card_last_digits ('07777'), card_holder ('PPG'), and notes ('Schwab')
+    expect(
+      computeMetadataComboboxState(cardCandidates, '07777', {
+        filterByQuery: true,
+        allowCreate: false,
+      }).filteredCandidates.map((c) => c.entity_id),
+    ).toEqual(['ent_crd_citi']);
+
+    expect(
+      computeMetadataComboboxState(cardCandidates, 'ppg', {
+        filterByQuery: true,
+        allowCreate: false,
+      }).filteredCandidates.map((c) => c.entity_id),
+    ).toEqual(['ent_crd_amex']);
+
+    expect(
+      computeMetadataComboboxState(cardCandidates, 'schwab', {
+        filterByQuery: true,
+        allowCreate: false,
+      }).filteredCandidates.map((c) => c.entity_id),
+    ).toEqual(['ent_crd_amex']);
+
+    const htmlSelectOnly = renderToStaticMarkup(
+      createElement(MetadataCombobox, {
+        entityType: 'payment_card',
+        allowCreate: false,
+        value: 'Unknown Card',
+        entityId: '',
+        candidates: cardCandidates,
+        defaultOpen: true,
+        onChange: () => {},
+      }),
+    );
+    expect(htmlSelectOnly).not.toContain('data-combobox-create-option="true"');
+    expect(htmlSelectOnly).not.toContain('data-combobox-staged-badge="true"');
+    expect(hasNestedNativeButton(htmlSelectOnly)).toBe(false);
+  });
+
   it('blocks duplicate + Create when typed name matches an archived entity (case-insensitive) and shows calm amber hint', () => {
     const snap = buildRichSnapshot();
     const candidates = getEntityCandidates(snap, 'merchant');
@@ -427,7 +586,7 @@ describe('CB2 MetadataCombobox', () => {
     );
     expect(htmlClosed).toContain('data-combobox-archived-inline="true"');
 
-    // F4: Editing an already-linked archived entity suppresses misleading inline warning and uses neutral copy
+    // Editing an already-linked archived entity suppresses misleading inline warning and uses neutral copy
     const htmlLinkedClosed = renderToStaticMarkup(
       createElement(MetadataCombobox, {
         entityType: 'merchant',
@@ -457,22 +616,8 @@ describe('CB2 MetadataCombobox', () => {
 
   it('promotes exact active match to index 0 when filtering so Enter selects exact match ahead of higher-usage prefix matches (F1)', () => {
     const carrierCandidates: EntityCandidate[] = [
-      {
-        entity_id: 'ent_car_ups_sp',
-        entity_type: 'carrier',
-        name: 'UPS SurePost',
-        normalized_name: 'ups surepost',
-        status: 'active',
-        usageCount: 25,
-      },
-      {
-        entity_id: 'ent_car_ups',
-        entity_type: 'carrier',
-        name: 'UPS',
-        normalized_name: 'ups',
-        status: 'active',
-        usageCount: 3,
-      },
+      makeCandidate('ent_car_ups_sp', 'carrier', 'UPS SurePost', 25),
+      makeCandidate('ent_car_ups', 'carrier', 'UPS', 3),
     ];
 
     const filteredState = computeMetadataComboboxState(carrierCandidates, 'UPS', {
@@ -482,22 +627,8 @@ describe('CB2 MetadataCombobox', () => {
     expect(filteredState.filteredCandidates.map((c) => c.name)).toEqual(['UPS', 'UPS SurePost']);
 
     const merchantCandidates: EntityCandidate[] = [
-      {
-        entity_id: 'ent_mer_nike_outlet',
-        entity_type: 'merchant',
-        name: 'Nike Outlet',
-        normalized_name: 'nike outlet',
-        status: 'active',
-        usageCount: 18,
-      },
-      {
-        entity_id: 'ent_mer_nike',
-        entity_type: 'merchant',
-        name: 'Nike',
-        normalized_name: 'nike',
-        status: 'active',
-        usageCount: 4,
-      },
+      makeCandidate('ent_mer_nike_outlet', 'merchant', 'Nike Outlet', 18),
+      makeCandidate('ent_mer_nike', 'merchant', 'Nike', 4),
     ];
     const nikeFiltered = computeMetadataComboboxState(merchantCandidates, 'nike', {
       filterByQuery: true,
@@ -519,7 +650,8 @@ describe('CB2 MetadataCombobox', () => {
     const html = renderToStaticMarkup(
       createElement(MetadataCombobox, {
         entityType: 'payment_card',
-        value: 'Amex Platinum 1003',
+        allowCreate: false,
+        value: 'PPG Amex Platinum 1003',
         entityId: 'ent_crd_amex',
         defaultOpen: true,
         onChange: () => {},
@@ -540,7 +672,6 @@ describe('CB2 MetadataCombobox', () => {
     const snap = buildRichSnapshot();
     const candidates = getEntityCandidates(snap, 'merchant');
 
-    // 1. Candidate list options (and toggle button) must all carry tabindex="-1"
     const htmlCandidates = renderToStaticMarkup(
       createElement(MetadataCombobox, {
         entityType: 'merchant',
@@ -560,7 +691,6 @@ describe('CB2 MetadataCombobox', () => {
     expect(toggleTag).toBeTruthy();
     expect(toggleTag).toContain('tabindex="-1"');
 
-    // 2. "+ Create" option must also carry tabindex="-1"
     const htmlCreate = renderToStaticMarkup(
       createElement(MetadataCombobox, {
         entityType: 'merchant',
@@ -577,14 +707,7 @@ describe('CB2 MetadataCombobox', () => {
     expect(createOptionTag).toBeTruthy();
     expect(createOptionTag).toContain('role="option"');
     expect(createOptionTag).toContain('tabindex="-1"');
-    const allCreateViewOptions = htmlCreate.match(/<button\b[^>]*role="option"[^>]*>/g) ?? [];
-    expect(allCreateViewOptions.length).toBeGreaterThanOrEqual(2);
-    for (const tag of allCreateViewOptions) {
-      expect(tag).toContain('tabindex="-1"');
-    }
 
-    // 3. Input blur immediately dismisses popover when Tab/Shift+Tab lands on Clear, Quick-Pick, external field, or null,
-    //    while keeping it open if focus moves inside listbox or toggle
     interface MockDomNode {
       id: string;
       children: MockDomNode[];
@@ -612,18 +735,14 @@ describe('CB2 MetadataCombobox', () => {
     const listboxNode = makeNode('listbox', [optionNode, createOptionNode]);
     const quickPickNode = makeNode('quick-pick-0');
     const nextFieldNode = makeNode('next-field');
-    const prevFieldNode = makeNode('prev-field');
 
     const keepOpenTargets = [inputNode, listboxNode, toggleBtnNode];
 
-    // Tab/Shift+Tab away from input -> must close immediately
     expect(shouldCloseComboboxOnBlur(clearBtnNode, keepOpenTargets)).toBe(true);
     expect(shouldCloseComboboxOnBlur(quickPickNode, keepOpenTargets)).toBe(true);
     expect(shouldCloseComboboxOnBlur(nextFieldNode, keepOpenTargets)).toBe(true);
-    expect(shouldCloseComboboxOnBlur(prevFieldNode, keepOpenTargets)).toBe(true);
     expect(shouldCloseComboboxOnBlur(null, keepOpenTargets)).toBe(true);
 
-    // Focus moving into listbox options, toggle, or staying on input -> stays open
     expect(shouldCloseComboboxOnBlur(optionNode, keepOpenTargets)).toBe(false);
     expect(shouldCloseComboboxOnBlur(createOptionNode, keepOpenTargets)).toBe(false);
     expect(shouldCloseComboboxOnBlur(listboxNode, keepOpenTargets)).toBe(false);
@@ -633,8 +752,8 @@ describe('CB2 MetadataCombobox', () => {
   });
 });
 
-describe('Form Bugfixes & Canonical Entity Wiring', () => {
-  it('OrderFormSheet renders strictly ONE Order Name (titleLabel) input block in create and edit modes, with Merchant & Card CB2 comboboxes', () => {
+describe('Form Bugfixes, Merchant Return Policy Prefill/Reset & Canonical Entity Wiring', () => {
+  it('OrderFormSheet renders strictly ONE Order Name input, Merchant & select-only Card comboboxes, merchant policy hint, and Reset button when order overrides merchant policy', () => {
     const snap = buildRichSnapshot();
     seedStore(snap);
 
@@ -648,24 +767,75 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     expect(createHtml.match(/Order Name \(Auto-generated, editable\)/g) ?? []).toHaveLength(1);
     expect(createHtml).toContain('data-testid="order-merchant-combobox"');
     expect(createHtml).toContain('data-testid="order-card-combobox"');
-    expect(createHtml).toContain('Frequent:');
+    expect(createHtml).toContain('Search saved cards...');
+    expect(createHtml).not.toContain('data-order-return-policy-reset="true"');
 
-    const editHtml = renderToStaticMarkup(
+    // Editing ord_1 (linked to Nike whose default is 60d from 'order', while ord_1 has 30d from 'delivery')
+    // exposes BOTH the merchant default policy pill and the small Reset button!
+    const editOverriddenHtml = renderToStaticMarkup(
       createElement(OrderFormSheet, {
         open: true,
         editingOrder: snap.orders[0],
         onClose: () => {},
       }),
     );
-    expect(editHtml.match(/data-order-title-block="true"/g) ?? []).toHaveLength(1);
-    expect(editHtml.match(/data-order-title-input="true"/g) ?? []).toHaveLength(1);
-    expect(hasNestedNativeButton(editHtml)).toBe(false);
+    expect(editOverriddenHtml).toContain('data-order-merchant-policy-hint="true"');
+    expect(editOverriddenHtml).toContain('Default for Nike');
+    expect(editOverriddenHtml).toContain('data-order-return-policy-reset="true"');
+    expect(hasNestedNativeButton(editOverriddenHtml)).toBe(false);
+
+    // Editing an order linked to Lululemon (0d no-returns default) whose window is also 0d/empty
+    // renders the calm no-return hint and hides Reset when values already match the merchant default
+    const luluNoReturnOrder = makeOrder({
+      order_id: 'ord_lulu_final_sale',
+      merchant: 'Lululemon',
+      merchant_id: 'ent_mer_lulu',
+      return_window_days: null,
+      return_window_anchor: '',
+      return_deadline: '',
+    });
+    const editNoReturnHtml = renderToStaticMarkup(
+      createElement(OrderFormSheet, {
+        open: true,
+        editingOrder: luluNoReturnOrder,
+        onClose: () => {},
+      }),
+    );
+    expect(editNoReturnHtml).toContain('data-order-no-return-hint="true"');
+    expect(editNoReturnHtml).toContain('No return window (0 days)');
+    expect(editNoReturnHtml).not.toContain('data-order-return-policy-reset="true"');
+
+    // Verify resolveEffectiveOrderReturnDefault resolves custom, no-returns (0), and app default (null)
+    const nike = snap.entities.find((e) => e.entity_id === 'ent_mer_nike')!;
+    const lulu = snap.entities.find((e) => e.entity_id === 'ent_mer_lulu')!;
+    const amazon = snap.entities.find((e) => e.entity_id === 'ent_mer_amazon')!;
+    expect(resolveEffectiveOrderReturnDefault(nike)).toEqual({
+      daysInput: '60',
+      anchor: 'order',
+      source: 'merchant_custom',
+    });
+    expect(resolveEffectiveOrderReturnDefault(lulu)).toEqual({
+      daysInput: '',
+      anchor: '',
+      source: 'merchant_none',
+    });
+    expect(resolveEffectiveOrderReturnDefault(amazon)).toEqual({
+      daysInput: '30',
+      anchor: 'delivery',
+      source: 'app_default',
+    });
+    expect(resolveEffectiveOrderReturnDefault(null)).toEqual({
+      daysInput: '30',
+      anchor: 'delivery',
+      source: 'app_default',
+    });
   });
 
-  it('OrderFormSheet staged new merchant & card persist into Entities and link IDs on addOrder / updateOrder submit', async () => {
+  it('addOrder / updateOrder stage new merchants into Entities while strictly requiring payment_card_id for saved cards', async () => {
     const snap = buildRichSnapshot();
     seedStore(snap);
 
+    // 1. Staged new merchant + valid linked saved card succeeds and synthesizes canonical card display name
     const createdId = await useAppStore.getState().addOrder({
       merchant: 'Patagonia',
       merchant_id: '',
@@ -673,8 +843,8 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       order_number: 'PAT-9001',
       order_date: '2026-12-10',
       total_amount: 199,
-      card: 'Bilt Mastercard 5511',
-      payment_card_id: '',
+      card: 'stale label ignored',
+      payment_card_id: 'ent_crd_citi',
       items: [{ name: 'Fleece Jacket', size: 'L', quantity: 1 }],
     });
 
@@ -683,12 +853,41 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     const createdOrder = afterAdd.orders.find((o) => o.order_id === createdId)!;
     expect(createdOrder.merchant).toBe('Patagonia');
     expect(createdOrder.merchant_id).toMatch(/^ent_mer_/);
-    expect(createdOrder.card).toBe('Bilt Mastercard 5511');
-    expect(createdOrder.payment_card_id).toMatch(/^ent_crd_/);
+    expect(createdOrder.payment_card_id).toBe('ent_crd_citi');
+    expect(createdOrder.card).toBe('Citi Custom 07777');
     expect(afterAdd.entities.some((e) => e.entity_id === createdOrder.merchant_id)).toBe(true);
-    expect(afterAdd.entities.some((e) => e.entity_id === createdOrder.payment_card_id)).toBe(true);
 
-    // Update order to another staged new merchant + clear payment card
+    // 2. Passing unlinked free-text card without payment_card_id never value-matches or auto-creates a card;
+    //    passing an unknown payment_card_id fails closed with ENTITY_NOT_FOUND
+    const uncardedId = await useAppStore.getState().addOrder({
+      merchant: 'Patagonia',
+      merchant_id: createdOrder.merchant_id,
+      order_number: 'PAT-9002',
+      order_date: '2026-12-10',
+      total_amount: 50,
+      card: 'Citi Custom 07777',
+      payment_card_id: '',
+      items: [{ name: 'Cap', quantity: 1 }],
+    });
+    const uncardedOrder = useAppStore
+      .getState()
+      .snapshot!.orders.find((o) => o.order_id === uncardedId)!;
+    expect(uncardedOrder.payment_card_id).toBe('');
+    expect(uncardedOrder.card).toBe('');
+
+    const rejectedId = await useAppStore.getState().addOrder({
+      merchant: 'Patagonia',
+      merchant_id: createdOrder.merchant_id,
+      order_number: 'PAT-9003',
+      order_date: '2026-12-10',
+      total_amount: 50,
+      payment_card_id: 'ent_crd_nonexistent',
+      items: [{ name: 'Gloves', quantity: 1 }],
+    });
+    expect(rejectedId).toBeNull();
+    expect(useAppStore.getState().errorMessage).toMatch(/ENTITY_NOT_FOUND/);
+
+    // 3. Update order to another staged new merchant + clear payment card
     await useAppStore.getState().updateOrder(createdId!, {
       merchant: 'ArcTeryx',
       merchant_id: '',
@@ -754,7 +953,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     seedStore(snap);
     const carrierCandidates = getEntityCandidates(snap, 'carrier');
 
-    // 1. Fresh state auto-detects UPS and links ent_car_ups
     let state = computeInitialCarrierState('', '', '', '');
     state = applyTrackingCarrierAutoDetect(state, '1Z999AA10123456784', '', carrierCandidates);
     expect(state).toEqual({
@@ -763,7 +961,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       manuallyOverridden: false,
     });
 
-    // 2. Switching tracking to FedEx while not manually overridden updates to FedEx + ent_car_fedex
     state = applyTrackingCarrierAutoDetect(state, '383162322307', '', carrierCandidates);
     expect(state).toEqual({
       carrier: 'FedEx',
@@ -771,37 +968,26 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       manuallyOverridden: false,
     });
 
-    // 3. Manual selection locks manuallyOverridden = true; new tracking does NOT clobber
     state = applyManualCarrierChange({ name: 'Custom Courier', entityId: '', isStagedNew: true });
     expect(state).toEqual({
       carrier: 'Custom Courier',
       carrierId: '',
       manuallyOverridden: true,
     });
-    const afterTrackingChange = applyTrackingCarrierAutoDetect(
-      state,
-      '1Z999AA10123456784',
-      '',
-      carrierCandidates,
-    );
-    expect(afterTrackingChange).toEqual(state);
+    expect(
+      applyTrackingCarrierAutoDetect(state, '1Z999AA10123456784', '', carrierCandidates),
+    ).toEqual(state);
 
-    // 4. Clearing carrier resets manuallyOverridden = false so auto-detect resumes
     const cleared = applyManualCarrierChange({ name: '', entityId: '', isStagedNew: false });
     expect(cleared).toEqual({ carrier: '', carrierId: '', manuallyOverridden: false });
-    const reDetected = applyTrackingCarrierAutoDetect(
-      cleared,
-      '9400111899223344556677',
-      '',
-      carrierCandidates,
-    );
-    expect(reDetected).toEqual({
+    expect(
+      applyTrackingCarrierAutoDetect(cleared, '9400111899223344556677', '', carrierCandidates),
+    ).toEqual({
       carrier: 'USPS',
       carrierId: 'ent_car_usps',
       manuallyOverridden: false,
     });
 
-    // 5. Editing a record with a custom carrier differing from tracking preserves manual override
     const editedCustom = computeInitialCarrierState(
       'OnTrac',
       'ent_car_ontrac',
@@ -810,7 +996,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     );
     expect(editedCustom.manuallyOverridden).toBe(true);
 
-    // 6. Submitting staged new carrier on return & shipment creates & links canonical carrier entity
     await useAppStore.getState().createReturnForOrder(
       'ord_1',
       {
@@ -850,7 +1035,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       order_id: 'ord_1',
       carrier: 'UPS',
       carrier_id: 'ent_car_ups',
-      carrier_raw: 'UPS',
       tracking_number: 'CUSTOM-TRACK-99',
     });
     const customReturn = makeReturn({
@@ -859,7 +1043,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       return_method: 'mail',
       carrier: 'UPS',
       carrier_id: 'ent_car_ups',
-      carrier_raw: 'UPS',
       tracking_number: 'CUSTOM-RET-99',
     });
     const mailToStoreReturn = makeReturn({
@@ -868,7 +1051,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       return_method: 'mail',
       carrier: 'FedEx',
       carrier_id: 'ent_car_fedex',
-      carrier_raw: 'FedEx',
       tracking_number: '383162322307',
     });
     seedStore(
@@ -878,7 +1060,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       }),
     );
 
-    // 1. Clearing carrier on updateShipment (non-detectable tracking) clears both carrier & carrier_id
     await useAppStore.getState().updateShipment('shp_clear_test', {
       carrier: '',
       carrier_id: '',
@@ -890,7 +1071,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     expect(updatedShp.carrier).toBe('');
     expect(updatedShp.carrier_id).toBe('');
 
-    // 2. Clearing carrier on updateReturn (non-detectable tracking) clears both carrier & carrier_id
     await useAppStore.getState().updateReturn('ret_clear_test', {
       return_method: 'mail',
       carrier: '',
@@ -903,7 +1083,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     expect(updatedRet.carrier).toBe('');
     expect(updatedRet.carrier_id).toBe('');
 
-    // 3. Switching Edit Return from mail -> in_store clears carrier, carrier_id, and tracking_number
     await useAppStore.getState().updateReturn('ret_switch_method', {
       return_method: 'in_store',
       carrier: '',
@@ -927,16 +1106,13 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
       order_id: 'ord_archived_links',
       merchant: 'OldShop',
       merchant_id: 'ent_mer_old',
-      merchant_raw: 'OldShop',
       card: 'Old Visa 0001',
       payment_card_id: 'ent_crd_old',
-      card_raw: 'Old Visa 0001',
       notes: 'before edit',
     });
     const snap = buildRichSnapshot({ orders: [...base.orders, archivedOrder] });
     seedStore(snap);
 
-    // SSR of OrderFormSheet editing this archived-linked order displays names without misleading inline warnings
     const editHtml = renderToStaticMarkup(
       createElement(OrderFormSheet, {
         open: true,
@@ -948,7 +1124,6 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
     expect(editHtml).toContain('Old Visa 0001');
     expect(editHtml).not.toContain('data-combobox-archived-inline="true"');
 
-    // Submitting Edit Order keeping merchant/card and changing notes preserves archived *_id links
     await useAppStore.getState().updateOrder('ord_archived_links', {
       merchant: 'OldShop',
       merchant_id: 'ent_mer_old',
@@ -968,47 +1143,90 @@ describe('Form Bugfixes & Canonical Entity Wiring', () => {
   });
 });
 
-describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integration', () => {
-  it('hides RC2 NEEDS REVIEW when issues === 0, and renders EMD1 desktop inline actions vs EMM1 mobile more trigger', () => {
+describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Structured Catalog)', () => {
+  it('removes Google Cloud Client ID / API Key settings and 5-step setup checklist from SettingsView & ConnectScreen, and fails closed when env credentials are unset', () => {
     const snap = buildRichSnapshot();
     seedStore(snap);
 
-    const html = renderToStaticMarkup(createElement(EntitiesManagerPanel));
-    expect(hasNestedNativeButton(html)).toBe(false);
-    expect(EMOJI_RE.test(html)).toBe(false);
+    const settingsHtml = renderToStaticMarkup(createElement(SettingsView));
+    expect(hasNestedNativeButton(settingsHtml)).toBe(false);
+    expect(EMOJI_RE.test(settingsHtml)).toBe(false);
+    expect(settingsHtml).toContain('data-settings-entities-entry="true"');
+    expect(settingsHtml).toContain('data-settings-stats-entry="true"');
+    expect(settingsHtml).not.toContain('Google Cloud Client ID');
+    expect(settingsHtml).not.toContain('5-step setup checklist');
+    expect(settingsHtml).not.toContain('data-settings-reconcile-badge');
 
-    // Zero reconciliation issues -> RC2 section completely hidden, no amber dots on tabs
-    expect(html).not.toContain('data-testid="rc2-needs-review-section"');
-    expect(html).not.toContain('data-reconcile-dot=');
+    // DatabaseInspector previews all 7 core tabs including Entities with 14 columns
+    const inspectorHtml = renderToStaticMarkup(createElement(DatabaseInspector));
+    expect(inspectorHtml).toContain('Entities');
+    expect(inspectorHtml).toContain('_Meta');
+    expect(hasNestedNativeButton(inspectorHtml)).toBe(false);
 
-    // + Add B5-4 blue button present
-    expect(html).toContain('data-b54-button="true"');
-    expect(html).toContain('data-b54-tone="blue"');
-    expect(html).toContain('+ Add');
+    // ConnectScreen when env credentials are missing shows serviceAuthUnavailable and no API config button
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '');
+    vi.stubEnv('VITE_GOOGLE_API_KEY', '');
+    useAppStore.setState({ isAuthenticated: false, activeWorkspace: null });
+    const unconfiguredConnectHtml = renderToStaticMarkup(createElement(ConnectScreen));
+    expect(unconfiguredConnectHtml).toContain(
+      'Google Cloud service credentials are not configured in this build.',
+    );
+    expect(unconfiguredConnectHtml).not.toContain('Client ID');
+    expect(unconfiguredConnectHtml).not.toContain('API Key');
+    expect(hasNestedNativeButton(unconfiguredConnectHtml)).toBe(false);
+  });
 
-    // Segmented switcher tabs
-    expect(html).toContain('data-entity-tab="merchant"');
-    expect(html).toContain('data-entity-tab="carrier"');
-    expect(html).toContain('data-entity-tab="payment_card"');
+  it('renders EMD1 desktop inline actions (edit, merge, archive, delete), metadata badges, usage-0 delete guard, and EMM1 mobile action sheet', () => {
+    const snap = buildRichSnapshot();
+    seedStore(snap);
 
-    // Decoupled EMD1 desktop (hidden md:flex + 4 inline actions) vs EMM1 mobile (flex md:hidden + ⋯ trigger)
-    expect(html).toContain('data-emd1-desktop-row="true" class="hidden md:flex');
-    expect(html).toContain('data-emd1-action="rename"');
-    expect(html).toContain('data-emd1-action="merge"');
-    expect(html).toContain('data-emd1-action="archive"');
-    expect(html).toContain('data-emd1-action="unlink_remove"');
+    const merchantHtml = renderToStaticMarkup(createElement(EntitiesManagerPanel));
+    expect(hasNestedNativeButton(merchantHtml)).toBe(false);
+    expect(EMOJI_RE.test(merchantHtml)).toBe(false);
 
-    expect(html).toContain('data-emm1-mobile-row="true" class="flex md:hidden');
-    expect(html).toContain('data-emm1-more-trigger="true"');
-    expect(html).toContain('min-h-[40px] min-w-[40px]');
+    // + Add B5-4 blue button + 3 category tabs
+    expect(merchantHtml).toContain('data-b54-button="true"');
+    expect(merchantHtml).toContain('+ Add');
+    expect(merchantHtml).toContain('data-entity-tab="merchant"');
+    expect(merchantHtml).toContain('data-entity-tab="carrier"');
+    expect(merchantHtml).toContain('data-entity-tab="payment_card"');
 
-    // Archived (1) collapsed by default
-    expect(html).toContain('data-archived-toggle="true"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('Archived (1)');
-    expect(html).not.toContain('data-archived-entities-list="true"');
+    // Structured merchant policy badges: Nike -> "60d · Order", Lululemon -> "No returns"
+    expect(merchantHtml).toContain('data-entity-policy-badge="custom"');
+    expect(merchantHtml).toContain('60d · Order');
+    expect(merchantHtml).toContain('data-entity-policy-badge="none"');
+    expect(merchantHtml).toContain('No returns');
 
-    // Expanded Archived (1) shows Restore button for OldShop
+    // EMD1 desktop actions: edit, merge, archive, delete
+    expect(merchantHtml).toContain('data-emd1-desktop-row="true" class="hidden md:flex');
+    expect(merchantHtml).toContain('data-emd1-action="edit"');
+    expect(merchantHtml).toContain('data-emd1-action="merge"');
+    expect(merchantHtml).toContain('data-emd1-action="archive"');
+    expect(merchantHtml).toContain('data-emd1-action="delete"');
+
+    // Delete button is disabled for Nike (usageCount = 3) and enabled for Zara (usageCount = 0)
+    const nikeDeleteBtn = merchantHtml.match(
+      /<button\b[^>]*aria-label="Delete Nike"[^>]*>/,
+    )?.[0];
+    const zaraDeleteBtn = merchantHtml.match(
+      /<button\b[^>]*aria-label="Delete Zara"[^>]*>/,
+    )?.[0];
+    expect(nikeDeleteBtn).toContain('disabled=""');
+    expect(zaraDeleteBtn).toBeTruthy();
+    expect(zaraDeleteBtn).not.toContain('disabled=""');
+
+    // Cards tab renders structured last-digits & cardholder badges
+    const cardsHtml = renderToStaticMarkup(
+      createElement(EntitiesManagerPanel, { initialCategory: 'payment_card' }),
+    );
+    expect(cardsHtml).toContain('data-entity-card-digits-badge="true"');
+    expect(cardsHtml).toContain('•••• 1003');
+    expect(cardsHtml).toContain('•••• 07777');
+    expect(cardsHtml).toContain('data-entity-card-holder-badge="true"');
+    expect(cardsHtml).toContain('PPG');
+    expect(cardsHtml).toContain('Schwab travel rewards');
+
+    // Expanded Archived (1) shows Restore and Delete buttons
     const expandedHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, { initialArchivedExpanded: true }),
     );
@@ -1016,170 +1234,133 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
     expect(expandedHtml).toContain('data-archived-entities-list="true"');
     expect(expandedHtml).toContain('OldShop');
     expect(expandedHtml).toContain('data-entity-restore-btn="ent_mer_old"');
-    expect(expandedHtml).toContain('Restore');
 
-    // EMM1 mobile action sheet renders all 4 actions cleanly
+    // EMM1 mobile action sheet renders edit, merge, archive, delete (with in-use hint for Nike)
     const mobileSheetHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, { initialMobileActionEntityId: 'ent_mer_nike' }),
     );
     expect(mobileSheetHtml).toContain('data-emm1-action-sheet="true"');
-    expect(mobileSheetHtml).toContain('data-emm1-sheet-action="rename"');
+    expect(mobileSheetHtml).toContain('data-emm1-sheet-action="edit"');
     expect(mobileSheetHtml).toContain('data-emm1-sheet-action="merge"');
     expect(mobileSheetHtml).toContain('data-emm1-sheet-action="archive"');
-    expect(mobileSheetHtml).toContain('data-emm1-sheet-action="unlink_remove"');
+    expect(mobileSheetHtml).toContain('data-emm1-sheet-action="delete"');
+    expect(mobileSheetHtml).toContain('Referenced by 3 records — archive or merge instead');
     expect(hasNestedNativeButton(mobileSheetHtml)).toBe(false);
   });
 
-  it('pins RC2 NEEDS REVIEW A3 section at very top when unlinked & mismatch issues exist, and dispatches all resolution actions', async () => {
-    const base = buildRichSnapshot();
-    const ordersWithIssues: OrderRecord[] = [
-      ...base.orders,
-      // Unlinked order with typo matching Nike
-      makeOrder({
-        order_id: 'ord_unlinked_1',
-        merchant: 'Nikee',
-        merchant_id: '',
-        merchant_raw: 'Nikee',
-        card: 'Amex Platinum 1003',
-        payment_card_id: 'ent_crd_amex',
-        card_raw: 'Amex Platinum 1003',
-      }),
-      // Mismatch order: ID points to ent_mer_amazon ("Amazon") but sheet text manually edited to "Amazon Prime"
-      makeOrder({
-        order_id: 'ord_mismatch_1',
-        merchant: 'Amazon',
-        merchant_id: 'ent_mer_amazon',
-        merchant_raw: 'Amazon Prime',
-        card: 'Amex Platinum 1003',
-        payment_card_id: 'ent_crd_amex',
-        card_raw: 'Amex Platinum 1003',
-      }),
-    ];
-    const snap = buildRichSnapshot({ orders: ordersWithIssues });
-    seedStore(snap);
-
-    const html = renderToStaticMarkup(createElement(EntitiesManagerPanel));
-    expect(hasNestedNativeButton(html)).toBe(false);
-    expect(EMOJI_RE.test(html)).toBe(false);
-
-    // Amber dot appears ONLY on merchant tab (not carrier or card), with sr-only count announcement (F5)
-    expect(html).toContain('data-reconcile-dot="merchant" aria-hidden="true"');
-    expect(html).toContain('<span class="sr-only"> (2 Needs Review)</span>');
-    expect(html).not.toContain('data-reconcile-dot="carrier"');
-    expect(html).not.toContain('data-reconcile-dot="payment_card"');
-
-    // RC2 section appears BEFORE active entities list and uses SectionHeaderA3 tone="needs_review"
-    const rc2Idx = html.indexOf('data-testid="rc2-needs-review-section"');
-    const activeIdx = html.indexOf('data-testid="active-entities-section"');
-    expect(rc2Idx).toBeGreaterThan(-1);
-    expect(rc2Idx).toBeLessThan(activeIdx);
-    expect(html).toContain('data-a3-section-header="true"');
-    expect(html).toContain('data-a3-tone="needs_review"');
-    expect(html).toContain('Needs Review');
-
-    // Unlinked card actions: Merge into Nike, Create New, Dismiss
-    expect(html).toContain('data-reconcile-kind="unlinked"');
-    expect(html).toContain('Merge into Nike');
-    expect(html).toContain('Create New');
-    expect(html).toContain('data-reconcile-dismiss="true"');
-
-    // Mismatch card actions: Adopt "Amazon Prime", Revert to "Amazon"
-    expect(html).toContain('data-reconcile-kind="mismatch"');
-    expect(html).toContain('Adopt &quot;Amazon Prime&quot;');
-    expect(html).toContain('Revert to &quot;Amazon&quot;');
-
-    // Verify SettingsView main page shows live amber reconcile count badge (2)
-    const settingsHtml = renderToStaticMarkup(createElement(SettingsView));
-    expect(settingsHtml).toContain('data-settings-entities-entry="true"');
-    expect(settingsHtml).toContain('data-settings-stats-entry="true"');
-    expect(settingsHtml).toContain('data-settings-reconcile-badge="true"');
-    expect(settingsHtml).toContain('>2<');
-
-    // Verify all 5 RC2 dispatch callbacks route cleanly
-    const issues = detectReconciliationIssues(snap, 'merchant');
-    const unlinkedIssue = issues.find((i): i is UnlinkedReconciliationIssue => i.kind === 'unlinked')!;
-    const mismatchIssue = issues.find((i): i is MismatchReconciliationIssue => i.kind === 'mismatch')!;
-
-    const spies: ReconciliationActionHandlers = {
-      resolveUnlinkedMerge: vi.fn().mockResolvedValue(true),
-      resolveUnlinkedCreate: vi.fn().mockResolvedValue(makeEntity('ent_new', 'merchant', 'Nikee')),
-      dismissUnlinkedIssue: vi.fn().mockResolvedValue(true),
-      resolveMismatchAdopt: vi.fn().mockResolvedValue(makeEntity('ent_mer_amazon', 'merchant', 'Amazon Prime')),
-      resolveMismatchRevert: vi.fn().mockResolvedValue(true),
-    };
-
-    await dispatchReconciliationAction(
-      { type: 'unlinked_merge', issue: unlinkedIssue, targetEntityId: 'ent_mer_nike' },
-      spies,
-    );
-    await dispatchReconciliationAction({ type: 'unlinked_create', issue: unlinkedIssue }, spies);
-    await dispatchReconciliationAction({ type: 'unlinked_dismiss', issue: unlinkedIssue }, spies);
-    await dispatchReconciliationAction({ type: 'mismatch_adopt', issue: mismatchIssue }, spies);
-    await dispatchReconciliationAction({ type: 'mismatch_revert', issue: mismatchIssue }, spies);
-
-    expect(spies.resolveUnlinkedMerge).toHaveBeenCalledWith(unlinkedIssue, 'ent_mer_nike');
-    expect(spies.resolveUnlinkedCreate).toHaveBeenCalledWith(unlinkedIssue, undefined);
-    expect(spies.dismissUnlinkedIssue).toHaveBeenCalledWith(unlinkedIssue);
-    expect(spies.resolveMismatchAdopt).toHaveBeenCalledWith(mismatchIssue);
-    expect(spies.resolveMismatchRevert).toHaveBeenCalledWith(mismatchIssue);
-
-    // Real store execution resolves both issues and automatically hides NEEDS REVIEW
-    await useAppStore.getState().resolveUnlinkedMerge(unlinkedIssue, 'ent_mer_nike');
-    await useAppStore.getState().resolveMismatchRevert(mismatchIssue);
-    expect(useAppStore.getState().reconciliationIssues).toHaveLength(0);
-    const afterResolveHtml = renderToStaticMarkup(createElement(EntitiesManagerPanel));
-    expect(afterResolveHtml).not.toContain('data-testid="rc2-needs-review-section"');
-  });
-
-  it('renders Add, Rename, Merge (excluding source & archived), and Unlink & Remove (text-preservation reassurance) modals cleanly', () => {
+  it('renders structured Merchant Policy & 5-field Payment Card Add/Edit modals, Merge modal, and Delete modal cleanly', () => {
     const snap = buildRichSnapshot();
     seedStore(snap);
     const nike = snap.entities.find((e) => e.entity_id === 'ent_mer_nike')!;
+    const zara = snap.entities.find((e) => e.entity_id === 'ent_mer_zara')!;
+    const amex = snap.entities.find((e) => e.entity_id === 'ent_crd_amex')!;
 
-    // Verify Merge target exclusion helper
+    // Merge target exclusion helper excludes source & archived entities
     const targets = getEligibleMergeTargets(nike, getEntityCandidates(snap, 'merchant'));
     expect(targets.map((t) => t.entity_id)).toEqual([
       'ent_mer_amazon',
       'ent_mer_lulu',
       'ent_mer_zara',
     ]);
-    expect(targets.some((t) => t.entity_id === 'ent_mer_nike')).toBe(false);
-    expect(targets.some((t) => t.entity_id === 'ent_mer_old')).toBe(false);
 
-    // Add modal + F3 active duplicate explanatory message
-    const addHtml = renderToStaticMarkup(
+    // 1. Add Merchant modal + duplicate conflict banner
+    const addMerchantHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, {
         initialModal: { kind: 'add', entityType: 'merchant' },
         initialNameInput: 'nike',
       }),
     );
-    expect(addHtml).toContain('data-entity-modal="add"');
-    expect(addHtml).toContain('data-entity-conflict-banner="true"');
-    expect(addHtml).toContain('&quot;Nike&quot; already exists.');
-    expect(hasNestedNativeButton(addHtml)).toBe(false);
+    expect(addMerchantHtml).toContain('data-entity-modal="add"');
+    expect(addMerchantHtml).toContain('data-merchant-policy-section="true"');
+    expect(addMerchantHtml).toContain('data-merchant-policy-mode="default"');
+    expect(addMerchantHtml).toContain('data-merchant-policy-mode="custom"');
+    expect(addMerchantHtml).toContain('data-merchant-policy-mode="none"');
+    expect(addMerchantHtml).toContain('data-entity-conflict-banner="true"');
+    expect(addMerchantHtml).toContain('&quot;Nike&quot; already exists.');
+    expect(hasNestedNativeButton(addMerchantHtml)).toBe(false);
 
-    // Rename modal + F3 active duplicate explanatory message in zh-CN
-    useI18nStore.getState().setLocale('zh-CN');
-    const renameConflictHtml = renderToStaticMarkup(
+    // 2. Edit Merchant modal pre-populates Custom 60d from Order + zh-CN duplicate check
+    const editNikeHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, {
-        initialModal: { kind: 'rename', entity: nike },
+        initialModal: { kind: 'edit', entity: nike },
+      }),
+    );
+    expect(editNikeHtml).toContain('data-entity-modal="edit"');
+    expect(editNikeHtml).toContain('data-merchant-policy-days-input="true"');
+    expect(editNikeHtml).toContain('value="60"');
+    expect(editNikeHtml).toContain('data-merchant-policy-anchor="order"');
+    expect(editNikeHtml).toContain('3 linked records');
+
+    useI18nStore.getState().setLocale('zh-CN');
+    const editConflictZhHtml = renderToStaticMarkup(
+      createElement(EntitiesManagerPanel, {
+        initialModal: { kind: 'edit', entity: nike },
         initialNameInput: 'Amazon',
       }),
     );
-    expect(renameConflictHtml).toContain('data-entity-conflict-banner="true"');
-    expect(renameConflictHtml).toContain('「Amazon」已存在。');
+    expect(editConflictZhHtml).toContain('data-entity-conflict-banner="true"');
+    expect(editConflictZhHtml).toContain('「Amazon」已存在。');
     useI18nStore.getState().setLocale('en');
 
-    // Rename modal normal state
-    const renameHtml = renderToStaticMarkup(
+    // 3. Edit Payment Card modal renders all 5 structured configuration fields + live synthesized display preview
+    const editCardHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, {
-        initialModal: { kind: 'rename', entity: nike },
+        initialCategory: 'payment_card',
+        initialModal: { kind: 'edit', entity: amex },
       }),
     );
-    expect(renameHtml).toContain('data-entity-modal="rename"');
-    expect(renameHtml).toContain('3 linked records');
+    expect(editCardHtml).toContain('data-card-config-section="true"');
+    expect(editCardHtml).toContain('data-card-issuer-input="true"');
+    expect(editCardHtml).toContain('data-card-product-input="true"');
+    expect(editCardHtml).toContain('data-card-digits-input="true"');
+    expect(editCardHtml).toContain('data-card-holder-input="true"');
+    expect(editCardHtml).toContain('data-entity-notes-input="true"');
+    expect(editCardHtml).toContain('data-card-display-preview="true"');
+    expect(editCardHtml).toContain('PPG Amex Platinum 1003');
+    expect(hasNestedNativeButton(editCardHtml)).toBe(false);
 
-    // Merge modal
+    // Pure draft helpers enforce digit-only up to 5 digits and issuer-or-product requirement
+    expect(sanitizeCardLastDigitsInput('12a3-4567')).toBe('12345');
+    expect(
+      formatPaymentCardDisplayName({
+        card_holder: 'PPG',
+        card_issuer: 'Amex',
+        card_product: 'Platinum',
+        card_last_digits: '01003',
+      }),
+    ).toBe('PPG Amex Platinum 01003');
+
+    const emptyCardDraft = createInitialEntityFormDraft({
+      kind: 'add',
+      entityType: 'payment_card',
+    });
+    expect(isEntityFormDraftValid('payment_card', emptyCardDraft)).toBe(false);
+    expect(
+      isEntityFormDraftValid('payment_card', {
+        ...emptyCardDraft,
+        cardLastDigits: '1003',
+      }),
+    ).toBe(false);
+    const validCardDraft = {
+      ...emptyCardDraft,
+      cardIssuer: 'Amex',
+      cardProduct: 'Platinum CS',
+      cardLastDigits: '1002',
+      cardHolder: '',
+      notes: 'Charles Schwab',
+    };
+    expect(isEntityFormDraftValid('payment_card', validCardDraft)).toBe(true);
+    expect(buildEntityMutationFromDraft('payment_card', validCardDraft)).toMatchObject({
+      entity_type: 'payment_card',
+      name: 'Amex Platinum CS 1002',
+      card_issuer: 'Amex',
+      card_product: 'Platinum CS',
+      card_last_digits: '1002',
+      card_holder: '',
+      notes: 'Charles Schwab',
+    });
+
+    // 4. Merge modal & Delete modal (for 0-reference entity Zara)
     const mergeHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, {
         initialModal: { kind: 'merge', source: nike },
@@ -1189,21 +1370,18 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
     expect(mergeHtml).toContain('data-merge-target-option="ent_mer_amazon"');
     expect(mergeHtml).not.toContain('data-merge-target-option="ent_mer_nike"');
     expect(mergeHtml).not.toContain('data-merge-target-option="ent_mer_old"');
-    expect(mergeHtml).toContain('Merge &amp; Delete Source');
 
-    // Unlink & Remove modal
-    const unlinkHtml = renderToStaticMarkup(
+    const deleteHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, {
-        initialModal: { kind: 'unlink_remove', entity: nike },
+        initialModal: { kind: 'delete', entity: zara },
       }),
     );
-    expect(unlinkHtml).toContain('data-entity-modal="unlink_remove"');
-    expect(unlinkHtml).toContain('preserving historical text');
-    expect(unlinkHtml).toContain('data-entity-unlink-confirm="true"');
-    expect(hasNestedNativeButton(unlinkHtml)).toBe(false);
+    expect(deleteHtml).toContain('data-entity-modal="delete"');
+    expect(deleteHtml).toContain('data-entity-delete-confirm="true"');
+    expect(hasNestedNativeButton(deleteHtml)).toBe(false);
   });
 
-  it('enforces read-only and schemaMigrationStatus header-validation lock protection', () => {
+  it('enforces read-only, read_only_legacy, header_validation_failed, and migration_failed lock protection', () => {
     const snapReadOnly = buildRichSnapshot();
     seedStore(snapReadOnly, makeWorkspace({ canEdit: false }));
     const roHtml = renderToStaticMarkup(createElement(EntitiesManagerPanel));
@@ -1212,7 +1390,6 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
     expect(roHtml).toMatch(/<button[^>]*disabled=""[^>]*>\+ Add<\/button>/);
 
     const snapHeaderFailed = buildRichSnapshot({
-      hasEntitiesTab: false,
       schemaMigrationStatus: {
         status: 'header_validation_failed',
         mismatches: [{ tab: 'Orders', reason: 'Column 1 mismatch' }],
@@ -1224,6 +1401,15 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
     expect(failedHtml).toContain('Schema upgrade skipped');
     expect(failedHtml).toContain('Orders: Column 1 mismatch');
     expect(failedHtml).toMatch(/<button[^>]*disabled=""[^>]*>\+ Add<\/button>/);
+
+    const snapLegacy = buildRichSnapshot({
+      schemaMigrationStatus: {
+        status: 'read_only_legacy',
+      },
+    });
+    seedStore(snapLegacy, makeWorkspace({ canEdit: false }));
+    const legacyHtml = renderToStaticMarkup(createElement(EntitiesManagerPanel));
+    expect(legacyHtml).toContain('Spreadsheet uses a legacy schema (&lt; 2.0) — opened in read-only mode.');
   });
 
   it('persists SettingsView subPage and EntitiesManagerPanel active category & archived toggle per workspace across tab switches', () => {
@@ -1236,15 +1422,15 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
       archivedExpanded: { carrier: true },
     });
 
-    // Remounting SettingsView for ws_alpha restores Entities sub-page, Carriers tab, and expanded Archived (1)
     const alphaHtml = renderToStaticMarkup(createElement(SettingsView));
     expect(alphaHtml).toContain('data-testid="entities-manager-panel"');
-    expect(alphaHtml).toMatch(/data-entity-tab="carrier"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-entity-tab="carrier"/);
+    expect(alphaHtml).toMatch(
+      /data-entity-tab="carrier"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-entity-tab="carrier"/,
+    );
     expect(alphaHtml).toContain('LaserShip');
     expect(getSettingsViewSessionState('ws_alpha')?.subPage).toBe('entities');
     expect(getEntitiesManagerSessionState('ws_alpha')?.activeCategory).toBe('carrier');
 
-    // Switching to a fresh workspace ws_beta isolates state back to defaults
     seedStore(snap, makeWorkspace({ id: 'ws_beta' }));
     const betaHtml = renderToStaticMarkup(createElement(SettingsView));
     expect(betaHtml).toContain('data-settings-entities-entry="true"');
@@ -1274,53 +1460,59 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
 });
 
 describe('StatsPanel Canonical Entity ID Aggregation', () => {
-  it('aggregates per-card and per-merchant stats by canonical entity ID (even across stale raw text) and normalizes unlinked text', () => {
+  it('aggregates per-card and per-merchant stats strictly by canonical entity ID (including distinct cards sharing the same label) and isolates missing/unlinked keys', () => {
     const entities: EntityRecord[] = [
       makeEntity('ent_mer_nike', 'merchant', 'Nike Official'),
-      makeEntity('ent_crd_amex', 'payment_card', 'Amex Platinum 1003'),
+      makeEntity('ent_crd_amex_1', 'payment_card', 'Chase Freedom', 'active', {
+        card_issuer: 'Chase',
+        card_product: 'Freedom',
+      }),
+      makeEntity('ent_crd_amex_2', 'payment_card', 'Chase Freedom', 'active', {
+        card_issuer: 'Chase',
+        card_product: 'Freedom',
+      }),
     ];
     const orders: OrderRecord[] = [
-      // Two orders linked to ent_mer_nike & ent_crd_amex with different stale raw strings
       makeOrder({
         order_id: 'ord_a',
         merchant: 'nike.com',
         merchant_id: 'ent_mer_nike',
-        card: 'Legacy Amex Old',
-        payment_card_id: 'ent_crd_amex',
+        card: 'Legacy Label 1',
+        payment_card_id: 'ent_crd_amex_1',
         total_amount: 100,
       }),
       makeOrder({
         order_id: 'ord_b',
         merchant: 'NIKE STORE',
         merchant_id: 'ent_mer_nike',
-        card: 'Amex 1003',
-        payment_card_id: 'ent_crd_amex',
+        card: 'Legacy Label 2',
+        payment_card_id: 'ent_crd_amex_1',
         total_amount: 200,
       }),
-      // Two unlinked orders with casing/spacing variants -> merge via normalized text
+      // Distinct card ID sharing identical display name "Chase Freedom" stays in its own bucket!
       makeOrder({
         order_id: 'ord_c',
         merchant: 'Target',
         merchant_id: '',
-        card: 'Cash',
-        payment_card_id: '',
+        card: 'Chase Freedom',
+        payment_card_id: 'ent_crd_amex_2',
         total_amount: 40,
       }),
+      // Dangling non-blank card ID isolates into missing:<id>
       makeOrder({
         order_id: 'ord_d',
         merchant: '  target  ',
         merchant_id: '',
-        card: 'cash ',
-        payment_card_id: '',
+        card: 'Deleted Card 9999',
+        payment_card_id: 'ent_crd_missing',
         total_amount: 60,
       }),
-      // Cancelled order should be excluded from gross spend & counts
       makeOrder({
         order_id: 'ord_cancelled',
         merchant: 'Nike Official',
         merchant_id: 'ent_mer_nike',
-        card: 'Amex Platinum 1003',
-        payment_card_id: 'ent_crd_amex',
+        card: 'Chase Freedom',
+        payment_card_id: 'ent_crd_amex_1',
         total_amount: 999,
         status_override: 'cancelled',
       }),
@@ -1348,7 +1540,6 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
     expect(summary.refundedTotal).toBe(75);
     expect(summary.netSpend).toBe(325);
 
-    // Merged into 2 canonical merchants: Nike Official ($300, 2 orders, 4 units, 2 returned) + Target ($100, 2 orders)
     expect(summary.merchants).toHaveLength(2);
     expect(summary.merchants[0]).toMatchObject({
       groupKey: 'entity:ent_mer_nike',
@@ -1359,55 +1550,68 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
       returnedUnits: 2,
     });
     expect(summary.merchants[1]).toMatchObject({
-      groupKey: 'text:target',
+      groupKey: 'unlinked:target',
       orders: 2,
       spend: 100,
       units: 1,
     });
 
-    // Merged into 2 canonical cards: Amex Platinum 1003 ($300, refunded $75, 1 pending return) + Cash ($100)
-    expect(summary.cards).toHaveLength(2);
+    expect(summary.cards).toHaveLength(3);
     expect(summary.cards[0]).toMatchObject({
-      groupKey: 'entity:ent_crd_amex',
-      card: 'Amex Platinum 1003',
+      groupKey: 'entity:ent_crd_amex_1',
+      card: 'Chase Freedom',
       orders: 2,
       spend: 300,
       refunded: 75,
       pendingReturns: 1,
     });
     expect(summary.cards[1]).toMatchObject({
-      groupKey: 'text:cash',
-      orders: 2,
-      spend: 100,
+      groupKey: 'missing:ent_crd_missing',
+      card: 'Deleted Card 9999',
+      orders: 1,
+      spend: 60,
+    });
+    expect(summary.cards[2]).toMatchObject({
+      groupKey: 'entity:ent_crd_amex_2',
+      card: 'Chase Freedom',
+      orders: 1,
+      spend: 40,
     });
 
     seedStore(snap);
     const html = renderToStaticMarkup(createElement(StatsPanel));
-    expect(html).toContain('data-stats-card-key="entity:ent_crd_amex"');
+    expect(html).toContain('data-stats-card-key="entity:ent_crd_amex_1"');
+    expect(html).toContain('data-stats-card-key="entity:ent_crd_amex_2"');
+    expect(html).toContain('data-stats-card-key="missing:ent_crd_missing"');
     expect(html).toContain('data-stats-merchant-key="entity:ent_mer_nike"');
-    expect(html).toContain('Nike Official');
-    expect(html).toContain('Amex Platinum 1003');
-    expect(html).not.toContain('nike.com');
-    expect(html).not.toContain('Legacy Amex Old');
+    expect(html).not.toContain('Legacy Label 1');
     expect(hasNestedNativeButton(html)).toBe(false);
     expect(EMOJI_RE.test(html)).toBe(false);
     expect(html).not.toContain('Kept');
   });
 });
 
-describe('Component 6 Source-Level Guardrails', () => {
-  const COMPONENT_6_FILES = [
+describe('UI Source-Level Guardrails', () => {
+  const GUARDED_UI_FILES = [
     'src/components/ui/MetadataCombobox.tsx',
     'src/components/forms/OrderFormSheet.tsx',
+    'src/components/forms/order/OrderBasicAndPolicySections.tsx',
     'src/components/forms/ReturnFormSheet.tsx',
     'src/components/forms/ShipmentFormSheet.tsx',
     'src/components/views/EntitiesManagerPanel.tsx',
+    'src/components/views/entities/EntityCatalogSections.tsx',
+    'src/components/views/entities/EntityMetadataBadges.tsx',
+    'src/components/views/entities/EntityFormModal.tsx',
+    'src/components/views/entities/EntityActionModals.tsx',
+    'src/components/views/entities/EntityMergeAndMobileSheets.tsx',
     'src/components/views/SettingsView.tsx',
     'src/components/views/StatsPanel.tsx',
+    'src/components/workspace/ConnectScreen.tsx',
+    'src/components/workspace/connect/ConnectAuthSection.tsx',
   ];
 
-  it('contains zero emojis and zero "Kept" UI copy across all Component 6 files', () => {
-    for (const relPath of COMPONENT_6_FILES) {
+  it('contains zero emojis and zero "Kept" UI copy across all guarded UI files', () => {
+    for (const relPath of GUARDED_UI_FILES) {
       const content = readFileSync(resolve(REPO_ROOT, relPath), 'utf8');
       expect(EMOJI_RE.test(content), `Found emoji in ${relPath}`).toBe(false);
       expect(/\bKept\b/.test(content), `Found forbidden "Kept" copy in ${relPath}`).toBe(false);

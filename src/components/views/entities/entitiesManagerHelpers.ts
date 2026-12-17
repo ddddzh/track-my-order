@@ -3,11 +3,17 @@ import type {
   EntityCandidate,
   EntityRecord,
   EntityType,
-  MismatchReconciliationIssue,
-  UnlinkedReconciliationIssue,
+  ReturnWindowAnchor,
 } from '../../../types/domain';
 import type { useI18n } from '../../../i18n';
-import { getEntityCandidates, normalizeEntityName } from '../../../lib/google/schema';
+import {
+  formatPaymentCardDisplayName,
+  getEntityCandidates,
+  isValidCardLastDigits,
+  normalizeEntityName,
+} from '../../../lib/google/schema';
+import { normalizeMerchantReturnPolicy } from '../../../lib/returnWindow';
+import type { CreateEntityInput, UpdateEntityPatch } from '../../../services/workspaceService';
 
 export const ENTITY_CATEGORY_ORDER: readonly EntityType[] = [
   'merchant',
@@ -61,19 +67,158 @@ export function resetEntitiesManagerSessionState(workspaceId?: string): void {
 
 export type EntityModalState =
   | { kind: 'add'; entityType: EntityType }
-  | { kind: 'rename'; entity: EntityRecord }
+  | { kind: 'edit'; entity: EntityRecord }
   | { kind: 'merge'; source: EntityRecord }
-  | { kind: 'unlink_remove'; entity: EntityRecord }
-  | { kind: 'merge_unlinked'; issue: UnlinkedReconciliationIssue };
+  | { kind: 'delete'; entity: EntityRecord };
+
+export type MerchantPolicyMode = 'default' | 'custom' | 'none';
+
+export interface EntityFormDraft {
+  name: string;
+  notes: string;
+  policyMode: MerchantPolicyMode;
+  customPolicyDays: string;
+  customPolicyAnchor: 'order' | 'shipment' | 'delivery';
+  cardIssuer: string;
+  cardProduct: string;
+  cardLastDigits: string;
+  cardHolder: string;
+}
+
+export function createInitialEntityFormDraft(
+  modal: EntityModalState | null,
+  initialNameInput?: string,
+): EntityFormDraft {
+  if (modal?.kind === 'edit') {
+    const ent = modal.entity;
+    const normPol = normalizeMerchantReturnPolicy(
+      'merchant',
+      ent.default_return_window_days,
+      ent.default_return_window_anchor,
+    );
+    const policyMode: MerchantPolicyMode =
+      normPol.days === null ? 'default' : normPol.days === 0 ? 'none' : 'custom';
+    const customPolicyDays = normPol.days && normPol.days > 0 ? String(normPol.days) : '30';
+    const customPolicyAnchor: 'order' | 'shipment' | 'delivery' =
+      normPol.anchor === 'order' || normPol.anchor === 'shipment' || normPol.anchor === 'delivery'
+        ? normPol.anchor
+        : 'delivery';
+    return {
+      name: initialNameInput !== undefined ? initialNameInput : ent.name,
+      notes: ent.notes ?? '',
+      policyMode,
+      customPolicyDays,
+      customPolicyAnchor,
+      cardIssuer: ent.card_issuer ?? '',
+      cardProduct: ent.card_product ?? '',
+      cardLastDigits: ent.card_last_digits ?? '',
+      cardHolder: ent.card_holder ?? '',
+    };
+  }
+
+  return {
+    name: initialNameInput ?? '',
+    notes: '',
+    policyMode: 'custom',
+    customPolicyDays: '30',
+    customPolicyAnchor: 'delivery',
+    cardIssuer: '',
+    cardProduct: '',
+    cardLastDigits: '',
+    cardHolder: '',
+  };
+}
+
+export function resolveModalFormEntityType(modal: EntityModalState | null): EntityType | null {
+  if (!modal) return null;
+  if (modal.kind === 'add') return modal.entityType;
+  if (modal.kind === 'edit') return modal.entity.entity_type;
+  return null;
+}
+
+export function computeDraftEffectiveName(entityType: EntityType, draft: EntityFormDraft): string {
+  if (entityType === 'payment_card') {
+    return formatPaymentCardDisplayName({
+      card_holder: draft.cardHolder,
+      card_issuer: draft.cardIssuer,
+      card_product: draft.cardProduct,
+      card_last_digits: draft.cardLastDigits,
+    });
+  }
+  return draft.name.trim();
+}
+
+export function isEntityFormDraftValid(entityType: EntityType, draft: EntityFormDraft): boolean {
+  if (entityType === 'payment_card') {
+    const hasIdentity = Boolean(draft.cardIssuer.trim() || draft.cardProduct.trim());
+    return hasIdentity && isValidCardLastDigits(draft.cardLastDigits.trim());
+  }
+  if (!draft.name.trim()) return false;
+  if (entityType === 'merchant' && draft.policyMode === 'custom') {
+    const days = Number(draft.customPolicyDays.trim());
+    return Number.isInteger(days) && days >= 1 && days <= 365;
+  }
+  return true;
+}
+
+export function buildEntityMutationFromDraft(
+  entityType: EntityType,
+  draft: EntityFormDraft,
+): CreateEntityInput & UpdateEntityPatch {
+  if (entityType === 'payment_card') {
+    const card_issuer = draft.cardIssuer.trim();
+    const card_product = draft.cardProduct.trim();
+    const card_last_digits = draft.cardLastDigits.trim();
+    const card_holder = draft.cardHolder.trim();
+    return {
+      entity_type: 'payment_card',
+      name: formatPaymentCardDisplayName({
+        card_holder,
+        card_issuer,
+        card_product,
+        card_last_digits,
+      }),
+      notes: draft.notes.trim(),
+      card_issuer,
+      card_product,
+      card_last_digits,
+      card_holder,
+    };
+  }
+
+  if (entityType === 'merchant') {
+    let days: number | null = null;
+    let anchor: ReturnWindowAnchor = '';
+    if (draft.policyMode === 'none') {
+      days = 0;
+      anchor = '';
+    } else if (draft.policyMode === 'custom') {
+      days = Number(draft.customPolicyDays.trim());
+      anchor = draft.customPolicyAnchor;
+    }
+    return {
+      entity_type: 'merchant',
+      name: draft.name.trim(),
+      notes: draft.notes.trim(),
+      default_return_window_days: days,
+      default_return_window_anchor: anchor,
+    };
+  }
+
+  return {
+    entity_type: 'carrier',
+    name: draft.name.trim(),
+    notes: draft.notes.trim(),
+  };
+}
 
 export interface EntityDisplayRow {
   key: string;
-  entity: EntityRecord | null;
+  entity: EntityRecord;
   name: string;
   normalizedName: string;
   status: 'active' | 'archived';
   usageCount: number;
-  isLegacyFallback: boolean;
 }
 
 export interface EntitiesProtectionNotice {
@@ -98,44 +243,6 @@ export function getEligibleMergeTargets(
     .sort((a, b) => b.usageCount - a.usageCount || a.name.localeCompare(b.name));
 }
 
-export interface ReconciliationActionHandlers {
-  resolveUnlinkedMerge: (
-    issue: UnlinkedReconciliationIssue,
-    targetEntityId: string,
-  ) => Promise<boolean>;
-  resolveUnlinkedCreate: (
-    issue: UnlinkedReconciliationIssue,
-    customName?: string,
-  ) => Promise<EntityRecord | null>;
-  dismissUnlinkedIssue: (issue: UnlinkedReconciliationIssue) => Promise<boolean>;
-  resolveMismatchAdopt: (issue: MismatchReconciliationIssue) => Promise<EntityRecord | null>;
-  resolveMismatchRevert: (issue: MismatchReconciliationIssue) => Promise<boolean>;
-}
-
-/** Dispatches a typed RC2 reconciliation resolution action cleanly to store handlers. */
-export async function dispatchReconciliationAction(
-  action:
-    | { type: 'unlinked_merge'; issue: UnlinkedReconciliationIssue; targetEntityId: string }
-    | { type: 'unlinked_create'; issue: UnlinkedReconciliationIssue; customName?: string }
-    | { type: 'unlinked_dismiss'; issue: UnlinkedReconciliationIssue }
-    | { type: 'mismatch_adopt'; issue: MismatchReconciliationIssue }
-    | { type: 'mismatch_revert'; issue: MismatchReconciliationIssue },
-  handlers: ReconciliationActionHandlers,
-): Promise<boolean> {
-  switch (action.type) {
-    case 'unlinked_merge':
-      return handlers.resolveUnlinkedMerge(action.issue, action.targetEntityId);
-    case 'unlinked_create':
-      return Boolean(await handlers.resolveUnlinkedCreate(action.issue, action.customName));
-    case 'unlinked_dismiss':
-      return handlers.dismissUnlinkedIssue(action.issue);
-    case 'mismatch_adopt':
-      return Boolean(await handlers.resolveMismatchAdopt(action.issue));
-    case 'mismatch_revert':
-      return handlers.resolveMismatchRevert(action.issue);
-  }
-}
-
 export function partitionEntityCandidateRows(
   categoryCandidates: readonly EntityCandidate[],
   entityById: ReadonlyMap<string, EntityRecord>,
@@ -143,15 +250,15 @@ export function partitionEntityCandidateRows(
   const activeRows: EntityDisplayRow[] = [];
   const archivedRows: EntityDisplayRow[] = [];
   for (const cand of categoryCandidates) {
-    const entity = cand.entity_id ? entityById.get(cand.entity_id) ?? null : null;
+    const entity = entityById.get(cand.entity_id);
+    if (!entity) continue;
     const row: EntityDisplayRow = {
-      key: cand.entity_id || `legacy:${cand.normalized_name}`,
+      key: cand.entity_id,
       entity,
       name: cand.name,
       normalizedName: cand.normalized_name,
       status: cand.status,
       usageCount: cand.usageCount,
-      isLegacyFallback: Boolean(cand.isLegacyFallback),
     };
     if (cand.status === 'archived') {
       archivedRows.push(row);
@@ -166,29 +273,22 @@ export function resolveModalMergeTargets(
   modal: EntityModalState | null,
   snapshot: DatabaseSnapshot | null,
 ): EntityCandidate[] {
-  if (!modal || !snapshot) return [];
-  if (modal.kind === 'merge') {
-    const sameTypeCandidates = getEntityCandidates(snapshot, modal.source.entity_type);
-    return getEligibleMergeTargets(modal.source, sameTypeCandidates);
-  }
-  if (modal.kind === 'merge_unlinked') {
-    return getEntityCandidates(snapshot, modal.issue.entityType).filter(
-      (c) => c.status === 'active' && Boolean(c.entity_id),
-    );
-  }
-  return [];
+  if (!modal || !snapshot || modal.kind !== 'merge') return [];
+  const sameTypeCandidates = getEntityCandidates(snapshot, modal.source.entity_type);
+  return getEligibleMergeTargets(modal.source, sameTypeCandidates);
 }
 
 export function findConflictingEntity(
   snapshot: DatabaseSnapshot | null,
   modal: EntityModalState | null,
-  nameInput: string,
+  draft: EntityFormDraft,
 ): EntityRecord | null {
-  if (!snapshot || !modal || (modal.kind !== 'add' && modal.kind !== 'rename')) return null;
-  const norm = normalizeEntityName(nameInput);
+  const targetType = resolveModalFormEntityType(modal);
+  if (!snapshot || !modal || !targetType) return null;
+  const effectiveName = computeDraftEffectiveName(targetType, draft);
+  const norm = normalizeEntityName(effectiveName);
   if (!norm) return null;
-  const targetType = modal.kind === 'add' ? modal.entityType : modal.entity.entity_type;
-  const excludeId = modal.kind === 'rename' ? modal.entity.entity_id : '';
+  const excludeId = modal.kind === 'edit' ? modal.entity.entity_id : '';
   return (
     (snapshot.entities ?? []).find(
       (e) =>
@@ -202,25 +302,23 @@ export function findConflictingEntity(
 export function resolveEntitiesProtectionNotice(params: {
   isHeaderValidationFailed: boolean;
   isMigrationFailed: boolean;
+  isReadOnlyLegacy: boolean;
   isReadOnly: boolean;
-  entitiesReady: boolean;
   eDict: ReturnType<typeof useI18n>['dict']['entities'];
 }): EntitiesProtectionNotice | null {
-  const { isHeaderValidationFailed, isMigrationFailed, isReadOnly, entitiesReady, eDict } = params;
+  const { isHeaderValidationFailed, isMigrationFailed, isReadOnlyLegacy, isReadOnly, eDict } =
+    params;
   if (isHeaderValidationFailed) {
     return { tone: 'amber', text: eDict.migrationWarningHeader };
   }
   if (isMigrationFailed) {
     return { tone: 'amber', text: eDict.migrationWarningFailed };
   }
-  if (isReadOnly && !entitiesReady) {
+  if (isReadOnlyLegacy) {
     return { tone: 'neutral', text: `${eDict.readOnlyNotice} ${eDict.legacyNotice}` };
   }
   if (isReadOnly) {
     return { tone: 'neutral', text: eDict.readOnlyNotice };
-  }
-  if (!entitiesReady) {
-    return { tone: 'neutral', text: eDict.legacyNotice };
   }
   return null;
 }

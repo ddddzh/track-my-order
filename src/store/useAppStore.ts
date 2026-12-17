@@ -1,7 +1,5 @@
 import { create } from 'zustand';
 import {
-  countReconciliationIssuesByType,
-  detectReconciliationIssues,
   getEntityCandidates,
   getEntityReferenceCounts,
 } from '../lib/google/schema';
@@ -28,7 +26,6 @@ import {
   storeRuntime,
 } from './storeRuntime';
 import {
-  EMPTY_RECONCILIATION_COUNTS,
   setBrowserHash,
   type ActiveTab,
   type AppState,
@@ -75,7 +72,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     activeShipmentId: null,
     activeReturnId: null,
     newOrderSheetOpen: false,
-    configModalOpen: false,
     shareModalOpen: false,
     shareTargetWorkspace: null,
 
@@ -98,8 +94,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     permissionDeniedRemoteSnapshot: null,
     pendingAttachmentRecords: [],
     entities: initialBoot.entities,
-    reconciliationIssues: initialBoot.reconciliationIssues,
-    reconciliationCounts: initialBoot.reconciliationCounts,
     pendingLink: initialBoot.pendingLink,
     accessBlocked: null,
     applicationsFolder: initialBoot.applicationsFolder,
@@ -146,7 +140,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     closeReturnDetail: () => set({ activeReturnId: null }),
     clearOrderFocusTarget: () => set({ orderFocusTarget: null }),
     setNewOrderSheetOpen: (open) => set({ newOrderSheetOpen: open }),
-    setConfigModalOpen: (open) => set({ configModalOpen: open }),
     openShareModal: (ws) =>
       set({
         shareModalOpen: true,
@@ -177,14 +170,6 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     getEntityCandidates: (entityType) => {
       const snap = get().snapshot;
       return snap ? getEntityCandidates(snap, entityType) : [];
-    },
-    getReconciliationIssues: (entityType, options) => {
-      const snap = get().snapshot;
-      return snap ? detectReconciliationIssues(snap, entityType, options) : [];
-    },
-    getReconciliationIssueCounts: () => {
-      const snap = get().snapshot;
-      return snap ? countReconciliationIssuesByType(snap) : { ...EMPTY_RECONCILIATION_COUNTS };
     },
     getEntityReferenceCounts: () => {
       const snap = get().snapshot;

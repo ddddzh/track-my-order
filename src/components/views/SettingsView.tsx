@@ -1,17 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   BarChart3,
-  BookOpen,
   ChevronRight,
   Globe,
   Info,
-  KeyRound,
   Smartphone,
   Table2,
   Tags,
 } from 'lucide-react';
 import type { EntityType } from '../../types/domain';
-import { countReconciliationIssuesByType } from '../../lib/google/schema';
 import { isIosStandalonePwa } from '../../lib/platform';
 import { useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -52,10 +49,6 @@ const DatabaseInspector = lazyComponent(
   () => import('../workspace/DatabaseInspector').then((m) => m.DatabaseInspector),
   { fallback: subPageFallback },
 );
-const SetupGuidePanel = lazyComponent(
-  () => import('../workspace/SetupGuidePanel').then((m) => m.SetupGuidePanel),
-  { fallback: subPageFallback },
-);
 const WorkspaceInfoModal = lazyComponent(() =>
   import('../workspace/WorkspaceInfoModal').then((m) => m.WorkspaceInfoModal),
 );
@@ -80,14 +73,12 @@ function SettingsSubPageView({
   entitiesBackLabel,
   defaultBackLabel,
   onBack,
-  onOpenConfig,
 }: {
   subPage: Exclude<SettingsSubPage, 'main'>;
   initialEntitiesCategory?: EntityType;
   entitiesBackLabel: string;
   defaultBackLabel: string;
   onBack: () => void;
-  onOpenConfig: () => void;
 }) {
   const backLabel = subPage === 'entities' ? entitiesBackLabel : defaultBackLabel;
   return (
@@ -103,10 +94,8 @@ function SettingsSubPageView({
         <EntitiesManagerPanel initialCategory={initialEntitiesCategory} />
       ) : subPage === 'stats' ? (
         <StatsPanel />
-      ) : subPage === 'inspector' ? (
-        <DatabaseInspector />
       ) : (
-        <SetupGuidePanel onOpenConfig={onOpenConfig} />
+        <DatabaseInspector />
       )}
     </div>
   );
@@ -114,18 +103,14 @@ function SettingsSubPageView({
 
 function SettingsLanguageToolsAndPwaSections({
   locale,
-  totalReconcileCount,
   iosPwa,
   onSetLocale,
   onOpenSubPage,
-  onOpenConfig,
 }: {
   locale: Locale;
-  totalReconcileCount: number;
   iosPwa: boolean;
   onSetLocale: (next: Locale) => void;
   onOpenSubPage: (next: Exclude<SettingsSubPage, 'main'>) => void;
-  onOpenConfig: () => void;
 }) {
   const { dict } = useI18n();
   return (
@@ -182,14 +167,6 @@ function SettingsLanguageToolsAndPwaSections({
               <span className="truncate">{dict.settings.entitiesRow}</span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
-              {totalReconcileCount > 0 && (
-                <span
-                  data-settings-reconcile-badge="true"
-                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-[#FEF3C7] px-1.5 text-[11px] font-semibold tabular-nums text-[#B45309]"
-                >
-                  {totalReconcileCount}
-                </span>
-              )}
               <ChevronRight className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
             </span>
           </button>
@@ -215,30 +192,6 @@ function SettingsLanguageToolsAndPwaSections({
             <span className="flex items-center gap-2.5">
               <Table2 className="h-4 w-4 text-[#FF9500]" />
               <span>{dict.settings.inspectorRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenConfig}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <KeyRound className="h-4 w-4 text-[#5856D6]" />
-              <span>{dict.settings.gcpConfigRow}</span>
-            </span>
-            <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenSubPage('guide')}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <BookOpen className="h-4 w-4 text-[#34C759]" />
-              <span>{dict.settings.gcpGuideRow}</span>
             </span>
             <ChevronRight className="h-4 w-4 text-[#C7C7CC]" />
           </button>
@@ -306,7 +259,6 @@ export function SettingsView({
     syncState,
     unsyncedCount,
     busyMessage,
-    setConfigModalOpen,
     setStaySignedIn,
     syncActiveWorkspace,
     closeWorkspace,
@@ -332,12 +284,6 @@ export function SettingsView({
   const [moveOpen, setMoveOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
 
-  const totalReconcileCount = useMemo(() => {
-    if (!snapshot) return 0;
-    const counts = countReconciliationIssuesByType(snapshot);
-    return counts.merchant + counts.carrier + counts.payment_card;
-  }, [snapshot]);
-
   const setSubPage = (next: SettingsSubPage) => {
     setSubPageState(next);
     if (workspaceId) {
@@ -355,7 +301,6 @@ export function SettingsView({
         entitiesBackLabel={dict.entities.back}
         defaultBackLabel={dict.stats.back}
         onBack={() => setSubPage('main')}
-        onOpenConfig={() => setConfigModalOpen(true)}
       />
     );
   }
@@ -380,11 +325,9 @@ export function SettingsView({
 
       <SettingsLanguageToolsAndPwaSections
         locale={locale}
-        totalReconcileCount={totalReconcileCount}
         iosPwa={isIosStandalonePwa()}
         onSetLocale={setLocale}
         onOpenSubPage={setSubPage}
-        onOpenConfig={() => setConfigModalOpen(true)}
       />
 
       {isAuthenticated && (

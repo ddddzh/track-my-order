@@ -1,5 +1,5 @@
 /**
- * Thin public facade for workspace lifecycle, persistence, migration, and entity catalog operations.
+ * Thin public facade for workspace lifecycle, persistence, and entity catalog operations.
  * Domain sub-modules depend strictly downward on `workspaceCore` / `src/lib/` and never import this facade.
  */
 
@@ -21,8 +21,6 @@ export {
 } from './workspaceLifecycleService';
 
 export { openGoogleWorkspace } from './workspaceOpenService';
-
-export { deduplicateEntitiesInSheet } from './entityMigrationService';
 
 export {
   persistDeleteOrderCascade,
@@ -68,18 +66,13 @@ export {
 } from './attachmentPersistenceService';
 
 export {
+  deduplicatePhysicalEntityIdRowsInSheet,
   persistArchiveEntity,
   persistCreateEntity,
+  persistDeleteEntity,
   persistMergeEntities,
-  persistRenameEntity,
   persistRestoreEntity,
-  persistUnlinkAndRemoveEntity,
+  persistUpdateEntity,
+  type CreateEntityInput,
+  type UpdateEntityPatch,
 } from './entityCatalogService';
-
-export {
-  persistDismissUnlinkedIssue,
-  persistResolveMismatchAdopt,
-  persistResolveMismatchRevert,
-  persistResolveUnlinkedCreate,
-  persistResolveUnlinkedMerge,
-} from './entityReconciliationService';

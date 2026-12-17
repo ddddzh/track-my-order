@@ -15,7 +15,10 @@ import {
   subscribeAuthStorageChanges,
   syncCachedSessionFromStorage,
 } from '../google/auth';
-import { saveGoogleCredentials } from '../google/config';
+import {
+  clearLegacySavedGoogleCredentials,
+  getGoogleCredentials,
+} from '../google/config';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -150,7 +153,8 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
     writable: true,
   });
 
-  saveGoogleCredentials('123456-test.apps.googleusercontent.com', 'test-api-key');
+  vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '123456-test.apps.googleusercontent.com');
+  vi.stubEnv('VITE_GOOGLE_API_KEY', 'test-api-key');
   return env;
 }
 
@@ -174,6 +178,7 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     resetAuthStateForTests();
     Object.defineProperty(globalThis, 'localStorage', { value: origLocal, configurable: true, writable: true });
     Object.defineProperty(globalThis, 'sessionStorage', { value: origSession, configurable: true, writable: true });
@@ -200,6 +205,25 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
     const restored = getCachedSession();
     expect(restored?.accessToken).toBe('tok_fresh_1');
     expect(restored?.profile?.email).toBe('alice@gmail.com');
+  });
+
+  it('reads Google credentials exclusively from env vars and purges legacy localStorage credentials', () => {
+    setupBrowserGlobals();
+    localStorage.setItem(
+      'ordervault.google.credentials.v1',
+      JSON.stringify({ clientId: 'spoofed-client', apiKey: 'spoofed-key' }),
+    );
+    expect(getGoogleCredentials()).toEqual({
+      clientId: '123456-test.apps.googleusercontent.com',
+      apiKey: 'test-api-key',
+    });
+
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', '');
+    vi.stubEnv('VITE_GOOGLE_API_KEY', '');
+    expect(getGoogleCredentials()).toEqual({ clientId: '', apiKey: '' });
+
+    clearLegacySavedGoogleCredentials();
+    expect(localStorage.getItem('ordervault.google.credentials.v1')).toBeNull();
   });
 
   it('picks the fresher token from localStorage when another tab renews the session', async () => {

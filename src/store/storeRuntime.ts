@@ -2,9 +2,7 @@ import type {
   AttachmentRecord,
   DatabaseSnapshot,
   EntityRecord,
-  EntityType,
   GoogleUserProfile,
-  ReconciliationIssue,
   WorkspaceDescriptor,
 } from '../types/domain';
 import {
@@ -19,7 +17,11 @@ import {
   syncCachedSessionFromStorage,
   type StoredToken,
 } from '../lib/google/auth';
-import { getSavedApplicationsFolder, type SavedApplicationsFolder } from '../lib/google/config';
+import {
+  clearLegacySavedGoogleCredentials,
+  getSavedApplicationsFolder,
+  type SavedApplicationsFolder,
+} from '../lib/google/config';
 import { syncDynamicWebAppManifest } from '../lib/pwaManifest';
 import type {
   ActiveBootPointer,
@@ -286,8 +288,6 @@ interface InitialBootHydration {
   lastSyncedAt: string | null;
   isHydratingCache: boolean;
   entities: EntityRecord[];
-  reconciliationIssues: ReconciliationIssue[];
-  reconciliationCounts: Record<EntityType, number>;
   applicationsFolder: SavedApplicationsFolder | null;
   pendingLink: WorkspaceLinkParams | null;
   busyMessage: string | null;
@@ -380,6 +380,7 @@ function buildPointerBootHydration(
 }
 
 export function computeFrame0BootState(): InitialBootHydration {
+  clearLegacySavedGoogleCredentials();
   const staySignedIn = isStaySignedInEnabled();
   const cachedSession = syncCachedSessionFromStorage();
   const remembered = getRememberedAccount() ?? cachedSession?.profile ?? null;
@@ -460,6 +461,9 @@ export function formatMergeNoticesForToast(
       break;
     case 'delete_cancelled_by_remote_edit':
       toastMessage = fmt(dict.sync.noticeDeleteCancelled, { label });
+      break;
+    case 'entity_delete_cancelled_by_reference':
+      toastMessage = fmt(dict.sync.noticeEntityDeleteCancelled, { label });
       break;
     case 'split_conflict_reverted':
       toastMessage = dict.sync.noticeSplitConflictReverted;

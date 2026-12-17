@@ -6,19 +6,16 @@ import type {
 import { detectCarrier } from '../lib/carrier';
 import { createId } from '../lib/id';
 import {
-  isEntitiesInitialized,
   normalizeEntityName,
   type SheetCellValue,
 } from '../lib/google/schema';
 import type { CellPatchById } from '../lib/google/sheetsClient';
-import { resolveOrStageEntity } from './workspaceCore';
+import { resolveOrCreateNamedEntity } from './workspaceCore';
 
 export interface ResolvedCarrierMutation {
   carrier: string;
   carrierId: string;
-  carrierRaw: string | undefined;
   carrierTouched: boolean;
-  entitiesReady: boolean;
   createdEntities: EntityRecord[];
 }
 
@@ -26,61 +23,54 @@ function resolveTouchedCarrierIdentity(params: {
   carrier: string;
   existingCarrier: string;
   existingCarrierId: string | undefined;
-  existingCarrierRaw: string | undefined;
   inputCarrier: string | undefined;
   inputCarrierId: string | undefined;
   currentSnapshot: DatabaseSnapshot | undefined;
-  entitiesReady: boolean;
   preserveIdOnUntouchedCarrier: boolean;
   now: string;
-}): Pick<ResolvedCarrierMutation, 'carrier' | 'carrierId' | 'carrierRaw' | 'createdEntities'> {
+}): Pick<ResolvedCarrierMutation, 'carrier' | 'carrierId' | 'createdEntities'> {
   const {
     existingCarrier,
     existingCarrierId,
-    existingCarrierRaw,
     inputCarrier,
     inputCarrierId,
     currentSnapshot,
-    entitiesReady,
     preserveIdOnUntouchedCarrier,
     now,
   } = params;
 
   let carrier = params.carrier;
   let carrierId = existingCarrierId ?? '';
-  let carrierRaw = existingCarrierRaw;
   const createdEntities: EntityRecord[] = [];
 
-  if (entitiesReady && currentSnapshot) {
+  if (currentSnapshot) {
     if (!carrier && !inputCarrierId) {
-      return { carrier, carrierId: '', carrierRaw: '', createdEntities };
+      return { carrier: '', carrierId: '', createdEntities };
     }
     const entityPool = [...(currentSnapshot.entities ?? [])];
     const keepExistingId =
       preserveIdOnUntouchedCarrier && inputCarrier === undefined && carrier === existingCarrier;
     const explicitId =
       inputCarrierId !== undefined ? inputCarrierId : keepExistingId ? existingCarrierId : undefined;
-    const resolved = resolveOrStageEntity(entityPool, 'carrier', carrier, explicitId, now, true);
+    const resolved = resolveOrCreateNamedEntity(entityPool, 'carrier', carrier, explicitId, now);
     carrier = resolved.name;
     carrierId = resolved.entity_id;
-    carrierRaw = resolved.name;
     if (resolved.created) createdEntities.push(resolved.created);
-    return { carrier, carrierId, carrierRaw, createdEntities };
+    return { carrier, carrierId, createdEntities };
   }
 
   if (inputCarrierId !== undefined) {
-    return { carrier, carrierId: inputCarrierId.trim(), carrierRaw: carrier, createdEntities };
+    return { carrier, carrierId: inputCarrierId.trim(), createdEntities };
   }
   if (normalizeEntityName(carrier) !== normalizeEntityName(existingCarrier)) {
-    return { carrier, carrierId: '', carrierRaw: carrier, createdEntities };
+    return { carrier, carrierId: '', createdEntities };
   }
-  return { carrier, carrierId, carrierRaw, createdEntities };
+  return { carrier, carrierId, createdEntities };
 }
 
 export function resolveCarrierEntityMutation(params: {
   existingCarrier: string;
   existingCarrierId: string | undefined;
-  existingCarrierRaw: string | undefined;
   isMailMethod?: boolean;
   methodExplicitlyPatched?: boolean;
   inputCarrier: string | undefined;
@@ -94,7 +84,6 @@ export function resolveCarrierEntityMutation(params: {
   const {
     existingCarrier,
     existingCarrierId,
-    existingCarrierRaw,
     isMailMethod = true,
     methodExplicitlyPatched = false,
     inputCarrier,
@@ -106,15 +95,11 @@ export function resolveCarrierEntityMutation(params: {
     now,
   } = params;
 
-  const entitiesReady = Boolean(currentSnapshot && isEntitiesInitialized(currentSnapshot));
-
   if (!isMailMethod) {
     return {
       carrier: '',
       carrierId: '',
-      carrierRaw: '',
       carrierTouched: Boolean(existingCarrier || existingCarrierId || methodExplicitlyPatched),
-      entitiesReady,
       createdEntities: [],
     };
   }
@@ -129,9 +114,7 @@ export function resolveCarrierEntityMutation(params: {
     return {
       carrier,
       carrierId: existingCarrierId ?? '',
-      carrierRaw: existingCarrierRaw,
       carrierTouched: false,
-      entitiesReady,
       createdEntities: [],
     };
   }
@@ -140,11 +123,9 @@ export function resolveCarrierEntityMutation(params: {
     carrier,
     existingCarrier,
     existingCarrierId,
-    existingCarrierRaw,
     inputCarrier,
     inputCarrierId,
     currentSnapshot,
-    entitiesReady,
     preserveIdOnUntouchedCarrier,
     now,
   });
@@ -152,7 +133,6 @@ export function resolveCarrierEntityMutation(params: {
   return {
     ...resolved,
     carrierTouched: true,
-    entitiesReady,
   };
 }
 

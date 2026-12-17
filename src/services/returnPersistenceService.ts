@@ -12,7 +12,6 @@ import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import {
   entityRecordToMap,
-  isEntitiesInitialized,
   itemRecordToMap,
   returnRecordToMap,
   type SheetCellValue,
@@ -20,13 +19,9 @@ import {
 import {
   appendRecordsRaw,
   deleteRowsById,
-  patchMetaKeysRaw,
   updateCellsByIdRaw,
 } from '../lib/google/sheetsClient';
-import {
-  reconcileIgnoredUnlinkedForCreatedEntities,
-  resolveOrStageEntity,
-} from './workspaceCore';
+import { resolveOrCreateNamedEntity } from './workspaceCore';
 import {
   resolveCarrierEntityMutation,
   splitAndBindItemsForCreate,
@@ -89,22 +84,14 @@ function resolveReturnTransitionDate(options: ReturnStatusTransitionOptions | un
 
 function applyCarrierAndTrackingCells(
   cells: Record<string, SheetCellValue>,
-  existing: ReturnRecord,
   updated: ReturnRecord,
   carrierRes: ResolvedCarrierMutation,
-  inputCarrierId: string | undefined,
   trackingNumberPatched: boolean,
   trackingUrlPatched: boolean,
 ): void {
   if (carrierRes.carrierTouched) {
     cells.carrier = updated.carrier;
-    if (
-      carrierRes.entitiesReady ||
-      inputCarrierId !== undefined ||
-      (updated.carrier_id ?? '') !== (existing.carrier_id ?? '')
-    ) {
-      cells.carrier_id = updated.carrier_id ?? '';
-    }
+    cells.carrier_id = updated.carrier_id ?? '';
   }
   if (trackingNumberPatched || updated.return_method !== 'mail') {
     cells.tracking_number = updated.tracking_number;
@@ -119,15 +106,11 @@ async function persistReturnMutationToGoogle(
   returnId: string,
   cells: Record<string, SheetCellValue>,
   createdEntities: readonly EntityRecord[],
-  metaPatch: Record<string, string>,
 ): Promise<void> {
   if (createdEntities.length > 0) {
     await appendRecordsRaw(spreadsheetId, 'Entities', createdEntities.map(entityRecordToMap));
   }
   await updateCellsByIdRaw(spreadsheetId, [{ tab: 'Returns', id: returnId, cells }]);
-  if (Object.keys(metaPatch).length > 0) {
-    await patchMetaKeysRaw(spreadsheetId, metaPatch);
-  }
 }
 
 async function executeReturnStatusChange(
@@ -154,7 +137,6 @@ async function executeReturnStatusChange(
   const carrierRes = resolveCarrierEntityMutation({
     existingCarrier: ret.carrier,
     existingCarrierId: ret.carrier_id,
-    existingCarrierRaw: ret.carrier_raw,
     isMailMethod: isMail,
     methodExplicitlyPatched: false,
     inputCarrier: options?.carrier,
@@ -166,20 +148,12 @@ async function executeReturnStatusChange(
     now,
   });
 
-  const { nextMeta, metaPatch } = reconcileIgnoredUnlinkedForCreatedEntities(
-    currentSnapshot,
-    carrierRes.entitiesReady,
-    carrierRes.createdEntities,
-    now,
-  );
-
   const updated: ReturnRecord = {
     ...ret,
     status: nextStatus,
     rma_number: options?.rma_number !== undefined ? options.rma_number.trim() : ret.rma_number,
     carrier: carrierRes.carrier,
     carrier_id: carrierRes.carrierId,
-    carrier_raw: carrierRes.carrierRaw,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
     refund_amount:
@@ -200,10 +174,8 @@ async function executeReturnStatusChange(
   if (options?.rma_number !== undefined) cells.rma_number = updated.rma_number;
   applyCarrierAndTrackingCells(
     cells,
-    ret,
     updated,
     carrierRes,
-    options?.carrier_id,
     options?.tracking_number !== undefined,
     options?.tracking_url !== undefined,
   );
@@ -217,10 +189,9 @@ async function executeReturnStatusChange(
       updated.return_id,
       cells,
       carrierRes.createdEntities,
-      metaPatch,
     );
   }
-  return { ret: updated, createdEntities: carrierRes.createdEntities, nextMeta };
+  return { ret: updated, createdEntities: carrierRes.createdEntities, nextMeta: currentSnapshot?.meta };
 }
 
 /**
@@ -270,7 +241,6 @@ function buildPatchedReturnRecord(
     rma_number: trimField(patch.rma_number, existing.rma_number),
     carrier: carrierRes.carrier,
     carrier_id: carrierRes.carrierId,
-    carrier_raw: carrierRes.carrierRaw,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
     status: patch.status ?? existing.status,
@@ -288,7 +258,6 @@ function buildPatchedReturnRecord(
 }
 
 function buildPatchedReturnCells(
-  existing: ReturnRecord,
   updated: ReturnRecord,
   patch: ReturnUpdatePatch,
   carrierRes: ResolvedCarrierMutation,
@@ -312,10 +281,8 @@ function buildPatchedReturnCells(
   }
   applyCarrierAndTrackingCells(
     cells,
-    existing,
     updated,
     carrierRes,
-    patch.carrier_id,
     patch.tracking_number !== undefined,
     patch.tracking_url !== undefined,
   );
@@ -347,7 +314,6 @@ async function executeUpdateReturn(
   const carrierRes = resolveCarrierEntityMutation({
     existingCarrier: existing.carrier,
     existingCarrierId: existing.carrier_id,
-    existingCarrierRaw: existing.carrier_raw,
     isMailMethod: method === 'mail',
     methodExplicitlyPatched: patch.return_method !== undefined,
     inputCarrier: patch.carrier,
@@ -359,13 +325,6 @@ async function executeUpdateReturn(
     now,
   });
 
-  const { nextMeta, metaPatch } = reconcileIgnoredUnlinkedForCreatedEntities(
-    currentSnapshot,
-    carrierRes.entitiesReady,
-    carrierRes.createdEntities,
-    now,
-  );
-
   const updated = buildPatchedReturnRecord(
     existing,
     patch,
@@ -375,7 +334,7 @@ async function executeUpdateReturn(
     trackingUrl,
     now,
   );
-  const cells = buildPatchedReturnCells(existing, updated, patch, carrierRes, now);
+  const cells = buildPatchedReturnCells(updated, patch, carrierRes, now);
 
   if (workspace.mode === 'google') {
     await persistReturnMutationToGoogle(
@@ -383,10 +342,9 @@ async function executeUpdateReturn(
       updated.return_id,
       cells,
       carrierRes.createdEntities,
-      metaPatch,
     );
   }
-  return { ret: updated, createdEntities: carrierRes.createdEntities, nextMeta };
+  return { ret: updated, createdEntities: carrierRes.createdEntities, nextMeta: currentSnapshot?.meta };
 }
 
 /**
@@ -485,9 +443,9 @@ export async function persistCreateReturnWithBinding(
   let carrierId = isMail ? (returnInput.carrier_id ?? '').trim() : '';
   const createdEntities: EntityRecord[] = [];
 
-  if (isMail && currentSnapshot && isEntitiesInitialized(currentSnapshot)) {
+  if (isMail && currentSnapshot) {
     const entityPool = [...(currentSnapshot.entities ?? [])];
-    const resolved = resolveOrStageEntity(entityPool, 'carrier', carrier, carrierId, now, true);
+    const resolved = resolveOrCreateNamedEntity(entityPool, 'carrier', carrier, carrierId, now);
     carrier = resolved.name;
     carrierId = resolved.entity_id;
     if (resolved.created) createdEntities.push(resolved.created);
@@ -501,7 +459,6 @@ export async function persistCreateReturnWithBinding(
     rma_number: (returnInput.rma_number ?? '').trim(),
     carrier,
     carrier_id: carrierId,
-    carrier_raw: carrier,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
     status: returnInput.status,

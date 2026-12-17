@@ -1,6 +1,6 @@
 import {
+  AlertCircle,
   CheckCircle2,
-  KeyRound,
   Link2,
   LogIn,
   LogOut,
@@ -71,7 +71,6 @@ interface ConnectUnauthSectionProps {
   onClearPendingLink: () => void;
   onPrimarySignIn: () => void;
   onSwitchAccountSignIn: () => void;
-  onOpenConfigModal: () => void;
 }
 
 export function ConnectUnauthSection({
@@ -84,14 +83,11 @@ export function ConnectUnauthSection({
   onClearPendingLink,
   onPrimarySignIn,
   onSwitchAccountSignIn,
-  onOpenConfigModal,
 }: ConnectUnauthSectionProps) {
   const { dict, fmt } = useI18n();
-  const primaryButtonText = hasGoogleConfig
-    ? rememberedEmail
-      ? fmt(dict.connect.continueAsEmail, { email: rememberedEmail })
-      : dict.connect.continueGoogle
-    : dict.connect.configureGoogleFirst;
+  const primaryButtonText = rememberedEmail
+    ? fmt(dict.connect.continueAsEmail, { email: rememberedEmail })
+    : dict.connect.continueGoogle;
 
   return (
     <div className="mt-7 space-y-4">
@@ -132,17 +128,23 @@ export function ConnectUnauthSection({
             {dict.connect.signInSubtitle}
           </p>
 
+          {!hasGoogleConfig && (
+            <div
+              role="status"
+              className="mt-4 flex items-center justify-center gap-2 rounded-xl border border-[#FF9500]/30 bg-[#FF9500]/10 px-3.5 py-2.5 text-[12.5px] font-medium text-[#9A5200]"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#FF9500]" />
+              <span>{dict.connect.serviceAuthUnavailable}</span>
+            </div>
+          )}
+
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !hasGoogleConfig}
             onClick={onPrimarySignIn}
             className="mt-5 flex w-full items-center justify-center gap-2 rounded-[14px] bg-[#007AFF] px-4 py-3.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] active:scale-[0.98] disabled:opacity-50"
           >
-            {hasGoogleConfig ? (
-              <LogIn className="h-4.5 w-4.5 shrink-0" />
-            ) : (
-              <KeyRound className="h-4.5 w-4.5 shrink-0" />
-            )}
+            <LogIn className="h-4.5 w-4.5 shrink-0" />
             <span className="truncate">{primaryButtonText}</span>
           </button>
 
@@ -158,15 +160,8 @@ export function ConnectUnauthSection({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-black/[0.06] bg-[#FAFAFC] px-5 py-2.5 text-[12px] text-[#8E8E93]">
+        <div className="flex items-center justify-center border-t border-black/[0.06] bg-[#FAFAFC] px-5 py-2.5 text-[12px] text-[#8E8E93]">
           <span>{iosPwa ? dict.connect.iosPwaDetected : dict.connect.supportsMobile}</span>
-          <button
-            type="button"
-            onClick={onOpenConfigModal}
-            className="font-medium text-[#8E8E93] underline decoration-dotted hover:text-[#1C1C1E]"
-          >
-            {dict.connect.apiConfig}
-          </button>
         </div>
       </div>
     </div>

@@ -6,10 +6,9 @@
 export {
   fetchCoreTabHeaders,
   fetchFullDatabase,
-  fetchRawTabRows,
   getSpreadsheetStructure,
   hasAllCoreSchemaTabs,
-  hasEntitiesTab,
+  hasLegacySixCoreTabs,
   SheetsApiError,
   type CellPatchById,
   type CoreDataTabName,
@@ -17,13 +16,13 @@ export {
 } from './sheets/sheetsTransport';
 
 export {
-  ensureEntitiesTab,
   ensureTrailingSchemaColumns,
   initializeDatabaseSpreadsheet,
 } from './sheets/sheetsSchemaInit';
 
 export {
   appendRecordsRaw,
+  deleteMetaKeysRaw,
   deleteRowsById,
   deleteVerifiedDuplicateEntityRows,
   patchMetaKeysRaw,

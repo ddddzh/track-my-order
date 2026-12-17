@@ -344,7 +344,6 @@ describe('LazyBoundary Resilience & Frame-0 Cached Boot Synchronous Guarantee', 
       activeShipmentId: null,
       activeReturnId: null,
       newOrderSheetOpen: false,
-      configModalOpen: false,
       shareModalOpen: false,
     });
 

@@ -17,11 +17,9 @@ import {
 } from '../schema';
 import {
   fetchCoreTabHeaders,
-  fetchTabHeaders,
+  fetchRawTabRows,
   getSpreadsheetStructure,
-  hasEntitiesTab,
   SHEETS_API_BASE,
-  SheetsApiError,
   sheetsFetch,
   trimTrailingEmptyCells,
   type CoreDataTabName,
@@ -240,110 +238,12 @@ export async function ensureTrailingSchemaColumns(
   };
 }
 
-async function ensureEntitiesHeaderWritten(spreadsheetId: string): Promise<void> {
-  const existingHeader = await fetchTabHeaders(spreadsheetId, 'Entities');
-  if (existingHeader.length > 0) return;
-
-  const entityHeaders = SHEET_HEADERS.Entities;
-  const endCol = colIndexToLetter(entityHeaders.length - 1);
-  await postValuesBatchUpdateRaw(spreadsheetId, [
-    {
-      range: `Entities!A1:${endCol}1`,
-      values: [[...entityHeaders]],
-    },
-  ]);
-}
-
 /**
- * Safely creates ONLY the optional `Entities` tab on an existing legacy v1.0-v1.4 spreadsheet
- * AFTER verifying all 6 core tabs' header prefixes. Never touches or overwrites `_Meta`.
- */
-export async function ensureEntitiesTab(
-  spreadsheetId: string,
-  structure: SpreadsheetMetaResponse,
-  preloadedCoreHeaders?: Partial<Record<CoreSheetTabName, string[]>>,
-): Promise<{
-  ok: boolean;
-  created: boolean;
-  validation: CoreHeaderValidationResult;
-}> {
-  const coreHeaders: Partial<Record<CoreSheetTabName, string[]>> =
-    preloadedCoreHeaders ?? (await fetchCoreTabHeaders(spreadsheetId));
-  const validation = validateCoreSheetHeaderPrefixes(coreHeaders);
-  if (!validation.ok) {
-    return {
-      ok: false,
-      created: false,
-      validation,
-    };
-  }
-
-  if (hasEntitiesTab(structure)) {
-    await ensureEntitiesHeaderWritten(spreadsheetId);
-    return { ok: true, created: false, validation };
-  }
-
-  const entityHeaders = SHEET_HEADERS.Entities;
-  const endCol = colIndexToLetter(entityHeaders.length - 1);
-  let created = false;
-
-  try {
-    await postSpreadsheetBatchUpdate(spreadsheetId, [
-      {
-        addSheet: {
-          properties: {
-            title: 'Entities',
-            gridProperties: {
-              frozenRowCount: 1,
-              columnCount: entityHeaders.length,
-            },
-          },
-        },
-      },
-    ]);
-    created = true;
-  } catch (err) {
-    // Handle concurrent race where another tab created `Entities` at the exact same moment
-    if (
-      err instanceof SheetsApiError &&
-      err.status === 400 &&
-      /already exists/i.test(err.message)
-    ) {
-      const refreshed = await getSpreadsheetStructure(spreadsheetId);
-      if (!hasEntitiesTab(refreshed)) {
-        throw err;
-      }
-      await ensureEntitiesHeaderWritten(spreadsheetId);
-      return { ok: true, created: false, validation };
-    }
-    throw err;
-  }
-
-  const updatedStructure = await getSpreadsheetStructure(spreadsheetId);
-  const sheetId = updatedStructure.sheets?.find((s) => s.properties?.title === 'Entities')
-    ?.properties?.sheetId;
-
-  if (sheetId !== undefined) {
-    await postSpreadsheetBatchUpdate(spreadsheetId, buildTabFormatRequests(sheetId, 'Entities'));
-  }
-
-  await postValuesBatchUpdateRaw(spreadsheetId, [
-    {
-      range: `Entities!A1:${endCol}1`,
-      values: [[...entityHeaders]],
-    },
-  ]);
-
-  return { ok: true, created, validation };
-}
-
-/**
- * Initializes all 7 Track My Order v1.5 worksheets (6 core tabs + optional `Entities` tab)
- * inside a newly created or uninitialized Google Sheet:
+ * Initializes all 7 Track My Order v2.0 worksheets inside a newly created or uninitialized Google Sheet:
  * 1. Creates any missing tabs (and deletes default "Sheet1" / "工作表1" if empty & unused).
  * 2. Freezes row 1, styles bold dark slate headers, and applies Plain Text ('@') numberFormat
- *    on order_number / tracking_number / ID columns so manual Google Sheets edits never corrupt digits.
- * 3. Writes headers and `_Meta` rows using `valueInputOption=RAW`.
+ *    on order_number / tracking_number / ID / card_last_digits columns.
+ * 3. Writes headers (and `_Meta` rows ONLY when `_Meta` is newly created or empty) using `valueInputOption=RAW`.
  */
 export async function initializeDatabaseSpreadsheet(
   spreadsheetId: string,
@@ -411,7 +311,14 @@ export async function initializeDatabaseSpreadsheet(
   }
   await postSpreadsheetBatchUpdate(spreadsheetId, formatRequests);
 
-  // Step 3: Write headers + `_Meta` using valueInputOption=RAW
+  const metaWasCreated = !existingTitles.has('_Meta');
+  let shouldWriteMeta = metaWasCreated;
+  if (!shouldWriteMeta) {
+    const existingMetaRows = await fetchRawTabRows(spreadsheetId, '_Meta');
+    shouldWriteMeta = existingMetaRows.length < 2;
+  }
+
+  // Step 3: Write headers + `_Meta` (only when `_Meta` is newly created or empty) using valueInputOption=RAW
   const meta: DatabaseMeta = {
     ...createDefaultMeta(
       options.rootFolderId,
@@ -423,10 +330,14 @@ export async function initializeDatabaseSpreadsheet(
 
   const metaRows = serializeMetaToRows(meta);
   const valueData: Array<{ range: string; values: SheetCellValue[][] }> = [
-    {
-      range: `_Meta!A1:B${metaRows.length}`,
-      values: metaRows,
-    },
+    ...(shouldWriteMeta
+      ? [
+          {
+            range: `_Meta!A1:B${metaRows.length}`,
+            values: metaRows,
+          },
+        ]
+      : []),
     ...ALL_SHEET_TABS.filter((t): t is DataTabName => t !== '_Meta').map((tab) => {
       const headers = SHEET_HEADERS[tab];
       const endCol = colIndexToLetter(headers.length - 1);

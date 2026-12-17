@@ -11,7 +11,6 @@ import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import {
   entityRecordToMap,
-  isEntitiesInitialized,
   itemRecordToMap,
   shipmentRecordToMap,
   type SheetCellValue,
@@ -19,14 +18,10 @@ import {
 import {
   appendRecordsRaw,
   deleteRowsById,
-  patchMetaKeysRaw,
   updateCellsByIdRaw,
   type CellPatchById,
 } from '../lib/google/sheetsClient';
-import {
-  reconcileIgnoredUnlinkedForCreatedEntities,
-  resolveOrStageEntity,
-} from './workspaceCore';
+import { resolveOrCreateNamedEntity } from './workspaceCore';
 import {
   resolveCarrierEntityMutation,
   splitAndBindItemsForCreate,
@@ -57,7 +52,6 @@ type ShipmentUpdatePatch = Partial<
 >;
 
 function buildShipmentStatusCells(
-  existing: ShipmentRecord,
   updated: ShipmentRecord,
   opts: ShipmentStatusTransitionOptions,
   carrierRes: ResolvedCarrierMutation,
@@ -71,13 +65,7 @@ function buildShipmentStatusCells(
   };
   if (carrierRes.carrierTouched) {
     cells.carrier = updated.carrier;
-    if (
-      carrierRes.entitiesReady ||
-      opts.carrier_id !== undefined ||
-      (updated.carrier_id ?? '') !== (existing.carrier_id ?? '')
-    ) {
-      cells.carrier_id = updated.carrier_id ?? '';
-    }
+    cells.carrier_id = updated.carrier_id ?? '';
   }
   if (opts.tracking_number !== undefined) cells.tracking_number = updated.tracking_number;
   if (opts.tracking_url !== undefined) cells.tracking_url = updated.tracking_url;
@@ -109,7 +97,6 @@ async function executeShipmentStatusChange(
   const carrierRes = resolveCarrierEntityMutation({
     existingCarrier: shipment.carrier,
     existingCarrierId: shipment.carrier_id,
-    existingCarrierRaw: shipment.carrier_raw,
     inputCarrier: opts.carrier,
     inputCarrierId: opts.carrier_id,
     trackingNumber,
@@ -118,13 +105,6 @@ async function executeShipmentStatusChange(
     preserveIdOnUntouchedCarrier: true,
     now,
   });
-
-  const { nextMeta, metaPatch } = reconcileIgnoredUnlinkedForCreatedEntities(
-    currentSnapshot,
-    carrierRes.entitiesReady,
-    carrierRes.createdEntities,
-    now,
-  );
 
   const nextShipDate =
     nextStatus === 'shipped' ? dateStr || shipment.ship_date : shipment.ship_date;
@@ -136,7 +116,6 @@ async function executeShipmentStatusChange(
     status: nextStatus,
     carrier: carrierRes.carrier,
     carrier_id: carrierRes.carrierId,
-    carrier_raw: carrierRes.carrierRaw,
     tracking_number: trackingNumber,
     tracking_url: trackingUrl,
     ship_date: nextShipDate,
@@ -144,7 +123,7 @@ async function executeShipmentStatusChange(
     updated_at: now,
   };
 
-  const cells = buildShipmentStatusCells(shipment, updated, opts, carrierRes, now);
+  const cells = buildShipmentStatusCells(updated, opts, carrierRes, now);
 
   if (workspace.mode === 'google') {
     if (carrierRes.createdEntities.length > 0) {
@@ -157,11 +136,12 @@ async function executeShipmentStatusChange(
     await updateCellsByIdRaw(workspace.id, [
       { tab: 'Shipments', id: updated.shipment_id, cells },
     ]);
-    if (Object.keys(metaPatch).length > 0) {
-      await patchMetaKeysRaw(workspace.id, metaPatch);
-    }
   }
-  return { shipment: updated, createdEntities: carrierRes.createdEntities, nextMeta };
+  return {
+    shipment: updated,
+    createdEntities: carrierRes.createdEntities,
+    nextMeta: currentSnapshot?.meta,
+  };
 }
 
 /**
@@ -324,7 +304,6 @@ export async function persistUpdateShipment(
   const carrierRes = resolveCarrierEntityMutation({
     existingCarrier: existing.carrier,
     existingCarrierId: existing.carrier_id,
-    existingCarrierRaw: existing.carrier_raw,
     inputCarrier: patch.carrier,
     inputCarrierId: patch.carrier_id,
     trackingNumber,
@@ -339,7 +318,6 @@ export async function persistUpdateShipment(
     label: patch.label !== undefined ? patch.label.trim() : existing.label,
     carrier: carrierRes.carrier,
     carrier_id: carrierRes.carrierId,
-    carrier_raw: carrierRes.carrierRaw,
     tracking_number: trackingNumber,
     tracking_url: trackingUrl,
     status: patch.status ?? existing.status,
@@ -440,9 +418,9 @@ export async function persistCreateShipmentWithBinding(
   let carrierId = (shipmentInput.carrier_id ?? '').trim();
   const createdEntities: EntityRecord[] = [];
 
-  if (currentSnapshot && isEntitiesInitialized(currentSnapshot)) {
+  if (currentSnapshot) {
     const entityPool = [...(currentSnapshot.entities ?? [])];
-    const resolved = resolveOrStageEntity(entityPool, 'carrier', carrier, carrierId, now, true);
+    const resolved = resolveOrCreateNamedEntity(entityPool, 'carrier', carrier, carrierId, now);
     carrier = resolved.name;
     carrierId = resolved.entity_id;
     if (resolved.created) createdEntities.push(resolved.created);
@@ -454,7 +432,6 @@ export async function persistCreateShipmentWithBinding(
     label: (shipmentInput.label ?? '').trim(),
     carrier,
     carrier_id: carrierId,
-    carrier_raw: carrier,
     tracking_number: trackingNumber,
     tracking_url: trackingUrl,
     status: shipmentInput.status,

@@ -1,13 +1,10 @@
 import { QuickActionButtonB54 } from '../ui/QuickActionButtonB54';
 import {
-  dispatchReconciliationAction,
   getEligibleMergeTargets,
   getEntitiesManagerSessionState,
   resetEntitiesManagerSessionState,
   setEntitiesManagerSessionState,
-  type ReconciliationActionHandlers,
 } from './entities/entitiesManagerHelpers';
-import { ReconciliationNeedsReviewSection } from './entities/ReconciliationNeedsReviewSection';
 import {
   ActiveEntitiesCatalogSection,
   ArchivedEntitiesSection,
@@ -21,12 +18,10 @@ import {
 } from './entities/useEntitiesManagerController';
 
 export {
-  dispatchReconciliationAction,
   getEligibleMergeTargets,
   getEntitiesManagerSessionState,
   resetEntitiesManagerSessionState,
   setEntitiesManagerSessionState,
-  type ReconciliationActionHandlers,
 };
 
 export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
@@ -43,8 +38,6 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
     isHeaderValidationFailed,
     protectionNotice,
     refCounts,
-    reconciliationCounts,
-    categoryIssues,
     activeRows,
     archivedRows,
     mergeTargets,
@@ -56,21 +49,19 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
     mobileMenuRefCount,
     categoryTabLabels,
     categorySingularLabels,
-    openRenameModal,
+    openAddModal,
+    openEditModal,
     openMergeModal,
-    openUnlinkRemoveModal,
-    openMergeUnlinkedModal,
+    openDeleteModal,
     handleSelectCategory,
     handleToggleArchived,
-    handleSubmitAdd,
-    handleSubmitRename,
+    handleSubmitForm,
     handleConfirmMerge,
-    handleConfirmMergeUnlinked,
-    handleConfirmUnlinkRemove,
+    handleConfirmDelete,
     handleArchiveEntity,
   } = ctrl;
 
-  const { activeCategory, modal, nameInput } = state;
+  const { activeCategory, modal, draft } = state;
 
   return (
     <div data-testid="entities-manager-panel" className="space-y-4">
@@ -83,11 +74,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
           tone="blue"
           disabled={!canManageEntities || isBusy}
           ariaLabel={fmt(eDict.addTitle, { type: categorySingularLabels[activeCategory] })}
-          onClick={() => {
-            if (!canManageEntities) return;
-            state.setNameInput('');
-            state.setModal({ kind: 'add', entityType: activeCategory });
-          }}
+          onClick={openAddModal}
         />
       </div>
 
@@ -100,24 +87,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
       <EntityCategoryTabs
         activeCategory={activeCategory}
         categoryTabLabels={categoryTabLabels}
-        reconciliationCounts={reconciliationCounts}
         onSelectCategory={handleSelectCategory}
-      />
-
-      <ReconciliationNeedsReviewSection
-        categoryIssues={categoryIssues}
-        hasManualMergeTargets={activeRows.some((r) => Boolean(r.entity))}
-        categorySingularLabels={categorySingularLabels}
-        canManageEntities={canManageEntities}
-        isBusy={isBusy}
-        reconcileHandlers={{
-          resolveUnlinkedMerge: store.resolveUnlinkedMerge,
-          resolveUnlinkedCreate: store.resolveUnlinkedCreate,
-          dismissUnlinkedIssue: store.dismissUnlinkedIssue,
-          resolveMismatchAdopt: store.resolveMismatchAdopt,
-          resolveMismatchRevert: store.resolveMismatchRevert,
-        }}
-        onOpenMergeUnlinkedModal={openMergeUnlinkedModal}
       />
 
       <ActiveEntitiesCatalogSection
@@ -126,10 +96,10 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         activeRows={activeRows}
         canManageEntities={canManageEntities}
         isBusy={isBusy}
-        onRename={openRenameModal}
+        onEdit={openEditModal}
         onMerge={openMergeModal}
         onArchive={handleArchiveEntity}
-        onUnlinkRemove={openUnlinkRemoveModal}
+        onDelete={openDeleteModal}
         onOpenMobileActions={state.setMobileMenuEntityId}
       />
 
@@ -143,13 +113,13 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         onRestore={(entity) => {
           if (canManageEntities) void store.restoreEntity(entity.entity_id);
         }}
-        onUnlinkRemove={openUnlinkRemoveModal}
+        onDelete={openDeleteModal}
       />
 
       <EntityActionModals
         modal={modal}
-        nameInput={nameInput}
-        setNameInput={state.setNameInput}
+        draft={draft}
+        onChangeDraft={state.updateDraft}
         modalConflictEntity={modalConflictEntity}
         refCounts={refCounts}
         mergeTargets={mergeTargets}
@@ -163,15 +133,13 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         isBusy={isBusy}
         onCloseMobileMenu={() => state.setMobileMenuEntityId(null)}
         onCloseModal={state.closeModal}
-        onOpenRename={openRenameModal}
+        onOpenEdit={openEditModal}
         onOpenMerge={openMergeModal}
         onArchiveEntity={handleArchiveEntity}
-        onOpenUnlinkRemove={openUnlinkRemoveModal}
-        onSubmitAdd={handleSubmitAdd}
-        onSubmitRename={handleSubmitRename}
+        onOpenDelete={openDeleteModal}
+        onSubmitForm={handleSubmitForm}
         onConfirmMerge={handleConfirmMerge}
-        onConfirmMergeUnlinked={handleConfirmMergeUnlinked}
-        onConfirmUnlinkRemove={handleConfirmUnlinkRemove}
+        onConfirmDelete={handleConfirmDelete}
       />
     </div>
   );

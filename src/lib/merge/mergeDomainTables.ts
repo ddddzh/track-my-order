@@ -7,7 +7,7 @@ import type {
   ShipmentRecord,
   ShipmentStatus,
 } from '../../types/domain';
-import type { EntityTupleFinalizer } from './mergeEntitiesAndResurrection';
+import type { EntityTupleFinalizer } from './mergeEntities';
 import {
   IN_STORE_VALID_RETURN_STATUSES,
   isNewerOrEqual,
@@ -97,17 +97,15 @@ export function mergeOrdersTable(params: {
     const notesRes = mergeNotesField(bO.notes, rO.notes, lO.notes);
     emitNotesMergedOnce(notesRes.didConcatenate, merchantWinner.merchant || rO.order_number, flags, uxNotices);
 
-    const mTuple = finalizeEntityTuple(merchantWinner.merchant, merchantWinner.merchant_id, merchantWinner.merchant_raw);
-    const cTuple = finalizeEntityTuple(cardWinner.card, cardWinner.payment_card_id, cardWinner.card_raw);
+    const mTuple = finalizeEntityTuple(merchantWinner.merchant, merchantWinner.merchant_id);
+    const cTuple = finalizeEntityTuple(cardWinner.card, cardWinner.payment_card_id);
 
     const mergedOrder: OrderRecord = {
       ...rO,
       merchant: mTuple.display,
       merchant_id: mTuple.id,
-      merchant_raw: mTuple.raw,
       card: cTuple.display,
       payment_card_id: cTuple.id,
-      card_raw: cTuple.raw,
       title: mergeScalarField(bO.title, rO.title, lO.title, preferLocal),
       order_number: mergeScalarField(bO.order_number, rO.order_number, lO.order_number, preferLocal),
       order_date: mergeScalarField(bO.order_date, rO.order_date, lO.order_date, preferLocal),
@@ -219,13 +217,12 @@ export function mergeShipmentsTable(params: {
     const notesRes = mergeNotesField(bS.notes, rS.notes, lS.notes);
     emitNotesMergedOnce(notesRes.didConcatenate, rS.tracking_number || rS.label, flags, uxNotices);
 
-    const carTuple = finalizeEntityTuple(carrierWinner.carrier, carrierWinner.carrier_id, carrierWinner.carrier_raw);
+    const carTuple = finalizeEntityTuple(carrierWinner.carrier, carrierWinner.carrier_id);
     const mergedShipment: ShipmentRecord = {
       ...rS,
       label: mergeScalarField(bS.label, rS.label, lS.label, preferLocal),
       carrier: carTuple.display,
       carrier_id: carTuple.id,
-      carrier_raw: carTuple.raw,
       tracking_number: mergeAdditiveStringField(bS.tracking_number, rS.tracking_number, lS.tracking_number, preferLocal),
       tracking_url: mergeAdditiveStringField(bS.tracking_url, rS.tracking_url, lS.tracking_url, preferLocal),
       status: mergedStatus,
@@ -260,7 +257,6 @@ function normalizeReturnModeInvariants(ret: ReturnRecord): ReturnRecord {
     ...ret,
     carrier: '',
     carrier_id: '',
-    carrier_raw: '',
     tracking_number: '',
     tracking_url: '',
     status: validStatus,
@@ -327,14 +323,13 @@ export function mergeReturnsTable(params: {
     const notesRes = mergeNotesField(bR.notes, rR.notes, lR.notes);
     emitNotesMergedOnce(notesRes.didConcatenate, rR.rma_number || rR.tracking_number, flags, uxNotices);
 
-    const retCarTuple = finalizeEntityTuple(carrierWinner.carrier, carrierWinner.carrier_id, carrierWinner.carrier_raw);
+    const retCarTuple = finalizeEntityTuple(carrierWinner.carrier, carrierWinner.carrier_id);
     const mergedReturn = normalizeReturnModeInvariants({
       ...rR,
       return_method: mergeScalarField(bR.return_method, rR.return_method, lR.return_method, preferLocal),
       rma_number: mergeAdditiveStringField(bR.rma_number, rR.rma_number, lR.rma_number, preferLocal),
       carrier: retCarTuple.display,
       carrier_id: retCarTuple.id,
-      carrier_raw: retCarTuple.raw,
       tracking_number: mergeAdditiveStringField(bR.tracking_number, rR.tracking_number, lR.tracking_number, preferLocal),
       tracking_url: mergeAdditiveStringField(bR.tracking_url, rR.tracking_url, lR.tracking_url, preferLocal),
       status: mergedStatus,

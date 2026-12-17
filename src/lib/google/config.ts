@@ -1,6 +1,6 @@
 import type { GoogleCredentialsConfig } from '../../types/domain';
 
-const STORAGE_KEY = 'ordervault.google.credentials.v1';
+const LEGACY_CREDENTIALS_STORAGE_KEY = 'ordervault.google.credentials.v1';
 const LEGACY_APPLICATIONS_FOLDER_STORAGE_KEY = 'trackmyorder.applications_folder.v1';
 const APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY = 'trackmyorder.applications_folders.v2';
 const DEFAULT_ACCOUNT_BUCKET = '__default__';
@@ -121,54 +121,18 @@ export function saveApplicationsFolder(
 }
 
 export function getGoogleCredentials(): GoogleCredentialsConfig {
-  const envClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
-  const envApiKey = (import.meta.env.VITE_GOOGLE_API_KEY ?? '').trim();
+  const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
+  const apiKey = (import.meta.env.VITE_GOOGLE_API_KEY ?? '').trim();
+  return { clientId, apiKey };
+}
 
+export function clearLegacySavedGoogleCredentials(): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { clientId?: string; apiKey?: string };
-      const localClientId = (parsed.clientId ?? '').trim();
-      const localApiKey = (parsed.apiKey ?? '').trim();
-      if (localClientId || localApiKey) {
-        return {
-          clientId: localClientId || envClientId,
-          apiKey: localApiKey || envApiKey,
-          source: 'localStorage',
-        };
-      }
-    }
+    localStorage.removeItem(LEGACY_CREDENTIALS_STORAGE_KEY);
   } catch {
-    // Ignore corrupted localStorage
+    // Ignore storage access errors
   }
-
-  if (envClientId || envApiKey) {
-    return {
-      clientId: envClientId,
-      apiKey: envApiKey,
-      source: 'env',
-    };
-  }
-
-  return {
-    clientId: '',
-    apiKey: '',
-    source: 'none',
-  };
-}
-
-export function saveGoogleCredentials(clientId: string, apiKey: string): void {
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({
-      clientId: clientId.trim(),
-      apiKey: apiKey.trim(),
-    }),
-  );
-}
-
-export function clearSavedGoogleCredentials(): void {
-  localStorage.removeItem(STORAGE_KEY);
 }
 
 /**

@@ -4,6 +4,7 @@ import type {
   DatabaseSnapshot,
   WorkspaceDescriptor,
 } from '../../types/domain';
+import { normalizeEntityRecord, SCHEMA_VERSION } from '../google/schema';
 
 export type PendingDriveOp =
   | { kind: 'trash_order_folder'; orderId: string; folderId: string }
@@ -218,6 +219,60 @@ export function cloneSnapshot(snapshot: DatabaseSnapshot): DatabaseSnapshot {
     }
   }
   return JSON.parse(JSON.stringify(snapshot)) as DatabaseSnapshot;
+}
+
+export function normalizeCachedSnapshot(snapshot: DatabaseSnapshot): DatabaseSnapshot {
+  const cloned = cloneSnapshot(snapshot);
+  const meta = {
+    schema_version: cloned.meta?.schema_version || SCHEMA_VERSION,
+    root_folder_id: cloned.meta?.root_folder_id ?? '',
+    attachments_folder_id: cloned.meta?.attachments_folder_id ?? '',
+    images_folder_id: cloned.meta?.images_folder_id ?? '',
+    created_at: cloned.meta?.created_at ?? '',
+    updated_at: cloned.meta?.updated_at ?? '',
+  };
+
+  const orders = (cloned.orders ?? []).map((o) => {
+    const raw = o as unknown as Record<string, unknown>;
+    delete raw.merchant_raw;
+    delete raw.card_raw;
+    return {
+      ...o,
+      merchant_id: o.merchant_id ?? '',
+      payment_card_id: o.payment_card_id ?? '',
+    };
+  });
+
+  const shipments = (cloned.shipments ?? []).map((s) => {
+    const raw = s as unknown as Record<string, unknown>;
+    delete raw.carrier_raw;
+    return {
+      ...s,
+      carrier_id: s.carrier_id ?? '',
+    };
+  });
+
+  const returns = (cloned.returns ?? []).map((r) => {
+    const raw = r as unknown as Record<string, unknown>;
+    delete raw.carrier_raw;
+    return {
+      ...r,
+      carrier_id: r.carrier_id ?? '',
+    };
+  });
+
+  const entities = (cloned.entities ?? []).map((e) => normalizeEntityRecord(e));
+
+  return {
+    meta,
+    orders,
+    items: cloned.items ?? [],
+    shipments,
+    returns,
+    attachments: cloned.attachments ?? [],
+    entities,
+    ...(cloned.schemaMigrationStatus ? { schemaMigrationStatus: cloned.schemaMigrationStatus } : {}),
+  };
 }
 
 export function cloneSyncMeta(meta?: Partial<WorkspaceSyncMeta> | null): WorkspaceSyncMeta {

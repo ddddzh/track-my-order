@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createMemoryWorkspaceDescriptor,
   loadRecentWorkspaces,
+  persistCreateEntity,
   persistCreateReturnWithBinding,
   persistCreateShipmentWithBinding,
   persistNewOrder,
+  persistUpdateOrder,
   persistUpdateShipment,
   rememberWorkspace,
   removeRecentWorkspace,
@@ -42,27 +44,31 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
 
-    const { order, items, nextMeta, createdEntities } = await persistNewOrder(ws, db, {
+    const createdCard = await persistCreateEntity(ws, db, {
+      entity_type: 'payment_card',
+      card_issuer: 'Chase',
+      card_product: 'Sapphire Reserve',
+      card_last_digits: '9981',
+    });
+    const dbWithCard = createdCard.nextSnapshot;
+
+    const { order, items, createdEntities } = await persistNewOrder(ws, dbWithCard, {
       merchant: 'uniqlo.com',
       order_number: '0091827364',
       order_date: '2026-12-03',
       total_amount: 89.7,
-      card: 'Chase Sapphire Reserve',
+      payment_card_id: createdCard.entity.entity_id,
       items: [{ name: 'Supima Cotton Tee', variant: 'White', size: 'L', quantity: 3 }],
     });
 
     expect(order.order_number).toBe('0091827364');
     expect(items).toHaveLength(1);
     expect(items[0].quantity).toBe(3);
-    // Constraint 8: legacy _Meta.saved_* stays frozen once Entities is initialized
-    expect(nextMeta.saved_merchants).toEqual(db.meta.saved_merchants);
-    expect(nextMeta.saved_cards).toEqual(db.meta.saved_cards);
-    expect(nextMeta.saved_merchants).not.toContain('uniqlo.com');
-    expect(nextMeta.saved_cards).not.toContain('Chase Sapphire Reserve');
-    // New entities are staged in Entities catalog and linked via FK columns
-    expect(createdEntities.map((e) => e.name)).toEqual(['uniqlo.com', 'Chase Sapphire Reserve']);
+    // New merchant is staged in Entities catalog, and card is strictly resolved by payment_card_id
+    expect(createdEntities.map((e) => e.name)).toEqual(['uniqlo.com']);
     expect(order.merchant_id).toBe(createdEntities[0].entity_id);
-    expect(order.payment_card_id).toBe(createdEntities[1].entity_id);
+    expect(order.payment_card_id).toBe(createdCard.entity.entity_id);
+    expect(order.card).toBe('Chase Sapphire Reserve 9981');
 
     // Ship 2 of 3 units in Shipment 1
     const { shipment, updatedItems, splitNewItems } = await persistCreateShipmentWithBinding(
@@ -90,30 +96,104 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
     expect(splitNewItems[0].item_id).not.toBe(updatedItems[0].item_id);
   });
 
-  it('preserves legacy _Meta.saved_* fallback behavior when Entities tab is not initialized', async () => {
+  it('enforces strict ID-only payment_card linking and allows editing unrelated fields on orders with dangling entity IDs (N3)', async () => {
     const ws = createMemoryWorkspaceDescriptor();
     const db = createSeedDemoDatabase();
-    const legacyDb = {
-      ...db,
-      meta: { ...db.meta, schema_version: '1.4' },
-      entities: [],
-      hasEntitiesTab: false,
-    };
 
-    const { order, nextMeta, createdEntities } = await persistNewOrder(ws, legacyDb, {
+    // Unknown non-empty payment_card_id throws ENTITY_NOT_FOUND
+    await expect(
+      persistNewOrder(ws, db, {
+        merchant: 'uniqlo.com',
+        order_number: '0091827364',
+        order_date: '2026-12-03',
+        total_amount: 89.7,
+        payment_card_id: 'ent_crd_nonexistent',
+        items: [{ name: 'Supima Cotton Tee', quantity: 1 }],
+      }),
+    ).rejects.toThrow(/ENTITY_NOT_FOUND/);
+
+    // Blank payment_card_id ignores raw card text (zero string/value matching)
+    const uncarded = await persistNewOrder(ws, db, {
       merchant: 'uniqlo.com',
-      order_number: '0091827364',
+      order_number: '0091827365',
       order_date: '2026-12-03',
-      total_amount: 89.7,
-      card: 'Chase Sapphire Reserve',
+      total_amount: 40,
+      card: 'Amex Platinum CS 1002',
+      payment_card_id: '',
       items: [{ name: 'Supima Cotton Tee', quantity: 1 }],
     });
+    expect(uncarded.order.payment_card_id).toBe('');
+    expect(uncarded.order.card).toBe('');
 
-    expect(createdEntities).toEqual([]);
-    expect(order.merchant_id).toBe('');
-    expect(order.payment_card_id).toBe('');
-    expect(nextMeta.saved_merchants).toContain('uniqlo.com');
-    expect(nextMeta.saved_cards).toContain('Chase Sapphire Reserve');
+    // N3: Updating unrelated fields (notes) on an order with dangling merchant_id & payment_card_id succeeds without throwing
+    const danglingOrder = {
+      ...db.orders[0],
+      merchant: 'Deleted Shop',
+      merchant_id: 'ent_mer_deleted_999',
+      card: 'Deleted Card 9999',
+      payment_card_id: 'ent_crd_deleted_999',
+    };
+    const updated = await persistUpdateOrder(ws, db, danglingOrder, {
+      notes: 'Updated note without touching merchant or card',
+    });
+    expect(updated.order.notes).toBe('Updated note without touching merchant or card');
+    expect(updated.order.merchant_id).toBe('ent_mer_deleted_999');
+    expect(updated.order.payment_card_id).toBe('ent_crd_deleted_999');
+    expect(updated.order.card).toBe('Deleted Card 9999');
+
+    // First-time merchant learns its per-merchant default return policy from the order's entered return window,
+    // without overwriting existing merchants on subsequent one-off order overrides
+    const firstTime = await persistNewOrder(ws, db, {
+      merchant: 'aritzia.com',
+      order_number: 'AR-1001',
+      order_date: '2026-12-10',
+      total_amount: 148,
+      return_window_days: 14,
+      return_window_anchor: 'delivery',
+      return_deadline: '',
+      items: [{ name: 'Super Puff', quantity: 1 }],
+    });
+    expect(firstTime.createdEntities).toHaveLength(1);
+    expect(firstTime.createdEntities[0]).toMatchObject({
+      name: 'aritzia.com',
+      default_return_window_days: 14,
+      default_return_window_anchor: 'delivery',
+    });
+
+    const dbWithAritzia = {
+      ...db,
+      orders: [...db.orders, firstTime.order],
+      entities: [...db.entities, ...firstTime.createdEntities],
+    };
+    const secondOrderOverride = await persistNewOrder(ws, dbWithAritzia, {
+      merchant: 'aritzia.com',
+      merchant_id: firstTime.createdEntities[0].entity_id,
+      order_number: 'AR-1002',
+      order_date: '2026-12-12',
+      total_amount: 88,
+      return_window_days: 60,
+      return_window_anchor: 'order',
+      return_deadline: '',
+      items: [{ name: 'Contour Tee', quantity: 1 }],
+    });
+    expect(secondOrderOverride.createdEntities).toEqual([]);
+    expect(secondOrderOverride.order.return_window_days).toBe(60);
+
+    const finalSaleFirstTime = await persistNewOrder(ws, dbWithAritzia, {
+      merchant: 'sample-sale.com',
+      order_number: 'SS-01',
+      order_date: '2026-12-12',
+      total_amount: 45,
+      return_window_days: null,
+      return_window_anchor: '',
+      return_deadline: '',
+      items: [{ name: 'Final Sale Coat', quantity: 1 }],
+    });
+    expect(finalSaleFirstTime.createdEntities[0]).toMatchObject({
+      name: 'sample-sale.com',
+      default_return_window_days: 0,
+      default_return_window_anchor: '',
+    });
   });
 
   it('splits a multi-quantity item row when returning only part of a delivered batch', async () => {

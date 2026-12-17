@@ -6,10 +6,10 @@ import type {
 } from '../../../types/domain';
 import { getValidAccessToken, invalidateCachedToken } from '../auth';
 import {
-  ALL_SHEET_TABS,
   buildHeaderIndex,
   colIndexToLetter,
   CORE_SHEET_TABS,
+  LEGACY_SIX_CORE_TABS,
   parseFullDatabaseRanges,
   PRIMARY_KEY_COLUMN,
   SHEET_HEADERS,
@@ -113,9 +113,7 @@ export async function getSpreadsheetStructure(
 }
 
 /**
- * Checks whether a spreadsheet already contains all 6 required core Track My Order tabs.
- * Intentionally excludes optional tabs like `Entities` so legacy v1.0-v1.4 spreadsheets
- * never trigger destructive `_Meta` re-initialization or block read-only users.
+ * Checks whether a spreadsheet already contains all 7 required Schema v2.0 Track My Order tabs.
  */
 export function hasAllCoreSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
   const titles = new Set((meta.sheets ?? []).map((s) => s.properties?.title));
@@ -123,11 +121,12 @@ export function hasAllCoreSchemaTabs(meta: SpreadsheetMetaResponse): boolean {
 }
 
 /**
- * Checks whether the optional Schema v1.5 `Entities` tab is present in the spreadsheet.
+ * Checks whether a spreadsheet contains the 6 pre-v1.5 core tabs (used to avoid destructive `_Meta`
+ * re-initialization when opening a legacy 6-tab sheet that lacks `Entities`).
  */
-export function hasEntitiesTab(meta: SpreadsheetMetaResponse): boolean {
+export function hasLegacySixCoreTabs(meta: SpreadsheetMetaResponse): boolean {
   const titles = new Set((meta.sheets ?? []).map((s) => s.properties?.title));
-  return titles.has('Entities');
+  return LEGACY_SIX_CORE_TABS.every((tab) => titles.has(tab));
 }
 
 /**
@@ -177,35 +176,20 @@ export async function fetchRawTabRows(
 }
 
 /**
- * Fetches all existing database tabs (6 core tabs + optional `Entities` tab when present)
- * in ONE single HTTP request via `values.batchGet`.
+ * Fetches all 7 core database tabs in ONE single HTTP request via `values.batchGet`.
  * Uses full-tab A1 ranges (`ranges=<tab>`) so custom trailing columns beyond column Z are never truncated.
  */
 export async function fetchFullDatabase(
   spreadsheetId: string,
-  options?: {
-    structure?: SpreadsheetMetaResponse;
-    hasEntitiesTab?: boolean;
-  },
+  options?: { includeEntitiesTab?: boolean },
 ): Promise<{
   snapshot: DatabaseSnapshot;
   rowIndexMap: SheetRowIndexMap;
-  rawEntitiesRows?: unknown[][];
+  rawEntitiesRows: unknown[][];
   rawHeaders: Partial<Record<AnySheetTabName, string[]>>;
 }> {
-  let includeEntities: boolean;
-  if (options?.hasEntitiesTab !== undefined) {
-    includeEntities = options.hasEntitiesTab;
-  } else if (options?.structure !== undefined) {
-    includeEntities = hasEntitiesTab(options.structure);
-  } else {
-    const structure = await getSpreadsheetStructure(spreadsheetId);
-    includeEntities = hasEntitiesTab(structure);
-  }
-
-  const tabsToFetch: readonly AnySheetTabName[] = includeEntities
-    ? ALL_SHEET_TABS
-    : CORE_SHEET_TABS;
+  const tabsToFetch: readonly AnySheetTabName[] =
+    options?.includeEntitiesTab === false ? LEGACY_SIX_CORE_TABS : CORE_SHEET_TABS;
 
   const params = new URLSearchParams({
     valueRenderOption: 'UNFORMATTED_VALUE',
@@ -231,7 +215,7 @@ export async function fetchFullDatabase(
   const parsed = parseFullDatabaseRanges(rawTables);
   return {
     ...parsed,
-    rawEntitiesRows: includeEntities ? rawTables.Entities : undefined,
+    rawEntitiesRows: rawTables.Entities ?? [],
     rawHeaders,
   };
 }

@@ -10,23 +10,20 @@ import type {
   GoogleUserProfile,
   ItemDecision,
   ItemRecord,
-  MismatchReconciliationIssue,
-  ReconciliationIssue,
   ReturnStatus,
   ShipmentStatus,
-  UnlinkedReconciliationIssue,
   WorkspaceDescriptor,
 } from '../types/domain';
 import { getCachedSession, type StoredToken } from '../lib/google/auth';
 import type { SavedApplicationsFolder } from '../lib/google/config';
 import { isForbiddenGoogleApiError } from '../lib/google/networkError';
-import { detectReconciliationIssues } from '../lib/google/schema';
 import type { PendingDriveOp, WorkspaceSyncMeta } from '../lib/snapshotCache';
 import type { RestoreDeletedPayload } from '../lib/syncMerge';
 import type { WorkspaceLinkParams } from '../lib/workspaceUrl';
 import {
   WorkspaceAccessError,
   type AttachmentUpdatePatch,
+  type CreateEntityInput,
   type NewItemInput,
   type NewOrderInput,
   type persistCreateReturnWithBinding,
@@ -37,6 +34,7 @@ import {
   type ReturnStatusTransitionOptions,
   type ReturnUpdatePatch,
   type ShipmentStatusTransitionOptions,
+  type UpdateEntityPatch,
   type UploadAttachmentItemInput,
 } from '../services/workspaceService';
 
@@ -82,7 +80,6 @@ export interface AppState {
   activeShipmentId: string | null;
   activeReturnId: string | null;
   newOrderSheetOpen: boolean;
-  configModalOpen: boolean;
   shareModalOpen: boolean;
   shareTargetWorkspace: WorkspaceDescriptor | null;
 
@@ -107,8 +104,6 @@ export interface AppState {
   permissionDeniedRemoteSnapshot: DatabaseSnapshot | null;
   pendingAttachmentRecords: AttachmentRecord[];
   entities: EntityRecord[];
-  reconciliationIssues: ReconciliationIssue[];
-  reconciliationCounts: Record<EntityType, number>;
   pendingLink: WorkspaceLinkParams | null;
   accessBlocked: AccessBlockedState | null;
   applicationsFolder: SavedApplicationsFolder | null;
@@ -129,7 +124,6 @@ export interface AppState {
   closeReturnDetail: () => void;
   clearOrderFocusTarget: () => void;
   setNewOrderSheetOpen: (open: boolean) => void;
-  setConfigModalOpen: (open: boolean) => void;
   openShareModal: (ws?: WorkspaceDescriptor | null) => void;
   closeShareModal: () => void;
   clearPendingLink: () => void;
@@ -137,14 +131,9 @@ export interface AppState {
   clearError: () => void;
   clearToast: () => void;
 
-  // Entity & Reconciliation Selectors
+  // Entity Selectors
   getEntities: (entityType?: EntityType) => EntityRecord[];
   getEntityCandidates: (entityType: EntityType) => EntityCandidate[];
-  getReconciliationIssues: (
-    entityType?: EntityType,
-    options?: { includeIgnored?: boolean },
-  ) => ReconciliationIssue[];
-  getReconciliationIssueCounts: () => Record<EntityType, number>;
   getEntityReferenceCounts: () => Record<string, EntityReferenceBreakdown>;
 
   // Auth, Sync & Workspace Lifecycle
@@ -278,30 +267,13 @@ export interface AppState {
   ) => Promise<AttachmentRecord | null>;
   deleteAttachment: (attachmentId: string) => Promise<boolean>;
 
-  // Group 5: Entity Catalog CRUD (Online-required)
-  createEntity: (input: {
-    entity_type: EntityType;
-    name: string;
-    notes?: string;
-  }) => Promise<EntityRecord | null>;
-  renameEntity: (entityId: string, newName: string) => Promise<EntityRecord | null>;
+  // Entity Catalog CRUD (Online-required)
+  createEntity: (input: CreateEntityInput) => Promise<EntityRecord | null>;
+  updateEntity: (entityId: string, patch: UpdateEntityPatch) => Promise<EntityRecord | null>;
   mergeEntities: (sourceEntityId: string, targetEntityId: string) => Promise<boolean>;
   archiveEntity: (entityId: string) => Promise<EntityRecord | null>;
   restoreEntity: (entityId: string) => Promise<EntityRecord | null>;
-  unlinkAndRemoveEntity: (entityId: string) => Promise<boolean>;
-
-  // Group 5: RC2 External-Edit Reconciliation Actions (Online-required)
-  resolveUnlinkedMerge: (
-    issue: UnlinkedReconciliationIssue,
-    targetEntityId: string,
-  ) => Promise<boolean>;
-  resolveUnlinkedCreate: (
-    issue: UnlinkedReconciliationIssue,
-    customName?: string,
-  ) => Promise<EntityRecord | null>;
-  resolveMismatchAdopt: (issue: MismatchReconciliationIssue) => Promise<EntityRecord | null>;
-  resolveMismatchRevert: (issue: MismatchReconciliationIssue) => Promise<boolean>;
-  dismissUnlinkedIssue: (issue: UnlinkedReconciliationIssue) => Promise<boolean>;
+  deleteEntity: (entityId: string) => Promise<boolean>;
 }
 
 export type StoreSet = (
@@ -373,12 +345,6 @@ export type ExecuteLockedCatalogMutationFn = <T>(params: {
   }>;
 }) => Promise<T>;
 
-export const EMPTY_RECONCILIATION_COUNTS: Record<EntityType, number> = {
-  merchant: 0,
-  carrier: 0,
-  payment_card: 0,
-};
-
 export function mergeCreatedEntities(
   existing: readonly EntityRecord[] | undefined,
   created: readonly EntityRecord[] | undefined,
@@ -395,38 +361,19 @@ export function mergeCreatedEntities(
   return base;
 }
 
-function tallyIssuesByType(issues: readonly ReconciliationIssue[]): Record<EntityType, number> {
-  const counts: Record<EntityType, number> = {
-    merchant: 0,
-    carrier: 0,
-    payment_card: 0,
-  };
-  for (const issue of issues) {
-    counts[issue.entityType] += 1;
-  }
-  return counts;
-}
-
 export function buildSnapshotStatePatch(snapshot: DatabaseSnapshot | null): {
   snapshot: DatabaseSnapshot | null;
   entities: EntityRecord[];
-  reconciliationIssues: ReconciliationIssue[];
-  reconciliationCounts: Record<EntityType, number>;
 } {
   if (!snapshot) {
     return {
       snapshot: null,
       entities: [],
-      reconciliationIssues: [],
-      reconciliationCounts: { ...EMPTY_RECONCILIATION_COUNTS },
     };
   }
-  const reconciliationIssues = detectReconciliationIssues(snapshot);
   return {
     snapshot,
     entities: snapshot.entities ?? [],
-    reconciliationIssues,
-    reconciliationCounts: tallyIssuesByType(reconciliationIssues),
   };
 }
 

@@ -1,5 +1,80 @@
-import type { OrderRecord, ReturnWindowAnchor, ShipmentRecord } from '../types/domain';
+import type {
+  EntityRecord,
+  EntityType,
+  OrderRecord,
+  ReturnWindowAnchor,
+  ShipmentRecord,
+} from '../types/domain';
 import { fmt, getDict, type Locale } from '../i18n';
+
+export const APP_DEFAULT_RETURN_POLICY = {
+  days: 30,
+  anchor: 'delivery',
+} as const satisfies { days: number; anchor: ReturnWindowAnchor };
+
+export interface NormalizedMerchantReturnPolicy {
+  days: number | null;
+  anchor: ReturnWindowAnchor;
+}
+
+export interface EffectiveOrderReturnDefault {
+  daysInput: string;
+  anchor: ReturnWindowAnchor;
+  source: 'merchant_custom' | 'merchant_none' | 'app_default';
+}
+
+export function normalizeMerchantReturnPolicy(
+  entityType: EntityType,
+  days: unknown,
+  anchor: unknown,
+): NormalizedMerchantReturnPolicy {
+  if (entityType !== 'merchant' || days === null || days === undefined || days === '') {
+    return { days: null, anchor: '' };
+  }
+  const num = typeof days === 'number' ? days : Number(String(days).trim());
+  if (!Number.isInteger(num) || num < 0 || num > 365) {
+    return { days: null, anchor: '' };
+  }
+  if (num === 0) {
+    return { days: 0, anchor: '' };
+  }
+  const rawAnchor = typeof anchor === 'string' ? anchor.trim() : '';
+  const validAnchor: ReturnWindowAnchor =
+    rawAnchor === 'order' || rawAnchor === 'shipment' || rawAnchor === 'delivery'
+      ? rawAnchor
+      : APP_DEFAULT_RETURN_POLICY.anchor;
+  return { days: num, anchor: validAnchor };
+}
+
+export function resolveEffectiveOrderReturnDefault(
+  merchantEntity:
+    | Pick<EntityRecord, 'entity_type' | 'default_return_window_days' | 'default_return_window_anchor'>
+    | null
+    | undefined,
+): EffectiveOrderReturnDefault {
+  if (merchantEntity && merchantEntity.entity_type === 'merchant') {
+    const norm = normalizeMerchantReturnPolicy(
+      'merchant',
+      merchantEntity.default_return_window_days,
+      merchantEntity.default_return_window_anchor,
+    );
+    if (norm.days === 0) {
+      return { daysInput: '', anchor: '', source: 'merchant_none' };
+    }
+    if (norm.days !== null && norm.days > 0) {
+      return {
+        daysInput: String(norm.days),
+        anchor: norm.anchor,
+        source: 'merchant_custom',
+      };
+    }
+  }
+  return {
+    daysInput: String(APP_DEFAULT_RETURN_POLICY.days),
+    anchor: APP_DEFAULT_RETURN_POLICY.anchor,
+    source: 'app_default',
+  };
+}
 
 export type ReturnWindowUrgency = 'none' | 'pending_anchor' | 'normal' | 'urgent' | 'expired';
 
