@@ -828,6 +828,8 @@ export const en = {
     staySignedInTitle: 'Keep signed in (Auto-reconnect)',
     staySignedInDesc: 'Saves session across browser restarts and automatically renews after Google’s 1-hour OAuth token limit.',
     signOut: 'Sign Out',
+    secAbout: 'About',
+    versionLabel: 'App Version',
   },
 
   stats: {

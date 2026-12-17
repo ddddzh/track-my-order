@@ -821,6 +821,8 @@ export const zh: TranslationDict = {
     staySignedInTitle: '保持登录状态（自动续期）',
     staySignedInDesc: '关闭浏览器后保留登录，并在 Google 1 小时令牌到期后自动静默续期。',
     signOut: '退出登录',
+    secAbout: '关于',
+    versionLabel: '应用版本',
   },
 
   stats: {
