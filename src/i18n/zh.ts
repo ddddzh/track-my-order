@@ -345,7 +345,7 @@ export const zh: TranslationDict = {
     exampleImageNote: '压缩后的商品缩略图，同款不同尺码自动共享',
     exampleOrderFolderNote: '首次上传该订单附件时自动创建',
     examplePdfNote: '原始退货面单 PDF',
-    exampleReceiptNote: '彩色极致压缩退货快递收据（WebP）',
+    exampleReceiptNote: '彩色极致压缩退货寄出凭证（WebP）',
   },
 
   accessBlocked: {
@@ -821,6 +821,8 @@ export const zh: TranslationDict = {
     staySignedInTitle: '保持登录状态（自动续期）',
     staySignedInDesc: '关闭浏览器后保留登录，并在 Google 1 小时令牌到期后自动静默续期。',
     signOut: '退出登录',
+    secAbout: '关于',
+    versionLabel: '应用版本',
   },
 
   stats: {
@@ -1073,7 +1075,7 @@ export const zh: TranslationDict = {
       received_photo: '收货验货照片',
       return_qr: '退货二维码',
       return_label: '退货面单',
-      return_carrier_receipt: '退货快递收据',
+      return_carrier_receipt: '退货寄出凭证',
       return_store_receipt: '到店退货小票',
       return_delivery_proof: '退货送达截图',
       return_completed: '退货完成截图',
@@ -1099,6 +1101,9 @@ export const zh: TranslationDict = {
     pickOrPasteHint: '点击拍照 / 选图 · 支持直接粘贴截图 (⌘V)',
     pickOrPastePdfHint: '点击选图或 PDF 面单 · 支持粘贴截图 (⌘V)',
     addMoreBtn: '+ 继续添加',
+    saveOriginalBtn: '保存原图',
+    saveOriginalDone: '已保存',
+    saveOriginalTitle: '将压缩前的原始高清照片保存到手机相册或本地',
     compressingFiles: '压缩中...',
     compressedBadge: '{orig} → {next}',
     originalBadge: '{size}',
@@ -1106,7 +1111,7 @@ export const zh: TranslationDict = {
     chooseTagMode: '标记为：',
     showQrQuickBtn: '出示退货二维码',
     viewReturnLabelBtn: '查看退货面单',
-    carrierReceiptPill: '快递收据',
+    carrierReceiptPill: '寄出凭证',
     storeReceiptPill: '到店小票',
     quickAddTagBtn: '+ 传{tag}',
     openDriveFolder: '云盘目录',
@@ -1137,6 +1142,23 @@ export const zh: TranslationDict = {
     parcelAttachmentsEmpty: '此包裹暂无物流截图或收货照片',
     returnAttachmentsTitle: '退货凭证与二维码（{count}）',
     returnAttachmentsEmpty: '暂未上传退货二维码、小票或退款截图',
+  },
+
+  barcodeScanner: {
+    scanBtn: '扫码',
+    scanBtnTitle: '打开摄像头或从图片识别快递条形码',
+    sheetTitle: '扫描快递条形码',
+    sheetSubtitle: '仅读取快递单号填入表单，不会上传图片',
+    startingCamera: '正在启动摄像头...',
+    viewfinderHint: '将面单条形码横向置于框内（保持约 15–25cm 距离）',
+    cameraUnavailable: '摄像头暂不可用或未授权，可直接点击下方「从图片 / 相册扫码」。',
+    scanFromImageBtn: '从图片 / 相册扫码',
+    scanningImage: '正在识别条形码...',
+    noBarcodeInImage: '未在该图片中识别到有效的快递面单条形码，请尝试更清晰的条码特写。',
+    pasteHint: '提示：也可直接粘贴面单截图 (⌘V / Ctrl+V) 识码',
+    autoDetectedFromUpload: '已从图片识别单号：{carrier} · {tracking}',
+    autoDetectSuggested: '图片识别到单号：{carrier} · {tracking}',
+    applyDetectedBtn: '填入替换',
   },
 
   sync: {

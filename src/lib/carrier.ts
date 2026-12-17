@@ -55,18 +55,18 @@ export function detectCarrier(trackingNumber: string, trackingUrl?: string): str
     return 'UPS';
   }
 
-  // USPS Intelligent Mail Package Barcode (20-26 digits starting with 92/93/94/95, or 420+ZIP+IMpb)
-  if (/^(9[2345]\d{19,24}|420\d{27,31}|[A-Z]{2}\d{9}US)$/i.test(num)) {
+  // USPS Intelligent Mail Package Barcode (20-26 digits starting with 91..95, or 420+ZIP+IMpb)
+  if (/^(9[12345]\d{19,24}|420\d{27,35}|[A-Z]{2}\d{9}US)$/i.test(num)) {
     return 'USPS';
   }
 
-  // DHL eCommerce prefixes
-  if (/^(GM\d{14,20}|LX\d{9}[A-Z]{2}|420\d{22,26})$/i.test(num)) {
+  // DHL eCommerce / Express prefixes
+  if (/^(GM\d{14,20}|LX\d{9}[A-Z]{2}|JD\d{18}|420\d{22,26})$/i.test(num)) {
     return 'DHL';
   }
 
-  // FedEx: 12, 15, or 20 digits (not matched by USPS 92/93/94/95 rule above)
-  if (/^(\d{12}|\d{15}|\d{20})$/.test(num)) {
+  // FedEx: 12, 15, or 20 digits, or raw 22/32/34-digit FedEx 1D / Ground 96 barcode
+  if (/^(\d{12}|\d{15}|\d{20}|96\d{20}|96\d{30}|\d{34})$/.test(num) && !num.startsWith('420')) {
     return 'FedEx';
   }
 
@@ -75,14 +75,33 @@ export function detectCarrier(trackingNumber: string, trackingUrl?: string): str
     return 'OnTrac';
   }
 
+  // LaserShip: 1LS + alphanumeric
+  if (/^1LS[A-Z0-9]{12,18}$/i.test(num)) {
+    return 'LaserShip';
+  }
+
   return '';
 }
 
-function synthesizeTrackingUrl(carrier: string, trackingNumber: string): string | null {
-  const num = cleanPlaceholder(trackingNumber).replace(/\s+/g, '');
-  if (!num) return null;
+function normalizeTrackNumForUrl(carrier: string, num: string): string {
+  if (carrier === 'USPS' && /^420\d{25,35}$/.test(num)) {
+    const after9 = num.slice(12);
+    const after5 = num.slice(8);
+    if (/^9[1-5]\d{19,24}$/.test(after5)) return after5;
+    if (/^9[1-5]\d{19,24}$/.test(after9)) return after9;
+  }
+  if (carrier === 'FEDEX' && /^\d{34}$/.test(num) && !num.startsWith('420')) {
+    return num.slice(22);
+  }
+  return num;
+}
 
-  const normalizedCarrier = (carrier || detectCarrier(num)).toUpperCase();
+function synthesizeTrackingUrl(carrier: string, trackingNumber: string): string | null {
+  const rawNum = cleanPlaceholder(trackingNumber).replace(/\s+/g, '');
+  if (!rawNum) return null;
+
+  const normalizedCarrier = (carrier || detectCarrier(rawNum)).toUpperCase();
+  const num = normalizeTrackNumForUrl(normalizedCarrier, rawNum);
   const encoded = encodeURIComponent(num);
 
   switch (normalizedCarrier) {

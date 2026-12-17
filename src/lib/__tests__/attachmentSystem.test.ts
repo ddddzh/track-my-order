@@ -102,6 +102,8 @@ describe('Attachment functional tags & contextual auto-tagging', () => {
     }
     expect(getAttachmentTagLabel('delivery_proof', 'zh-CN')).toBe('正向送达截图');
     expect(getAttachmentTagLabel('return_delivery_proof', 'zh-CN')).toBe('退货送达截图');
+    expect(getAttachmentTagLabel('return_carrier_receipt', 'en')).toBe('Return Drop-off');
+    expect(getAttachmentTagLabel('return_carrier_receipt', 'zh-CN')).toBe('退货寄出凭证');
   });
 
   it('auto-selects exact stage default tags for shipment & return transitions and forms', () => {
@@ -297,7 +299,7 @@ describe('Deterministic Google Drive folder & file naming', () => {
     });
 
     expect(qrFile).toBe('05_return-qr_R1_20261203_a1b2c3.webp');
-    expect(receiptFile).toBe('06_return-carrier-receipt_R1_20261204_d4e5f6.jpg');
+    expect(receiptFile).toBe('06_return-dropoff_R1_20261204_d4e5f6.jpg');
     expect(labelPdf).toBe('05_return-label_R2_20261204_998877.pdf');
     expect(deliveryFile).toBe('03_delivery-proof_P2_20261201_112233.webp');
     expect(deliveryFile < qrFile && qrFile < receiptFile).toBe(true);
@@ -426,7 +428,7 @@ describe('Schema round-trip & memory workspaceService attachment CRUD', () => {
     );
     expect(updated.category).toBe('return_carrier_receipt');
     expect(updated.notes).toBe('UPS Receipt #412');
-    expect(updated.file_name).toMatch(/^06_return-carrier-receipt_R1_\d{8}_[a-z0-9]+\.png$/);
+    expect(updated.file_name).toMatch(/^06_return-dropoff_R1_\d{8}_[a-z0-9]+\.png$/);
 
     // Re-parenting preserves attachment under parent order when return is deleted
     const reparented = await persistReparentAttachmentsToOrder(ws, [updated]);

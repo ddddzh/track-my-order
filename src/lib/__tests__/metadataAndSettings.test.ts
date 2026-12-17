@@ -1250,6 +1250,27 @@ describe('Settings EntitiesManagerPanel (EMD1 / EMM1 / RC2) & SettingsView Integ
     expect(betaHtml).toContain('data-settings-entities-entry="true"');
     expect(betaHtml).not.toContain('data-testid="entities-manager-panel"');
   });
+
+  it('displays the current package.json app version in the Settings About section for both en and zh-CN', () => {
+    const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    const snap = buildRichSnapshot();
+    seedStore(snap);
+
+    const enHtml = renderToStaticMarkup(createElement(SettingsView));
+    expect(enHtml).toContain('data-settings-about-section="true"');
+    expect(enHtml).toContain('data-settings-app-version="true"');
+    expect(enHtml).toContain('App Version');
+    expect(enHtml).toContain(`v${pkg.version}`);
+    expect(EMOJI_RE.test(enHtml)).toBe(false);
+
+    useI18nStore.getState().setLocale('zh-CN');
+    const zhHtml = renderToStaticMarkup(createElement(SettingsView));
+    expect(zhHtml).toContain('关于');
+    expect(zhHtml).toContain('应用版本');
+    expect(zhHtml).toContain(`v${pkg.version}`);
+  });
 });
 
 describe('StatsPanel Canonical Entity ID Aggregation', () => {

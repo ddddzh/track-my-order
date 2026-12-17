@@ -2,6 +2,7 @@ import type { ItemRecord, ShipmentRecord } from '../../types/domain';
 import { getDefaultTagForShipmentStatus } from '../../lib/attachmentTags';
 import { SheetModal } from '../ui/SheetModal';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
+import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
   ShipmentItemPoolSection,
   ShipmentLogisticsSection,
@@ -148,6 +149,13 @@ export function ShipmentFormSheet({
             }
             selectedQuickTag={status === 'delivered' ? deliveredTagMode : undefined}
             onSelectQuickTag={status === 'delivered' ? setDeliveredTagMode : undefined}
+            trackingAutoDetect={buildTrackingAutoDetect({
+              enabled: !committedShipmentId,
+              trackingNumber,
+              trackingUrl,
+              onTrackingNumberChange: handleTrackingNumberChange,
+              onTrackingUrlChange: handleTrackingUrlChange,
+            })}
             allowPdf
             disabled={!canEdit || Boolean(busyMessage)}
             testId="shipment-form-attachments"

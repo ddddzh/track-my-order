@@ -1,5 +1,16 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function readPackageVersion(): string {
+  const raw = readFileSync(new URL('./package.json', import.meta.url), 'utf8');
+  const parsed = JSON.parse(raw) as { version?: unknown };
+  return typeof parsed.version === 'string' && parsed.version.trim()
+    ? parsed.version.trim()
+    : '0.0.0';
+}
+
+const APP_VERSION = readPackageVersion();
 
 /**
  * Injects a zero-runtime-overhead `<meta name="trackmyorder-precache-assets" ...>` manifest of all
@@ -30,6 +41,9 @@ function swBuildAssetsManifestPlugin(): Plugin {
 // Use relative base so builds work cleanly on any GitHub Pages repository subpath
 export default defineConfig({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   plugins: [react(), swBuildAssetsManifestPlugin()],
   build: {
     rollupOptions: {

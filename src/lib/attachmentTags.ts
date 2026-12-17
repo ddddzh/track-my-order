@@ -131,7 +131,7 @@ const ATTACHMENT_TAG_META: Record<CanonicalAttachmentTag, AttachmentTagMeta> = {
   return_carrier_receipt: {
     tag: 'return_carrier_receipt',
     stageOrder: '06',
-    fileSlug: 'return-carrier-receipt',
+    fileSlug: 'return-dropoff',
     group: 'return',
     isImportant: true,
     defaultTargetType: 'return',

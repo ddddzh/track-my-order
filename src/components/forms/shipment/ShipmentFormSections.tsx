@@ -10,6 +10,7 @@ import {
   MetadataCombobox,
   type CarrierFieldState,
 } from '../../ui/MetadataCombobox';
+import { TrackingBarcodeScanButton } from '../../ui/TrackingBarcodeScanButton';
 
 interface ShipmentLogisticsSectionProps {
   canEdit: boolean;
@@ -64,16 +65,28 @@ export function ShipmentLogisticsSection({
       </h3>
       <div className="ios-card divide-y divide-black/[0.07] overflow-visible">
         <div className="p-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <label className="text-[12px] font-medium text-[#8E8E93]">
               {f.trackingNumberLabel}
             </label>
-            {detectedFromTracking && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                <Truck className="h-3 w-3" aria-hidden="true" />
-                {fmt(f.autoCarrier, { carrier: detectedFromTracking })}
-              </span>
-            )}
+            <div className="flex items-center gap-1.5">
+              {detectedFromTracking && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
+                  <Truck className="h-3 w-3" aria-hidden="true" />
+                  {fmt(f.autoCarrier, { carrier: detectedFromTracking })}
+                </span>
+              )}
+              <TrackingBarcodeScanButton
+                disabled={!canEdit}
+                testId="shipment-form-scan-barcode-btn"
+                onDetected={(res) => {
+                  onTrackingNumberChange(res.trackingNumber);
+                  if (!trackingUrl.trim() && res.trackingUrl) {
+                    onTrackingUrlChange(res.trackingUrl);
+                  }
+                }}
+              />
+            </div>
           </div>
           <input
             type="text"

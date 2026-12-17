@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronRight,
   Globe,
+  Info,
   KeyRound,
   Smartphone,
   Table2,
@@ -264,6 +265,32 @@ function SettingsLanguageToolsAndPwaSections({
   );
 }
 
+const APP_VERSION =
+  typeof __APP_VERSION__ === 'string' && __APP_VERSION__.trim() ? __APP_VERSION__.trim() : 'dev';
+
+function SettingsAboutSection() {
+  const { dict } = useI18n();
+  return (
+    <section data-settings-about-section="true">
+      <h2 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+        {dict.settings.secAbout}
+      </h2>
+      <div className="ios-card flex items-center justify-between gap-3 px-4 py-3">
+        <span className="flex items-center gap-2.5 text-[14px] font-medium text-[#1C1C1E]">
+          <Info className="h-4 w-4 text-[#8E8E93]" aria-hidden="true" />
+          <span>{dict.settings.versionLabel}</span>
+        </span>
+        <span
+          data-settings-app-version="true"
+          className="font-mono text-[13px] font-medium tabular-nums text-[#6E6E73]"
+        >
+          v{APP_VERSION}
+        </span>
+      </div>
+    </section>
+  );
+}
+
 export function SettingsView({
   initialSubPage,
   initialEntitiesCategory,
@@ -374,6 +401,8 @@ export function SettingsView({
           onSetStaySignedIn={setStaySignedIn}
         />
       )}
+
+      <SettingsAboutSection />
 
       {infoOpen && (
         <WorkspaceInfoModal workspace={activeWorkspace} onClose={() => setInfoOpen(false)} />

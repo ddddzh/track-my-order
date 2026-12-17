@@ -349,7 +349,7 @@ export const en = {
     exampleImageNote: 'Compressed product thumbnail shared across L / XL / XL Tall',
     exampleOrderFolderNote: 'Auto-created per order on first attachment upload',
     examplePdfNote: 'Original return label PDF',
-    exampleReceiptNote: 'Compressed full-color drop-off receipt (WebP)',
+    exampleReceiptNote: 'Compressed full-color return drop-off photo / receipt (WebP)',
   },
 
   accessBlocked: {
@@ -828,6 +828,8 @@ export const en = {
     staySignedInTitle: 'Keep signed in (Auto-reconnect)',
     staySignedInDesc: 'Saves session across browser restarts and automatically renews after Google’s 1-hour OAuth token limit.',
     signOut: 'Sign Out',
+    secAbout: 'About',
+    versionLabel: 'App Version',
   },
 
   stats: {
@@ -1082,7 +1084,7 @@ export const en = {
       received_photo: 'Unboxing / Condition',
       return_qr: 'Return Drop-off QR',
       return_label: 'Return Label',
-      return_carrier_receipt: 'Carrier Drop-off Receipt',
+      return_carrier_receipt: 'Return Drop-off',
       return_store_receipt: 'In-Store Return Receipt',
       return_delivery_proof: 'Return Delivery Proof',
       return_completed: 'Return Completed',
@@ -1108,6 +1110,9 @@ export const en = {
     pickOrPasteHint: 'Tap to add photo/screenshot · Paste (⌘V / Ctrl+V)',
     pickOrPastePdfHint: 'Tap to add image or PDF · Paste (⌘V / Ctrl+V)',
     addMoreBtn: '+ Add more',
+    saveOriginalBtn: 'Save Original',
+    saveOriginalDone: 'Saved',
+    saveOriginalTitle: 'Save uncompressed original photo to Photos / device',
     compressingFiles: 'Compressing...',
     compressedBadge: '{orig} → {next}',
     originalBadge: '{size}',
@@ -1115,7 +1120,7 @@ export const en = {
     chooseTagMode: 'Tag as:',
     showQrQuickBtn: 'Show Return QR',
     viewReturnLabelBtn: 'Return Label',
-    carrierReceiptPill: 'Drop-off Receipt',
+    carrierReceiptPill: 'Return Drop-off',
     storeReceiptPill: 'Store Receipt',
     quickAddTagBtn: '+ {tag}',
     openDriveFolder: 'Drive Folder',
@@ -1146,6 +1151,25 @@ export const en = {
     parcelAttachmentsEmpty: 'No shipping screenshots or unboxing photos yet',
     returnAttachmentsTitle: 'Return Proofs & Codes ({count})',
     returnAttachmentsEmpty: 'No QR codes, receipts, or screenshots attached yet',
+  },
+
+  barcodeScanner: {
+    scanBtn: 'Scan',
+    scanBtnTitle: 'Scan tracking barcode with camera or from an image',
+    sheetTitle: 'Scan Tracking Barcode',
+    sheetSubtitle: 'Reads tracking # only — does not upload images',
+    startingCamera: 'Starting camera...',
+    viewfinderHint: 'Center the shipping label barcode (~15–25 cm away)',
+    cameraUnavailable:
+      'Live camera unavailable or permission declined — use "Scan from Image" below.',
+    scanFromImageBtn: 'Scan from Image / Photo',
+    scanningImage: 'Reading barcode...',
+    noBarcodeInImage:
+      'No valid shipping barcode found in that image. Try a clearer close-up of the barcode.',
+    pasteHint: 'Tip: You can also paste a label screenshot (⌘V / Ctrl+V)',
+    autoDetectedFromUpload: 'Barcode detected: {carrier} · {tracking}',
+    autoDetectSuggested: 'Found barcode: {carrier} · {tracking}',
+    applyDetectedBtn: 'Apply',
   },
 
   sync: {
