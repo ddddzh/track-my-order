@@ -27,53 +27,12 @@ import {
   type SpreadsheetMetaResponse,
 } from './sheetsTransport';
 
-function buildFrozenRowRequest(sheetId: number): unknown {
-  return {
-    updateSheetProperties: {
-      properties: {
-        sheetId,
-        gridProperties: { frozenRowCount: 1 },
-      },
-      fields: 'gridProperties.frozenRowCount',
-    },
-  };
-}
-
-function buildHeaderStyleRepeatCellRequest(
-  sheetId: number,
-  startColumnIndex: number,
-  endColumnIndex: number,
-): unknown {
-  return {
-    repeatCell: {
-      range: {
-        sheetId,
-        startRowIndex: 0,
-        endRowIndex: 1,
-        startColumnIndex,
-        endColumnIndex,
-      },
-      cell: {
-        userEnteredFormat: {
-          backgroundColor: { red: 0.06, green: 0.09, blue: 0.16 },
-          textFormat: {
-            foregroundColor: { red: 1, green: 1, blue: 1 },
-            bold: true,
-            fontSize: 10,
-          },
-        },
-      },
-      fields: 'userEnteredFormat(backgroundColor,textFormat)',
-    },
-  };
-}
-
 function buildPlainTextColumnRequest(sheetId: number, colIdx: number): unknown {
   return {
     repeatCell: {
       range: {
         sheetId,
-        startRowIndex: 1,
+        startRowIndex: 0,
         startColumnIndex: colIdx,
         endColumnIndex: colIdx + 1,
       },
@@ -89,10 +48,7 @@ function buildPlainTextColumnRequest(sheetId: number, colIdx: number): unknown {
 
 function buildTabFormatRequests(sheetId: number, tab: AnySheetTabName): unknown[] {
   const headers = SHEET_HEADERS[tab];
-  const requests: unknown[] = [
-    buildFrozenRowRequest(sheetId),
-    buildHeaderStyleRepeatCellRequest(sheetId, 0, headers.length),
-  ];
+  const requests: unknown[] = [];
 
   for (const colName of PLAIN_TEXT_COLUMNS[tab] ?? []) {
     const colIdx = headers.indexOf(colName);
@@ -203,10 +159,6 @@ export async function ensureTrailingSchemaColumns(
         });
       }
 
-      formatRequests.push(
-        buildHeaderStyleRepeatCellRequest(sheetMeta.sheetId, startAppendIdx, nextRow.length),
-      );
-
       const plainTextSet = new Set(PLAIN_TEXT_COLUMNS[tab] ?? []);
       missing.forEach((colName, offset) => {
         if (plainTextSet.has(colName)) {
@@ -241,8 +193,8 @@ export async function ensureTrailingSchemaColumns(
 /**
  * Initializes all 7 Track My Order v2.0 worksheets inside a newly created or uninitialized Google Sheet:
  * 1. Creates any missing tabs (and deletes default "Sheet1" / "工作表1" if empty & unused).
- * 2. Freezes row 1, styles bold dark slate headers, and applies Plain Text ('@') numberFormat
- *    on order_number / tracking_number / ID / card_last_digits columns.
+ * 2. Preserves Google Sheets' native default visual appearance (no custom colors, fonts, or frozen rows)
+ *    and applies only Plain Text ('@') numberFormat on order_number / tracking_number / ID / card_last_digits columns.
  * 3. Writes headers (and `_Meta` rows ONLY when `_Meta` is newly created or empty) using `valueInputOption=RAW`.
  */
 export async function initializeDatabaseSpreadsheet(
@@ -270,7 +222,6 @@ export async function initializeDatabaseSpreadsheet(
           properties: {
             title: tab,
             gridProperties: {
-              frozenRowCount: 1,
               columnCount: Math.max(SHEET_HEADERS[tab].length, 4),
             },
           },
@@ -298,7 +249,7 @@ export async function initializeDatabaseSpreadsheet(
     }
   }
 
-  // Step 2: Format headers, freeze row 1, enforce Plain Text ('@') on sensitive string columns, remove default Sheet1
+  // Step 2: Enforce Plain Text ('@') data type on sensitive string columns and remove default Sheet1
   const formatRequests: unknown[] = [];
   for (const tab of ALL_SHEET_TABS) {
     const sheetId = sheetIdByTitle.get(tab);
