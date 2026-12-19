@@ -448,18 +448,30 @@ describe('Schema v2.0 Google Sheets initialization, open safety, custom columns 
       'updated_at',
     ]);
 
-    // Entities Plain Text ('@') formatting applied to entity_id (col 0) and card_last_digits (col 12)
+    // Entities Plain Text ('@') formatting applied across full columns (startRowIndex: 0)
+    // with strictly zero visual styling (backgroundColor/textFormat) or frozenRowCount overrides
     const entitiesSheetId = api.sheetMap.get('Entities')!.sheetId;
-    const textFormatCols = api.calls
+    const allBatchRequests = api.calls
       .filter((c) => c.method === 'POST' && c.url.includes(':batchUpdate') && !c.url.includes('/values:'))
-      .flatMap((c) => (c.body as { requests: any[] })?.requests ?? [])
+      .flatMap((c) => (c.body as { requests: any[] })?.requests ?? []);
+    const textFormatCols = allBatchRequests
       .filter(
         (req) =>
           req.repeatCell?.range?.sheetId === entitiesSheetId &&
+          req.repeatCell?.range?.startRowIndex === 0 &&
           req.repeatCell?.cell?.userEnteredFormat?.numberFormat?.type === 'TEXT',
       )
       .map((req) => req.repeatCell.range.startColumnIndex);
     expect(textFormatCols).toEqual([0, 12]);
+    expect(
+      allBatchRequests.some(
+        (req) =>
+          req.repeatCell?.cell?.userEnteredFormat?.backgroundColor !== undefined ||
+          req.repeatCell?.cell?.userEnteredFormat?.textFormat !== undefined ||
+          req.addSheet?.properties?.gridProperties?.frozenRowCount !== undefined ||
+          req.updateSheetProperties?.properties?.gridProperties?.frozenRowCount !== undefined,
+      ),
+    ).toBe(false);
   });
 
   it('B2: opens legacy 6-tab spreadsheets (missing Entities tab) in safe read-only mode with ZERO writes and no HTTP 400', async () => {
@@ -502,8 +514,19 @@ describe('Schema v2.0 Google Sheets initialization, open safety, custom columns 
     expect(snapshot.schemaMigrationStatus?.status).toBe('ok');
     expect(snapshot.meta.schema_version).toBe('2.0');
 
-    // Entities header expanded from 8 cols to 14 cols
+    // Entities header expanded from 8 cols to 14 cols with zero visual formatting requests
     expect(api.sheetMap.get('Entities')!.rows[0]).toEqual([...SHEET_HEADERS.Entities]);
+    const migrationRequests = api.calls
+      .filter((c) => c.method === 'POST' && c.url.includes(':batchUpdate') && !c.url.includes('/values:'))
+      .flatMap((c) => (c.body as { requests: any[] })?.requests ?? []);
+    expect(
+      migrationRequests.some(
+        (req) =>
+          req.repeatCell?.cell?.userEnteredFormat?.backgroundColor !== undefined ||
+          req.repeatCell?.cell?.userEnteredFormat?.textFormat !== undefined ||
+          req.updateSheetProperties?.properties?.gridProperties?.frozenRowCount !== undefined,
+      ),
+    ).toBe(false);
 
     // Legacy array rows physically deleted from _Meta while preserving folder IDs
     const metaKv = new Map(
