@@ -38,6 +38,12 @@ export { isPendingQueuedAttachment };
 const initialBoot = computeFrame0BootState();
 
 export const useAppStore = create<AppState>((rawSet, get) => {
+  const hasNewToast = (patch: Partial<AppState>): boolean =>
+    'toastMessage' in patch &&
+    typeof patch.toastMessage === 'string' &&
+    patch.toastMessage.trim().length > 0 &&
+    !('toastSeq' in patch);
+
   const set: StoreSet = (partial) => {
     if (typeof partial === 'function') {
       rawSet((state) => {
@@ -45,12 +51,16 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         if ('baseSnapshot' in next) {
           storeRuntime.baseSnapshotVersion += 1;
         }
-        return next;
+        return hasNewToast(next) ? { ...next, toastSeq: state.toastSeq + 1 } : next;
       });
       return;
     }
     if ('baseSnapshot' in partial) {
       storeRuntime.baseSnapshotVersion += 1;
+    }
+    if (hasNewToast(partial)) {
+      rawSet((state) => ({ ...partial, toastSeq: state.toastSeq + 1 }));
+      return;
     }
     rawSet(partial);
   };
@@ -106,6 +116,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     errorMessage: null,
     toastMessage: null,
     toastAction: null,
+    toastSeq: 0,
 
     setActiveTab: (tab) => {
       const normalized: ActiveTab = tab === 'refunds' ? 'inbox' : tab;

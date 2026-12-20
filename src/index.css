@@ -51,6 +51,10 @@
   padding-top: env(safe-area-inset-top, 0px);
 }
 
+.pt-notification-safe {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 12px);
+}
+
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -93,6 +97,73 @@
 
 .animate-sheet-up {
   animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Global top floating notifications: iOS spring slide-in + unified upward slide-out */
+@keyframes notificationSpringIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, calc(-100% - 22px), 0) scale(0.94);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, 3px, 0) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes notificationSlideOutUp {
+  0% {
+    opacity: var(--notification-exit-opacity, 1);
+    transform: translate3d(0, var(--notification-exit-y, 0px), 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, calc(-100% - 24px), 0) scale(0.98);
+  }
+}
+
+@keyframes notificationFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes notificationFadeOut {
+  from {
+    opacity: var(--notification-exit-opacity, 1);
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.animate-notification-in {
+  animation: notificationSpringIn 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-notification-out {
+  animation: notificationSlideOutUp 205ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-notification-in {
+    animation: notificationFadeIn 160ms ease-out both;
+    will-change: opacity;
+  }
+
+  .animate-notification-out {
+    animation: notificationFadeOut 150ms ease-in both;
+    will-change: opacity;
+  }
 }
 
 .scrollbar-none::-webkit-scrollbar {

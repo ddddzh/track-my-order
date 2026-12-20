@@ -137,9 +137,8 @@ function buildUploadFeedbackMessages(params: {
   queuedCount: number;
   finalFailures: ReadonlyArray<{ fileName: string; reason: string }>;
   silentSuccessToast: boolean;
-  currentToast: string | null;
-}): { toastMessage: string | null; errorMessage: string | null } {
-  const { uploaded, queuedCount, finalFailures, silentSuccessToast, currentToast } = params;
+}): { toastMessage?: string | null; errorMessage?: string | null } {
+  const { uploaded, queuedCount, finalFailures, silentSuccessToast } = params;
   const failureDetail = finalFailures.map((f) => `${f.fileName}: ${f.reason}`).join(' · ');
 
   if (finalFailures.length > 0) {
@@ -174,7 +173,7 @@ function buildUploadFeedbackMessages(params: {
     };
   }
 
-  return { toastMessage: currentToast, errorMessage: null };
+  return {};
 }
 
 export function createAttachmentsCrudSlice(
@@ -379,14 +378,17 @@ export function createAttachmentsCrudSlice(
             queuedCount,
             finalFailures,
             silentSuccessToast: Boolean(options?.silentSuccessToast),
-            currentToast: get().toastMessage,
           });
 
-          set({
-            toastMessage: feedback.toastMessage,
-            toastAction: null,
+          const feedbackPatch: Partial<AppState> = {
+            ...(feedback.toastMessage !== undefined
+              ? { toastMessage: feedback.toastMessage, toastAction: null }
+              : {}),
             ...(feedback.errorMessage ? { errorMessage: feedback.errorMessage } : {}),
-          });
+          };
+          if (Object.keys(feedbackPatch).length > 0) {
+            set(feedbackPatch);
+          }
           return {
             uploaded: uploadOut.uploaded,
             uploadedDraftIds: allPrunableDraftIds,
