@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { createElement } from 'react';
@@ -284,6 +284,64 @@ describe('Service Worker Code-Split Precache, Offline Lazy Loading & Rolling Dep
     expect(bucketAfterG2.has(`${scopeUrl}assets/ShareWorkspaceModal-g1.js`)).toBe(false);
     expect(bucketAfterG2.has(`${scopeUrl}assets/ShareWorkspaceModal-g2.js`)).toBe(true);
     expect(bucketAfterG2.has(`${scopeUrl}assets/ShareWorkspaceModal-g3.js`)).toBe(true);
+  });
+
+  it('keeps dynamic SW manifest icons in sync with public/manifest.json, verifies on-disk assets, and caches PNG/SVG shell icons offline', async () => {
+    const scopeUrl = 'https://ddddzh.github.io/track-my-order/';
+    let isOffline = false;
+    const harness = createServiceWorkerHarness({
+      scopeUrl,
+      fetchImpl: async (req) => {
+        if (isOffline) {
+          throw new TypeError('Failed to fetch (offline)');
+        }
+        return new Response('icon-bytes', {
+          status: 200,
+          headers: { 'Content-Type': req.url.endsWith('.svg') ? 'image/svg+xml' : 'image/png' },
+        });
+      },
+    });
+
+    const staticManifest = JSON.parse(
+      readFileSync(resolve(REPO_ROOT, 'public/manifest.json'), 'utf8'),
+    ) as {
+      icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+    };
+    const indexHtml = readFileSync(resolve(REPO_ROOT, 'index.html'), 'utf8');
+
+    // Every icon declared in public/manifest.json must exist in public/
+    for (const icon of staticManifest.icons) {
+      const fileName = icon.src.replace(/^\.\//, '');
+      expect(existsSync(resolve(REPO_ROOT, 'public', fileName))).toBe(true);
+    }
+
+    // iOS Safari requires PNG apple-touch-icon (not SVG) and file must exist in public/
+    expect(indexHtml).toContain('href="./apple-touch-icon.png"');
+    expect(existsSync(resolve(REPO_ROOT, 'public/apple-touch-icon.png'))).toBe(true);
+    expect(existsSync(resolve(REPO_ROOT, 'public/favicon-32.png'))).toBe(true);
+
+    // Dynamic manifest served by SW must mirror public/manifest.json icon entries
+    const dynamicRes = await harness.dispatchFetch(
+      new Request(`${scopeUrl}manifest.json?open=tok123&name=Family`),
+    );
+    expect(dynamicRes?.status).toBe(200);
+    const dynamicManifest = (await dynamicRes!.json()) as {
+      icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+    };
+    expect(dynamicManifest.icons).toEqual(
+      staticManifest.icons.map((icon) => ({
+        ...icon,
+        src: new URL(icon.src, scopeUrl).href,
+      })),
+    );
+
+    // Static PNG shell icon is cached via SWR and served cleanly offline
+    const onlinePng = await harness.dispatchFetch(new Request(`${scopeUrl}icon-192.png`));
+    expect(onlinePng?.status).toBe(200);
+    isOffline = true;
+    const offlinePng = await harness.dispatchFetch(new Request(`${scopeUrl}icon-192.png`));
+    expect(offlinePng?.status).toBe(200);
+    expect(await offlinePng?.text()).toBe('icon-bytes');
   });
 });
 

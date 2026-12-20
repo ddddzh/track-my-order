@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  CheckCircle2,
   Link2,
   LogIn,
   LogOut,
@@ -11,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { GoogleUserProfile } from '../../../types/domain';
 import { useI18n } from '../../../i18n';
+import { AppBrandIcon } from '../../ui/AppBrandIcon';
 
 export function ConnectBrandHeader() {
   const { locale, dict, setLocale } = useI18n();
@@ -45,8 +45,8 @@ export function ConnectBrandHeader() {
       </div>
 
       <div className="text-center">
-        <div className="mx-auto flex h-15 w-15 items-center justify-center rounded-[18px] bg-[#007AFF] p-3.5 text-white shadow-lg shadow-[#007AFF]/20">
-          <CheckCircle2 className="h-8 w-8" />
+        <div className="mx-auto h-15 w-15 overflow-hidden rounded-[18px] shadow-lg shadow-[#FF7066]/25 ring-1 ring-black/[0.06]">
+          <AppBrandIcon className="h-full w-full" />
         </div>
         <h1 className="mt-4 text-[26px] font-bold tracking-tight text-[#1C1C1E]">
           {dict.app.name}

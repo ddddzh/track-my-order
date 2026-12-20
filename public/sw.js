@@ -66,7 +66,10 @@ function buildSameOriginManifestResponse(requestUrl) {
   const rawName = (requestUrl.searchParams.get('name') || '').trim().slice(0, 64);
 
   const startUrl = validOpen ? scopeHref + '#/open/' + validOpen : scopeHref;
-  const iconUrl = new URL('./favicon.svg', scopeHref).href;
+  const icon192Url = new URL('./icon-192.png', scopeHref).href;
+  const icon512Url = new URL('./icon-512.png', scopeHref).href;
+  const iconMaskableUrl = new URL('./icon-maskable-512.png', scopeHref).href;
+  const iconSvgUrl = new URL('./favicon.svg', scopeHref).href;
 
   // Keep static fields (`description`, `background_color`, `theme_color`, `icons`) in sync with `public/manifest.json`.
   const manifest = {
@@ -82,10 +85,28 @@ function buildSameOriginManifestResponse(requestUrl) {
     theme_color: '#F2F2F7',
     icons: [
       {
-        src: iconUrl,
+        src: icon192Url,
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: icon512Url,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: iconMaskableUrl,
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+      {
+        src: iconSvgUrl,
         sizes: 'any',
         type: 'image/svg+xml',
-        purpose: 'any maskable',
+        purpose: 'any',
       },
     ],
   };
@@ -272,8 +293,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Static shell icons (`.svg`): Stale-While-Revalidate
-  if (url.pathname.endsWith('.svg')) {
+  // 4. Static shell icons (`.svg` and `.png`): Stale-While-Revalidate
+  if (url.pathname.endsWith('.svg') || url.pathname.endsWith('.png')) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);

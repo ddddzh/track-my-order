@@ -1,8 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#0F172A"/>
-  <path d="M18 24.5L32 17L46 24.5V39.5L32 47L18 39.5V24.5Z" stroke="#38BDF8" stroke-width="3.2" stroke-linejoin="round"/>
-  <path d="M18 24.5L32 32L46 24.5" stroke="#38BDF8" stroke-width="3.2" stroke-linejoin="round"/>
-  <path d="M32 32V47" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round"/>
-  <circle cx="46" cy="46" r="10" fill="#10B981"/>
-  <path d="M41.8 46L44.8 49L50.5 43.3" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <clipPath id="tmo-clip">
+      <rect width="512" height="512" rx="114"/>
+    </clipPath>
+    <linearGradient id="tmo-bg" x1="56" y1="24" x2="456" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFC59C"/>
+      <stop offset="52%" stop-color="#FF9678"/>
+      <stop offset="100%" stop-color="#FF7066"/>
+    </linearGradient>
+    <radialGradient id="tmo-glow" cx="150" cy="100" r="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF3E2" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#FF9678" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="tmo-sh" x="76" y="72" width="360" height="398" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="14" flood-color="#A8382B" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#tmo-clip)">
+    <rect width="512" height="512" fill="url(#tmo-bg)"/>
+    <rect width="512" height="512" fill="url(#tmo-glow)"/>
+
+    <!-- Playful floating star & dot -->
+    <path d="M408 134 L414 118 L420 134 L436 140 L420 146 L414 162 L408 146 L392 140 Z" fill="#FFF8D9"/>
+    <circle cx="96" cy="364" r="12" fill="#FFF2E2" fill-opacity="0.85"/>
+
+    <!-- Gently tilted cute scalloped order receipt -->
+    <g transform="translate(0, 6) rotate(-4 256 260)" filter="url(#tmo-sh)">
+      <path d="M162 114 H350 C374 114 392 132 392 156 V368 A34 22 0 0 1 324 368 A34 22 0 0 1 256 368 A34 22 0 0 1 188 368 A34 22 0 0 1 120 368 V156 C120 132 138 114 162 114 Z" fill="#FFFDF7" stroke="#5E3321" stroke-width="15" stroke-linejoin="round"/>
+
+      <!-- Sunny Yellow Top Binder Clip -->
+      <rect x="200" y="88" width="112" height="48" rx="24" fill="#FFCA4B" stroke="#5E3321" stroke-width="14"/>
+      <path d="M222 102 H240" stroke="#FFF4C2" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="256" cy="112" r="9" fill="#FFFDF7"/>
+
+      <!-- Row 1: Checked-off order -->
+      <circle cx="176" cy="192" r="24" fill="#4CD489" stroke="#5E3321" stroke-width="10"/>
+      <path d="M166 192.5 L173 199.5 L187 184.5" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="220" y="179" width="128" height="26" rx="13" fill="#5E3321"/>
+
+      <!-- Row 2: Active warm-orange tracking -->
+      <circle cx="176" cy="258" r="24" fill="#FFAD42" stroke="#5E3321" stroke-width="10"/>
+      <circle cx="176" cy="258" r="8" fill="#FFFDF7"/>
+      <rect x="220" y="245" width="98" height="26" rx="13" fill="#FF8C61"/>
+
+      <!-- Cute shy smiling face -->
+      <ellipse cx="204" cy="332" rx="17" ry="10" fill="#FF8DA1" fill-opacity="0.65"/>
+      <ellipse cx="308" cy="332" rx="17" ry="10" fill="#FF8DA1" fill-opacity="0.65"/>
+      <circle cx="222" cy="318" r="10.5" fill="#5E3321"/>
+      <circle cx="218.5" cy="314.5" r="3.5" fill="#FFFFFF"/>
+      <circle cx="290" cy="318" r="10.5" fill="#5E3321"/>
+      <circle cx="286.5" cy="314.5" r="3.5" fill="#FFFFFF"/>
+      <path d="M244 326 C249 337 263 337 268 326" stroke="#5E3321" stroke-width="9" stroke-linecap="round"/>
+    </g>
+  </g>
 </svg>
