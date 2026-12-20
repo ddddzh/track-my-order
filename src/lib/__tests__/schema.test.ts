@@ -424,4 +424,21 @@ describe('Google Sheets Schema v2.0 & RAW serialization', () => {
     expect(snapshot.shipments[0].tracking_url).toBe('');
     expect(snapshot.returns[0].tracking_url).toBe('');
   });
+
+  it('deduplicates duplicate primary-key rows keeping the first physical row across domain tabs', () => {
+    const seed = createSeedDemoDatabase();
+    const ordFirst = { ...seed.orders[0], notes: 'first-row' };
+    const ordDup = { ...seed.orders[0], notes: 'duplicate-row' };
+    const { snapshot, rowIndexMap } = parseFullDatabaseRanges({
+      _Meta: serializeMetaToRows(seed.meta),
+      Orders: [
+        [...SHEET_HEADERS.Orders],
+        serializeOrderRow(ordFirst),
+        serializeOrderRow(ordDup),
+      ],
+    });
+    expect(snapshot.orders).toHaveLength(1);
+    expect(snapshot.orders[0].notes).toBe('first-row');
+    expect(rowIndexMap.Orders[ordFirst.order_id]).toBe(2);
+  });
 });

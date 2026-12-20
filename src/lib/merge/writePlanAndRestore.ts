@@ -149,8 +149,11 @@ export function mintRestoredRecordsWithFreshIds(
   const items: ItemRecord[] = validItems.map((i) => {
     const resolvedShipmentId = remapSurvivingOrMintedFk(i.shipment_id, shipmentIdMap, survivingShipments);
     const resolvedReturnId = remapSurvivingOrMintedFk(i.return_id, returnIdMap, survivingReturns);
-    const decision =
-      i.return_id && !resolvedReturnId && i.decision === 'return' ? 'undecided' : i.decision;
+    const decision = resolvedReturnId
+      ? 'return'
+      : i.return_id && i.decision === 'return'
+        ? 'undecided'
+        : i.decision;
 
     return {
       ...i,

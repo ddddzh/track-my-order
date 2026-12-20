@@ -194,7 +194,7 @@ function reconcileReturnDeletes(params: {
         localReturnsMap.set(returnId, baseRet);
         tables.items = tables.items.map((item) =>
           baseItemsById.get(item.item_id)?.return_id === returnId && item.return_id === ''
-            ? { ...item, return_id: returnId, decision: item.decision === 'undecided' ? 'return' : item.decision }
+            ? { ...item, return_id: returnId, decision: 'return' }
             : item,
         );
         tables.attachments = tables.attachments.map((att) => {

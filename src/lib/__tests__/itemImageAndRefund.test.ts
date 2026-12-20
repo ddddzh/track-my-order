@@ -164,6 +164,17 @@ describe('refundEstimator for partial returns & honest pending refund totals', (
     const suggestions = computeRefundSuggestions(order, items, [{ item: items[1], bindQty: 1 }]);
     expect(suggestions[0].amount).toBe(66); // $60 * 1.10 tax = $66.00
     expect(suggestions[1].amount).toBe(60); // raw unit price subtotal
+
+    // $0.00 promo gift item does not disable pro-rating, and bindQty: 0 bindings are ignored
+    const itemsWithFreeGift = [
+      ...items,
+      { ...db.items[0], item_id: 'gift', name: 'Free Sticker', quantity: 1, unit_price: 0 },
+    ];
+    const withGiftSuggestions = computeRefundSuggestions(order, itemsWithFreeGift, [
+      { item: items[0], bindQty: 0 },
+      { item: items[1], bindQty: 1 },
+    ]);
+    expect(withGiftSuggestions[0].amount).toBe(66);
   });
 
   it('summarizes pending refunds honestly when partial returns have unknown amounts', () => {

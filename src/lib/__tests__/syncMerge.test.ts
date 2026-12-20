@@ -680,4 +680,90 @@ describe('syncMerge 3-way domain-aware merge & idempotent write planner', () => 
       ),
     ).toBe(true);
   });
+
+  it('preserves decision=return on resurrected returns, propagates remote entity renames to offline-added records, and restores locally split items when parent item is remotely deleted', () => {
+    // 1. Resurrected return when local deleted return + changed item to keep, while remote advanced return
+    const base1 = makeBaseSnapshot();
+    base1.returns = [
+      makeReturn({ return_id: 'ret_res_1', order_id: 'ord_1', status: 'requested' }),
+    ];
+    base1.items[0] = { ...base1.items[0], decision: 'return', return_id: 'ret_res_1' };
+
+    const remote1 = cloneSnapshot(base1);
+    remote1.returns[0] = {
+      ...remote1.returns[0],
+      status: 'shipped',
+      updated_at: '2026-12-10T02:00:00.000Z',
+    };
+
+    const local1 = cloneSnapshot(base1);
+    local1.returns = [];
+    local1.items[0] = {
+      ...local1.items[0],
+      decision: 'keep',
+      return_id: '',
+      updated_at: '2026-12-10T01:30:00.000Z',
+    };
+
+    const res1 = mergeSnapshots3Way(base1, remote1, local1);
+    const resurrectedItem = res1.mergedSnapshot.items.find((i) => i.item_id === 'itm_1')!;
+    expect(res1.mergedSnapshot.returns.some((r) => r.return_id === 'ret_res_1')).toBe(true);
+    expect(resurrectedItem.return_id).toBe('ret_res_1');
+    expect(resurrectedItem.decision).toBe('return');
+
+    // 2. Remote entity rename propagates to newly offline-added order/shipment
+    const base2 = makeBaseSnapshot();
+    const remote2 = cloneSnapshot(base2);
+    remote2.entities = remote2.entities.map((e) =>
+      e.entity_id === 'ent_mer_nike'
+        ? {
+            ...e,
+            name: 'Nike US Official',
+            normalized_name: 'nike us official',
+            updated_at: '2026-12-10T02:00:00.000Z',
+          }
+        : e,
+    );
+    const local2 = cloneSnapshot(base2);
+    local2.orders.push(
+      makeOrder({
+        order_id: 'ord_new_offline',
+        merchant: 'Nike',
+        merchant_id: 'ent_mer_nike',
+      }),
+    );
+    const res2 = mergeSnapshots3Way(base2, remote2, local2);
+    expect(res2.mergedSnapshot.orders.find((o) => o.order_id === 'ord_new_offline')?.merchant).toBe(
+      'Nike US Official',
+    );
+
+    // 3. Locally split item whose parent item was remotely deleted emits restorePayload instead of silent data loss
+    const base3 = makeBaseSnapshot();
+    base3.items = [makeItem({ item_id: 'itm_parent', order_id: 'ord_1', quantity: 3 })];
+    const remote3 = cloneSnapshot(base3);
+    remote3.items = []; // Remotely deleted item (order survives)
+
+    const local3 = cloneSnapshot(base3);
+    const splitChild = makeItem({
+      item_id: 'itm_child_split',
+      order_id: 'ord_1',
+      quantity: 1,
+      decision: 'return',
+      notes: 'Too tight',
+    });
+    local3.items = [{ ...base3.items[0], quantity: 2 }, splitChild];
+    const res3 = mergeSnapshots3Way(base3, remote3, local3, {
+      splitLineage: { itm_child_split: 'itm_parent' },
+      pendingDriveOps: [],
+      pendingAttachmentCount: 0,
+    });
+    const dropNotice = res3.uxNotices.find(
+      (n) => n.kind === 'local_edit_dropped_by_remote_delete',
+    );
+    expect(dropNotice?.restorePayload?.items.map((i) => i.item_id)).toEqual([
+      'itm_parent',
+      'itm_child_split',
+    ]);
+    expect(res3.uxNotices.some((n) => n.kind === 'split_conflict_reverted')).toBe(false);
+  });
 });

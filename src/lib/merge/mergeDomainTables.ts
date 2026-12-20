@@ -36,6 +36,51 @@ function emitNotesMergedOnce(
   uxNotices.push({ kind: 'notes_merged', label });
 }
 
+function applyOrderEntityTuples(
+  order: OrderRecord,
+  finalizeEntityTuple: EntityTupleFinalizer,
+): OrderRecord {
+  const mTuple = finalizeEntityTuple(order.merchant, order.merchant_id);
+  const cTuple = finalizeEntityTuple(order.card, order.payment_card_id);
+  if (
+    mTuple.display === order.merchant &&
+    mTuple.id === (order.merchant_id ?? '') &&
+    cTuple.display === order.card &&
+    cTuple.id === (order.payment_card_id ?? '')
+  ) {
+    return order;
+  }
+  return {
+    ...order,
+    merchant: mTuple.display,
+    merchant_id: mTuple.id,
+    card: cTuple.display,
+    payment_card_id: cTuple.id,
+  };
+}
+
+function applyShipmentCarrierTuple(
+  shipment: ShipmentRecord,
+  finalizeEntityTuple: EntityTupleFinalizer,
+): ShipmentRecord {
+  const carTuple = finalizeEntityTuple(shipment.carrier, shipment.carrier_id);
+  if (carTuple.display === shipment.carrier && carTuple.id === (shipment.carrier_id ?? '')) {
+    return shipment;
+  }
+  return { ...shipment, carrier: carTuple.display, carrier_id: carTuple.id };
+}
+
+function applyReturnCarrierTuple(
+  ret: ReturnRecord,
+  finalizeEntityTuple: EntityTupleFinalizer,
+): ReturnRecord {
+  const carTuple = finalizeEntityTuple(ret.carrier, ret.carrier_id);
+  if (carTuple.display === ret.carrier && carTuple.id === (ret.carrier_id ?? '')) {
+    return ret;
+  }
+  return { ...ret, carrier: carTuple.display, carrier_id: carTuple.id };
+}
+
 export function mergeOrdersTable(params: {
   baseOrdersById: ReadonlyMap<string, OrderRecord>;
   remoteOrdersById: ReadonlyMap<string, OrderRecord>;
@@ -60,18 +105,24 @@ export function mergeOrdersTable(params: {
     const lO = finalLocalOrdersById.get(orderId);
 
     if (!bO) {
-      if (lO && !rO) mergedOrdersMap.set(orderId, lO);
-      else if (rO && !lO) mergedOrdersMap.set(orderId, rO);
+      if (lO && !rO) mergedOrdersMap.set(orderId, applyOrderEntityTuples(lO, finalizeEntityTuple));
+      else if (rO && !lO) mergedOrdersMap.set(orderId, applyOrderEntityTuples(rO, finalizeEntityTuple));
       else if (lO && rO) {
         const preferLocal = isNewerOrEqual(lO.updated_at, rO.updated_at);
         const notesRes = mergeNotesField('', rO.notes, lO.notes);
         emitNotesMergedOnce(notesRes.didConcatenate, rO.merchant || rO.order_number, flags, uxNotices);
         const folderId = mergeAdditiveStringField('', rO.attachments_folder_id, lO.attachments_folder_id, preferLocal);
-        mergedOrdersMap.set(orderId, {
-          ...(preferLocal ? lO : rO),
-          attachments_folder_id: folderId,
-          notes: notesRes.value,
-        });
+        mergedOrdersMap.set(
+          orderId,
+          applyOrderEntityTuples(
+            {
+              ...(preferLocal ? lO : rO),
+              attachments_folder_id: folderId,
+              notes: notesRes.value,
+            },
+            finalizeEntityTuple,
+          ),
+        );
       }
       continue;
     }
@@ -185,12 +236,15 @@ export function mergeShipmentsTable(params: {
     if (!params.survivingOrderIds.has(parentOrderId)) continue;
 
     if (!bS) {
-      if (lS && !rS) mergedShipmentsMap.set(shipmentId, lS);
-      else if (rS && !lS) mergedShipmentsMap.set(shipmentId, rS);
+      if (lS && !rS) mergedShipmentsMap.set(shipmentId, applyShipmentCarrierTuple(lS, finalizeEntityTuple));
+      else if (rS && !lS) mergedShipmentsMap.set(shipmentId, applyShipmentCarrierTuple(rS, finalizeEntityTuple));
       else if (lS && rS) {
         const preferLocal = isNewerOrEqual(lS.updated_at, rS.updated_at);
         const notesRes = mergeNotesField('', rS.notes, lS.notes);
-        mergedShipmentsMap.set(shipmentId, { ...(preferLocal ? lS : rS), notes: notesRes.value });
+        mergedShipmentsMap.set(
+          shipmentId,
+          applyShipmentCarrierTuple({ ...(preferLocal ? lS : rS), notes: notesRes.value }, finalizeEntityTuple),
+        );
       }
       continue;
     }
@@ -291,12 +345,19 @@ export function mergeReturnsTable(params: {
     if (!params.survivingOrderIds.has(parentOrderId)) continue;
 
     if (!bR) {
-      if (lR && !rR) mergedReturnsMap.set(returnId, normalizeReturnModeInvariants(lR));
-      else if (rR && !lR) mergedReturnsMap.set(returnId, normalizeReturnModeInvariants(rR));
-      else if (lR && rR) {
+      if (lR && !rR) {
+        mergedReturnsMap.set(returnId, normalizeReturnModeInvariants(applyReturnCarrierTuple(lR, finalizeEntityTuple)));
+      } else if (rR && !lR) {
+        mergedReturnsMap.set(returnId, normalizeReturnModeInvariants(applyReturnCarrierTuple(rR, finalizeEntityTuple)));
+      } else if (lR && rR) {
         const preferLocal = isNewerOrEqual(lR.updated_at, rR.updated_at);
         const notesRes = mergeNotesField('', rR.notes, lR.notes);
-        mergedReturnsMap.set(returnId, normalizeReturnModeInvariants({ ...(preferLocal ? lR : rR), notes: notesRes.value }));
+        mergedReturnsMap.set(
+          returnId,
+          normalizeReturnModeInvariants(
+            applyReturnCarrierTuple({ ...(preferLocal ? lR : rR), notes: notesRes.value }, finalizeEntityTuple),
+          ),
+        );
       }
       continue;
     }

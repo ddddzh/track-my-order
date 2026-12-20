@@ -146,7 +146,10 @@ export function hasLegacySixCoreTabs(meta: SpreadsheetMetaResponse): boolean {
 export async function fetchCoreTabHeaders(
   spreadsheetId: string,
 ): Promise<Record<CoreSheetTabName, string[]>> {
-  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
+  const params = new URLSearchParams({
+    valueRenderOption: 'UNFORMATTED_VALUE',
+    dateTimeRenderOption: 'FORMATTED_STRING',
+  });
   for (const tab of CORE_SHEET_TABS) {
     params.append('ranges', `${tab}!1:1`);
   }
@@ -240,7 +243,10 @@ export async function fetchLiveTabLayout(
   spreadsheetId: string,
   tab: DataTabName,
 ): Promise<LiveTabLayout> {
-  const params = new URLSearchParams({ valueRenderOption: 'UNFORMATTED_VALUE' });
+  const params = new URLSearchParams({
+    valueRenderOption: 'UNFORMATTED_VALUE',
+    dateTimeRenderOption: 'FORMATTED_STRING',
+  });
   params.append('ranges', `${tab}!1:1`);
   params.append('ranges', `${tab}!A:A`);
 
@@ -260,7 +266,7 @@ export async function fetchLiveTabLayout(
     const pkRes = await sheetsFetch<{ values?: unknown[][] }>(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(
         `${tab}!${pkColLetter}:${pkColLetter}`,
-      )}?valueRenderOption=UNFORMATTED_VALUE`,
+      )}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`,
     );
     pkColumnRows = pkRes.values ?? [];
   }

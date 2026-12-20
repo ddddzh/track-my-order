@@ -48,16 +48,36 @@ export function resolveSplitLineagePhaseC(params: {
     childrenByRootParent.set(rootId, list);
   }
 
+  const localItemsById = new Map(tables.items.map((i) => [i.item_id, i]));
   const droppedSplitChildIds = new Set<string>();
   const revertedSplitParentIds = new Set<string>();
+  const remotelyDeletedSplitParentIds = new Set<string>();
 
   for (const [rootParentId, childIds] of childrenByRootParent.entries()) {
     const bParent = baseItemsById.get(rootParentId);
     const rParent = remoteItemsById.get(rootParentId);
     if (!bParent) continue;
 
+    if (!rParent) {
+      for (const cid of childIds) droppedSplitChildIds.add(cid);
+      const localParent = localItemsById.get(rootParentId);
+      const localChildren = childIds
+        .map((cid) => localItemsById.get(cid))
+        .filter((i): i is ItemRecord => Boolean(i));
+      // Only emit item-level restore when parent Order was not already remotely deleted in Phase B
+      if (localParent || localChildren.length > 0) {
+        remotelyDeletedSplitParentIds.add(rootParentId);
+        const splitFamilyItems = [...(localParent ? [localParent] : []), ...localChildren];
+        params.uxNotices.push({
+          kind: 'local_edit_dropped_by_remote_delete',
+          label: localParent?.name || bParent.name,
+          restorePayload: { orders: [], items: splitFamilyItems, shipments: [], returns: [] },
+        });
+      }
+      continue;
+    }
+
     const remoteTouchedSplitCriticalFields =
-      !rParent ||
       rParent.quantity !== bParent.quantity ||
       rParent.shipment_id !== bParent.shipment_id ||
       rParent.return_id !== bParent.return_id ||
@@ -69,9 +89,12 @@ export function resolveSplitLineagePhaseC(params: {
     }
   }
 
-  if (revertedSplitParentIds.size > 0) {
+  if (revertedSplitParentIds.size > 0 || remotelyDeletedSplitParentIds.size > 0) {
     tables.items = tables.items
-      .filter((i) => !droppedSplitChildIds.has(i.item_id))
+      .filter(
+        (i) =>
+          !droppedSplitChildIds.has(i.item_id) && !remotelyDeletedSplitParentIds.has(i.item_id),
+      )
       .map((i) => {
         if (!revertedSplitParentIds.has(i.item_id)) return i;
         const bParent = baseItemsById.get(i.item_id);
@@ -84,7 +107,9 @@ export function resolveSplitLineagePhaseC(params: {
           decision: bParent.decision,
         };
       });
-    params.uxNotices.push({ kind: 'split_conflict_reverted' });
+    if (revertedSplitParentIds.size > 0) {
+      params.uxNotices.push({ kind: 'split_conflict_reverted' });
+    }
   }
 
   return droppedSplitChildIds;

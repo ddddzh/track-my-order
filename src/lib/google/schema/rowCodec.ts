@@ -238,11 +238,13 @@ function parseOrdersTab(
   resolveCanonical: CanonicalResolver,
 ): OrderRecord[] {
   const orders: OrderRecord[] = [];
+  const seenIds = new Set<string>();
   const header = buildHeaderIndex(orderRows[0], SHEET_HEADERS.Orders);
   for (let i = 1; i < orderRows.length; i++) {
     const row = orderRows[i] ?? [];
     const orderId = str(readCol(row, header, 'order_id')).trim();
-    if (!orderId) continue;
+    if (!orderId || seenIds.has(orderId)) continue;
+    seenIds.add(orderId);
     rowIndex[orderId] = i + 1;
     const rawOverride = str(readCol(row, header, 'status_override')).trim() as OrderStatusOverride;
     const rawAnchor = str(
@@ -281,11 +283,13 @@ function parseOrdersTab(
 
 function parseItemsTab(itemRows: unknown[][], rowIndex: Record<string, number>): ItemRecord[] {
   const items: ItemRecord[] = [];
+  const seenIds = new Set<string>();
   const header = buildHeaderIndex(itemRows[0], SHEET_HEADERS.Items);
   for (let i = 1; i < itemRows.length; i++) {
     const row = itemRows[i] ?? [];
     const itemId = str(readCol(row, header, 'item_id')).trim();
-    if (!itemId) continue;
+    if (!itemId || seenIds.has(itemId)) continue;
+    seenIds.add(itemId);
     rowIndex[itemId] = i + 1;
     const rawDecision = str(readCol(row, header, 'decision')).trim() as ItemDecision;
     items.push({
@@ -315,11 +319,13 @@ function parseShipmentsTab(
   resolveCanonical: CanonicalResolver,
 ): ShipmentRecord[] {
   const shipments: ShipmentRecord[] = [];
+  const seenIds = new Set<string>();
   const header = buildHeaderIndex(shipmentRows[0], SHEET_HEADERS.Shipments);
   for (let i = 1; i < shipmentRows.length; i++) {
     const row = shipmentRows[i] ?? [];
     const shipmentId = str(readCol(row, header, 'shipment_id')).trim();
-    if (!shipmentId) continue;
+    if (!shipmentId || seenIds.has(shipmentId)) continue;
+    seenIds.add(shipmentId);
     rowIndex[shipmentId] = i + 1;
     const rawStatus = str(readCol(row, header, 'status')).trim() as ShipmentStatus;
     const rawCarrier = str(readCol(row, header, 'carrier')).trim();
@@ -349,11 +355,13 @@ function parseReturnsTab(
   resolveCanonical: CanonicalResolver,
 ): ReturnRecord[] {
   const returns: ReturnRecord[] = [];
+  const seenIds = new Set<string>();
   const header = buildHeaderIndex(returnRows[0], SHEET_HEADERS.Returns);
   for (let i = 1; i < returnRows.length; i++) {
     const row = returnRows[i] ?? [];
     const returnId = str(readCol(row, header, 'return_id')).trim();
-    if (!returnId) continue;
+    if (!returnId || seenIds.has(returnId)) continue;
+    seenIds.add(returnId);
     rowIndex[returnId] = i + 1;
     const rawMethod = str(readCol(row, header, 'return_method')).trim() as ReturnMethod;
     const rawStatus = str(readCol(row, header, 'status')).trim() as ReturnStatus;
@@ -389,11 +397,13 @@ function parseAttachmentsTab(
   rowIndex: Record<string, number>,
 ): AttachmentRecord[] {
   const attachments: AttachmentRecord[] = [];
+  const seenIds = new Set<string>();
   const header = buildHeaderIndex(attRows[0], SHEET_HEADERS.Attachments);
   for (let i = 1; i < attRows.length; i++) {
     const row = attRows[i] ?? [];
     const attId = str(readCol(row, header, 'attachment_id')).trim();
-    if (!attId) continue;
+    if (!attId || seenIds.has(attId)) continue;
+    seenIds.add(attId);
     rowIndex[attId] = i + 1;
     const rawTarget = str(readCol(row, header, 'target_type')).trim() as AttachmentTargetType;
     const rawCat = str(readCol(row, header, 'category')).trim() as AttachmentCategory;
