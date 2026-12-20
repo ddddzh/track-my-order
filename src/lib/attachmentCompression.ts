@@ -162,7 +162,7 @@ export function formatFileSize(bytes: number): string {
   return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`;
 }
 
-function canvasToBlob(
+export function canvasToBlob(
   canvas: HTMLCanvasElement,
   mimeType: string,
   quality: number,
@@ -180,7 +180,7 @@ function canvasToBlob(
   });
 }
 
-function loadImageElementFromObjectUrl(objectUrl: string): Promise<HTMLImageElement> {
+export function loadImageElementFromObjectUrl(objectUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);

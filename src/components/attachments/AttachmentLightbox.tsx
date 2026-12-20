@@ -15,7 +15,10 @@ import { formatFileSize } from '../../lib/attachmentCompression';
 import {
   getExternalAttachmentOpenUrl,
   getMediaAuthEpoch,
+  makeAttachmentPreviewKey,
+  releaseAttachmentPreviewKey,
   resolveInlineImagePreviewUrl,
+  retainAttachmentPreviewKey,
   subscribeMediaAuthEpoch,
 } from '../../lib/attachmentPreview';
 import {
@@ -95,6 +98,16 @@ export function AttachmentLightbox({
     }
 
     let cancelled = false;
+    const retainedKey =
+      workspaceMode === 'google' &&
+      driveFileId &&
+      !driveFileId.startsWith('mem_') &&
+      !driveFileId.startsWith('pending_blob:')
+        ? makeAttachmentPreviewKey(driveFileId)
+        : '';
+    if (retainedKey) {
+      retainAttachmentPreviewKey(retainedKey);
+    }
     setLoadingPreview(true);
     setPreviewFailed(false);
     void resolveInlineImagePreviewUrl(driveFileId, { workspaceMode, size: 'full' })
@@ -109,6 +122,9 @@ export function AttachmentLightbox({
 
     return () => {
       cancelled = true;
+      if (retainedKey) {
+        releaseAttachmentPreviewKey(retainedKey);
+      }
     };
   }, [attId, driveFileId, isImage, workspaceMode, attachment, authEpoch]);
 

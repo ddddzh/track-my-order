@@ -26,7 +26,10 @@ import {
   clearNegativeAttachmentPreviewCache,
   getExternalAttachmentOpenUrl,
   getLocalAttachmentPreviewUrl,
+  makeAttachmentPreviewKey,
+  releaseAttachmentPreviewKey,
   resolveInlineImagePreviewUrl,
+  retainAttachmentPreviewKey,
   sanitizeExternalHttpUrl,
   setLocalAttachmentPreviewUrl,
 } from '../attachmentPreview';
@@ -411,12 +414,19 @@ describe('AUD-06 & AUD-10: Preview ObjectURL lifecycle, LRU eviction, 401 retry 
     expect(forbiddenCalls).toBe(1);
     expect(__attachmentPreviewTesting.isNegativelyCached('file_403')).toBe(true);
 
-    // Bounded LRU eviction revokes oldest blob URLs beyond cap
+    // Bounded LRU eviction revokes oldest unmounted blob URLs beyond cap while protecting mounted retained keys
+    const pinnedKey = makeAttachmentPreviewKey('file_pinned_qr');
+    retainAttachmentPreviewKey(pinnedKey);
+    const pinnedUrl = await resolveInlineImagePreviewUrl('file_pinned_qr', { workspaceMode: 'google' });
+    expect(pinnedUrl).toBeTruthy();
+
     const cap = __attachmentPreviewTesting.MAX_DRIVE_BLOB_CACHE_ENTRIES;
     for (let i = 0; i < cap + 5; i += 1) {
       await resolveInlineImagePreviewUrl(`file_cap_${i}`, { workspaceMode: 'google' });
     }
     expect(__attachmentPreviewTesting.getDriveBlobCacheSize()).toBe(cap);
+    expect(revoked).not.toContain(pinnedUrl);
+    releaseAttachmentPreviewKey(pinnedKey);
     expect(revoked.length).toBeGreaterThanOrEqual(5);
   });
 });
