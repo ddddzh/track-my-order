@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  CheckCircle2,
   CloudUpload,
   Inbox,
   Lock,
@@ -14,6 +13,7 @@ import { buildActionInbox } from '../../lib/statusEngine';
 import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { AppBrandIcon } from '../ui/AppBrandIcon';
 import { SyncPermissionBanners } from './SyncPermissionBanners';
 
 type ShellNavTab = 'inbox' | 'orders' | 'settings';
@@ -146,8 +146,8 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
             onClick={closeWorkspace}
             className="group flex min-w-0 items-center gap-2.5 text-left"
           >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-[#007AFF] text-white shadow-sm">
-              <CheckCircle2 className="h-4.5 w-4.5" />
+            <div className="h-8 w-8 shrink-0 overflow-hidden rounded-[9px] shadow-sm ring-1 ring-black/[0.06]">
+              <AppBrandIcon className="h-full w-full" />
             </div>
             <div className="min-w-0">
               <div className="text-[15px] font-bold tracking-tight text-[#1C1C1E] transition group-hover:text-[#007AFF]">
