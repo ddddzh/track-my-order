@@ -425,13 +425,12 @@ export async function persistDeleteOrderCascade(
   const returnIds = snapshot.returns.filter((r) => r.order_id === orderId).map((r) => r.return_id);
   const attIds = orderAttachments.map((a) => a.attachment_id);
 
-  await Promise.all([
-    deleteRowsById(workspace.id, 'Items', itemIds),
-    deleteRowsById(workspace.id, 'Shipments', shipmentIds),
-    deleteRowsById(workspace.id, 'Returns', returnIds),
-    deleteRowsById(workspace.id, 'Attachments', attIds),
-    deleteRowsById(workspace.id, 'Orders', [orderId]),
-  ]);
+  // Delete in referential child-before-parent order (`Attachments` -> `Items` -> `Shipments` -> `Returns` -> `Orders`)
+  await deleteRowsById(workspace.id, 'Attachments', attIds);
+  await deleteRowsById(workspace.id, 'Items', itemIds);
+  await deleteRowsById(workspace.id, 'Shipments', shipmentIds);
+  await deleteRowsById(workspace.id, 'Returns', returnIds);
+  await deleteRowsById(workspace.id, 'Orders', [orderId]);
 
   const folderToTrash = targetOrder?.attachments_folder_id || cachedFolderId || '';
   let folderTrashed = false;

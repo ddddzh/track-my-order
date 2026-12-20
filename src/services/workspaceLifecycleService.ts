@@ -313,17 +313,30 @@ export async function createGoogleWorkspace(options: {
     APP_ROLE_WORKSPACE_ROOT,
   );
 
-  const [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
-    createSpreadsheetInFolder(rootFolder.id, `${cleanFolderName} (DB)`),
-    createSubfolder(rootFolder.id, 'images', APP_ROLE_IMAGES_ROOT),
-    createSubfolder(rootFolder.id, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
-  ]);
+  let sheetFile: DriveFileMeta;
+  let imagesFolder: DriveFileMeta;
+  let attachmentsFolder: DriveFileMeta;
+  let meta: DatabaseSnapshot['meta'];
+  try {
+    [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
+      createSpreadsheetInFolder(rootFolder.id, `${cleanFolderName} (DB)`),
+      createSubfolder(rootFolder.id, 'images', APP_ROLE_IMAGES_ROOT),
+      createSubfolder(rootFolder.id, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
+    ]);
 
-  const meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
-    rootFolderId: rootFolder.id,
-    attachmentsFolderId: attachmentsFolder.id,
-    imagesFolderId: imagesFolder.id,
-  });
+    meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
+      rootFolderId: rootFolder.id,
+      attachmentsFolderId: attachmentsFolder.id,
+      imagesFolderId: imagesFolder.id,
+    });
+  } catch (err) {
+    try {
+      await trashDriveFile(rootFolder.id);
+    } catch {
+      // Best-effort rollback so failed DB initialization never leaves an orphaned db_sheet
+    }
+    throw err;
+  }
 
   const appUrl = buildWorkspaceAppUrl({
     sheetId: sheetFile.id,

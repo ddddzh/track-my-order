@@ -11,6 +11,7 @@ import {
   persistCreateShipmentWithBinding,
   persistNewOrder,
   persistUpdateOrder,
+  persistUpdateReturnWithEntities,
   persistUpdateShipment,
   rememberWorkspace,
   removeRecentWorkspace,
@@ -390,5 +391,80 @@ describe('workspaceService recent workspaces, access errors & memory descriptor'
     rememberWorkspace(ws1, 'Alice@gmail.com');
     expect(loadRecentWorkspaces('alice@gmail.com').map((w) => w.id)).toEqual(['sheet_alpha']);
     expect(loadRecentWorkspaces('bob@gmail.com')).toEqual([]);
+  });
+
+  it('resolves live snapshot items for split bindings, rejects bindQty <= 0 or already-bound FKs, and enforces in_store return status/date invariants', async () => {
+    const memWs = createMemoryWorkspaceDescriptor();
+    const snap = createSeedDemoDatabase();
+    const order = snap.orders[0];
+    const baseUnbound = snap.items.find((i) => i.order_id === order.order_id)!;
+    const liveSnap = {
+      ...snap,
+      items: snap.items.map((i) =>
+        i.item_id === baseUnbound.item_id
+          ? { ...i, quantity: 3, shipment_id: '', return_id: '', notes: 'live-note' }
+          : i,
+      ),
+    };
+    const staleCallerItem = { ...baseUnbound, quantity: 5, shipment_id: '', notes: 'stale-note' };
+
+    const created = await persistCreateShipmentWithBinding(
+      memWs,
+      order.order_id,
+      { status: 'pending', carrier: 'UPS' },
+      [
+        { item: staleCallerItem, bindQty: 1 },
+        { item: staleCallerItem, bindQty: 2 }, // duplicate item_id ignored
+      ],
+      liveSnap,
+    );
+    expect(created.updatedItems).toHaveLength(1);
+    expect(created.updatedItems[0].quantity).toBe(1);
+    expect(created.updatedItems[0].notes).toBe('live-note');
+    expect(created.splitNewItems).toHaveLength(1);
+    expect(created.splitNewItems[0].quantity).toBe(2); // 3 - 1 = 2 (from live quantity 3, NOT stale 5!)
+
+    // Already-bound shipment_id and bindQty <= 0 are skipped cleanly
+    const postFirstSnap = {
+      ...liveSnap,
+      items: [created.updatedItems[0], ...created.splitNewItems],
+    };
+    const second = await persistCreateShipmentWithBinding(
+      memWs,
+      order.order_id,
+      { status: 'pending' },
+      [
+        { item: created.updatedItems[0], bindQty: 1 },
+        { item: created.splitNewItems[0], bindQty: 0 },
+      ],
+      postFirstSnap,
+    );
+    expect(second.updatedItems).toHaveLength(0);
+    expect(second.splitNewItems).toHaveLength(0);
+
+    // Switching a mail return in 'shipped' status to 'in_store' clamps status to 'pending' and clears mail dates
+    const mailRet = await persistCreateReturnWithBinding(
+      memWs,
+      order.order_id,
+      {
+        return_method: 'mail',
+        status: 'shipped',
+        carrier: 'UPS',
+        tracking_number: '1Z999AA10123456784',
+      },
+      [],
+      liveSnap,
+    );
+    expect(mailRet.ret.ship_date).not.toBe('');
+    const switchedToInStore = await persistUpdateReturnWithEntities(
+      memWs,
+      liveSnap,
+      mailRet.ret,
+      { return_method: 'in_store' },
+    );
+    expect(switchedToInStore.ret.status).toBe('pending');
+    expect(switchedToInStore.ret.carrier).toBe('');
+    expect(switchedToInStore.ret.tracking_number).toBe('');
+    expect(switchedToInStore.ret.ship_date).toBe('');
   });
 });

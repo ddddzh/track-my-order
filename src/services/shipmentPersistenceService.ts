@@ -24,6 +24,7 @@ import {
 import { resolveOrCreateNamedEntity } from './workspaceCore';
 import {
   resolveCarrierEntityMutation,
+  resolveLiveItemBindings,
   splitAndBindItemsForCreate,
   type ResolvedCarrierMutation,
 } from './carrierAndSplitHelpers';
@@ -200,7 +201,9 @@ function buildUpdatedShipmentCells(
 
 function applyShipmentItemAdjustments(
   shipmentId: string,
+  orderId: string,
   itemAdjustments: ReadonlyArray<{ item: ItemRecord; bindQty: number }> | undefined,
+  currentSnapshot: DatabaseSnapshot | undefined,
   now: string,
 ): {
   updatedItems: ItemRecord[];
@@ -213,11 +216,12 @@ function applyShipmentItemAdjustments(
   const splitLineage: Record<string, string> = {};
   const itemCellPatches: CellPatchById[] = [];
 
-  if (!itemAdjustments) {
+  const liveAdjustments = resolveLiveItemBindings(itemAdjustments, currentSnapshot, orderId);
+  if (liveAdjustments.length === 0) {
     return { updatedItems, splitNewItems, splitLineage, itemCellPatches };
   }
 
-  for (const { item, bindQty } of itemAdjustments) {
+  for (const { item, bindQty } of liveAdjustments) {
     const qty = Math.max(1, item.quantity);
     const desired = Math.max(0, Math.min(qty, Math.round(bindQty)));
     const wasBoundHere = item.shipment_id === shipmentId;
@@ -330,7 +334,13 @@ export async function persistUpdateShipment(
 
   const shipmentCells = buildUpdatedShipmentCells(shipment, patch, carrierRes.carrierTouched, now);
   const { updatedItems, splitNewItems, splitLineage, itemCellPatches } =
-    applyShipmentItemAdjustments(existing.shipment_id, itemAdjustments, now);
+    applyShipmentItemAdjustments(
+      existing.shipment_id,
+      existing.order_id,
+      itemAdjustments,
+      currentSnapshot,
+      now,
+    );
 
   if (workspace.mode === 'google') {
     if (carrierRes.createdEntities.length > 0) {
@@ -444,9 +454,12 @@ export async function persistCreateShipmentWithBinding(
   const { updatedItems, splitNewItems, splitLineage, itemCellPatches } =
     splitAndBindItemsForCreate({
       bindings,
+      targetFkField: 'shipment_id',
       boundFields: { shipment_id: shipmentId },
       boundCells: { shipment_id: shipmentId },
       splitRemainderFields: { shipment_id: '' },
+      currentSnapshot,
+      orderId,
       now,
     });
 

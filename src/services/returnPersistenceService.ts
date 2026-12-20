@@ -113,6 +113,81 @@ async function persistReturnMutationToGoogle(
   await updateCellsByIdRaw(spreadsheetId, [{ tab: 'Returns', id: returnId, cells }]);
 }
 
+const IN_STORE_ALLOWED_RETURN_STATUSES = new Set<ReturnStatus>([
+  'pending',
+  'return_completed',
+  'refunded',
+]);
+
+const MAIL_ONLY_DATE_KEYS = [
+  'requested_date',
+  'packed_date',
+  'ship_date',
+  'deliver_date',
+] as const;
+
+function clampReturnStatusForMethod(method: ReturnMethod, status: ReturnStatus): ReturnStatus {
+  if (method === 'mail' || IN_STORE_ALLOWED_RETURN_STATUSES.has(status)) {
+    return status;
+  }
+  return 'pending';
+}
+
+function clearMailOnlyDatesOnInStoreCells(
+  prev: ReturnRecord,
+  cells: Record<string, SheetCellValue>,
+): void {
+  for (const key of MAIL_ONLY_DATE_KEYS) {
+    if (prev[key]) cells[key] = '';
+  }
+}
+
+function buildInStoreClearedDates(isMail: boolean): Partial<ReturnRecord> {
+  if (isMail) return {};
+  return {
+    requested_date: '',
+    packed_date: '',
+    ship_date: '',
+    deliver_date: '',
+  };
+}
+
+function buildStatusTransitionCells(
+  prev: ReturnRecord,
+  updated: ReturnRecord,
+  isMail: boolean,
+  effectiveStatus: ReturnStatus,
+  dateStr: string,
+  options: ReturnStatusTransitionOptions | undefined,
+  carrierRes: ResolvedCarrierMutation,
+  now: string,
+): Record<string, SheetCellValue> {
+  const cells: Record<string, SheetCellValue> = {
+    status: effectiveStatus,
+    updated_at: now,
+  };
+  if (!isMail) {
+    clearMailOnlyDatesOnInStoreCells(prev, cells);
+  }
+  const dateField = RETURN_STATUS_DATE_FIELD[effectiveStatus];
+  if (dateField && dateStr) {
+    updated[dateField] = dateStr;
+    cells[dateField] = dateStr;
+  }
+  if (options?.rma_number !== undefined) cells.rma_number = updated.rma_number;
+  applyCarrierAndTrackingCells(
+    cells,
+    updated,
+    carrierRes,
+    options?.tracking_number !== undefined,
+    options?.tracking_url !== undefined,
+  );
+  if (options?.refundAmount !== undefined) {
+    cells.refund_amount = updated.refund_amount === null ? '' : updated.refund_amount;
+  }
+  return cells;
+}
+
 async function executeReturnStatusChange(
   workspace: WorkspaceDescriptor,
   ret: ReturnRecord,
@@ -134,6 +209,7 @@ async function executeReturnStatusChange(
       : ret.tracking_url;
 
   const isMail = ret.return_method === 'mail';
+  const effectiveStatus = clampReturnStatusForMethod(ret.return_method, nextStatus);
   const carrierRes = resolveCarrierEntityMutation({
     existingCarrier: ret.carrier,
     existingCarrierId: ret.carrier_id,
@@ -150,38 +226,28 @@ async function executeReturnStatusChange(
 
   const updated: ReturnRecord = {
     ...ret,
-    status: nextStatus,
+    status: effectiveStatus,
     rma_number: options?.rma_number !== undefined ? options.rma_number.trim() : ret.rma_number,
     carrier: carrierRes.carrier,
     carrier_id: carrierRes.carrierId,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
+    ...buildInStoreClearedDates(isMail),
     refund_amount:
       options?.refundAmount !== undefined ? options.refundAmount : ret.refund_amount,
     updated_at: now,
   };
 
-  const cells: Record<string, SheetCellValue> = {
-    status: nextStatus,
-    updated_at: now,
-  };
-
-  const dateField = RETURN_STATUS_DATE_FIELD[nextStatus];
-  if (dateField && dateStr) {
-    updated[dateField] = dateStr;
-    cells[dateField] = dateStr;
-  }
-  if (options?.rma_number !== undefined) cells.rma_number = updated.rma_number;
-  applyCarrierAndTrackingCells(
-    cells,
+  const cells = buildStatusTransitionCells(
+    ret,
     updated,
+    isMail,
+    effectiveStatus,
+    dateStr,
+    options,
     carrierRes,
-    options?.tracking_number !== undefined,
-    options?.tracking_url !== undefined,
+    now,
   );
-  if (options?.refundAmount !== undefined) {
-    cells.refund_amount = updated.refund_amount === null ? '' : updated.refund_amount;
-  }
 
   if (workspace.mode === 'google') {
     await persistReturnMutationToGoogle(
@@ -234,6 +300,7 @@ function buildPatchedReturnRecord(
   const isMail = method === 'mail';
   const trimField = (val: string | undefined, fallback: string) =>
     val !== undefined ? val.trim() : fallback;
+  const effectiveStatus = clampReturnStatusForMethod(method, patch.status ?? existing.status);
 
   return {
     ...existing,
@@ -243,11 +310,11 @@ function buildPatchedReturnRecord(
     carrier_id: carrierRes.carrierId,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
-    status: patch.status ?? existing.status,
-    requested_date: trimField(patch.requested_date, existing.requested_date),
-    packed_date: trimField(patch.packed_date, existing.packed_date),
-    ship_date: trimField(patch.ship_date, existing.ship_date),
-    deliver_date: trimField(patch.deliver_date, existing.deliver_date),
+    status: effectiveStatus,
+    requested_date: isMail ? trimField(patch.requested_date, existing.requested_date) : '',
+    packed_date: isMail ? trimField(patch.packed_date, existing.packed_date) : '',
+    ship_date: isMail ? trimField(patch.ship_date, existing.ship_date) : '',
+    deliver_date: isMail ? trimField(patch.deliver_date, existing.deliver_date) : '',
     completed_date: trimField(patch.completed_date, existing.completed_date),
     refunded_date: trimField(patch.refunded_date, existing.refunded_date),
     refund_amount:
@@ -258,6 +325,7 @@ function buildPatchedReturnRecord(
 }
 
 function buildPatchedReturnCells(
+  existing: ReturnRecord,
   updated: ReturnRecord,
   patch: ReturnUpdatePatch,
   carrierRes: ResolvedCarrierMutation,
@@ -277,7 +345,9 @@ function buildPatchedReturnCells(
     'notes',
   ] as const;
   for (const key of directKeys) {
-    if (patch[key] !== undefined) cells[key] = updated[key];
+    if (patch[key] !== undefined || updated[key] !== existing[key]) {
+      cells[key] = updated[key];
+    }
   }
   applyCarrierAndTrackingCells(
     cells,
@@ -334,7 +404,7 @@ async function executeUpdateReturn(
     trackingUrl,
     now,
   );
-  const cells = buildPatchedReturnCells(updated, patch, carrierRes, now);
+  const cells = buildPatchedReturnCells(existing, updated, patch, carrierRes, now);
 
   if (workspace.mode === 'google') {
     await persistReturnMutationToGoogle(
@@ -452,6 +522,7 @@ export async function persistCreateReturnWithBinding(
   }
 
   const today = todayDateString();
+  const effectiveStatus = clampReturnStatusForMethod(returnInput.return_method, returnInput.status);
   const ret: ReturnRecord = {
     return_id: returnId,
     order_id: orderId,
@@ -461,7 +532,7 @@ export async function persistCreateReturnWithBinding(
     carrier_id: carrierId,
     tracking_number: isMail ? trackingNumber : '',
     tracking_url: isMail ? trackingUrl : '',
-    status: returnInput.status,
+    status: effectiveStatus,
     requested_date: '',
     packed_date: '',
     ship_date: '',
@@ -472,15 +543,18 @@ export async function persistCreateReturnWithBinding(
     notes: (returnInput.notes ?? '').trim(),
     updated_at: now,
   };
-  const initialDateField = RETURN_STATUS_DATE_FIELD[returnInput.status];
+  const initialDateField = RETURN_STATUS_DATE_FIELD[effectiveStatus];
   if (initialDateField) ret[initialDateField] = today;
 
   const { updatedItems, splitNewItems, splitLineage, itemCellPatches } =
     splitAndBindItemsForCreate({
       bindings,
+      targetFkField: 'return_id',
       boundFields: { decision: 'return', return_id: returnId },
       boundCells: { decision: 'return', return_id: returnId },
       splitRemainderFields: { return_id: '' },
+      currentSnapshot,
+      orderId,
       now,
     });
 

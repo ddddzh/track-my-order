@@ -39,8 +39,10 @@ export function createShipmentsReturnsCrudSlice(
       return executeOptimisticMutation<string>({
         awaitRemote: options?.awaitRemotePersist ?? true,
         computeLocal: async (memWs, currentSnap) => {
+          const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
+          const liveBindings = bindings.filter((b) => liveIds.has(b.item.item_id));
           const { shipment, updatedItems, splitNewItems, splitLineage, createdEntities } =
-            await persistCreateShipmentWithBinding(memWs, orderId, input, bindings, currentSnap);
+            await persistCreateShipmentWithBinding(memWs, orderId, input, liveBindings, currentSnap);
           const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
           const nextSnapshot: DatabaseSnapshot = {
             ...currentSnap,
@@ -79,6 +81,8 @@ export function createShipmentsReturnsCrudSlice(
         computeLocal: async (memWs, currentSnap) => {
           const curExisting =
             currentSnap.shipments.find((s) => s.shipment_id === shipmentId) ?? existing;
+          const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
+          const liveAdjustments = itemAdjustments?.filter((b) => liveIds.has(b.item.item_id));
           const {
             shipment: updated,
             updatedItems,
@@ -89,7 +93,7 @@ export function createShipmentsReturnsCrudSlice(
             memWs,
             curExisting,
             patch,
-            itemAdjustments,
+            liveAdjustments,
             currentSnap,
           );
           const updatedItemMap = new Map(updatedItems.map((u) => [u.item_id, u]));
@@ -198,8 +202,8 @@ export function createShipmentsReturnsCrudSlice(
           };
         },
         executeDirectRemote: async (googleWs, _preSnap, res) => {
-          await persistDeleteShipment(googleWs, shipmentId, res.boundItems);
           await persistReparentAttachmentsToOrder(googleWs, res.boundAttachments);
+          await persistDeleteShipment(googleWs, shipmentId, res.boundItems);
         },
       });
     },
@@ -208,8 +212,10 @@ export function createShipmentsReturnsCrudSlice(
       return executeOptimisticMutation<string>({
         awaitRemote: options?.awaitRemotePersist ?? true,
         computeLocal: async (memWs, currentSnap) => {
+          const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
+          const liveBindings = bindings.filter((b) => liveIds.has(b.item.item_id));
           const { ret, updatedItems, splitNewItems, splitLineage, createdEntities } =
-            await persistCreateReturnWithBinding(memWs, orderId, input, bindings, currentSnap);
+            await persistCreateReturnWithBinding(memWs, orderId, input, liveBindings, currentSnap);
           const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
           const nextSnapshot: DatabaseSnapshot = {
             ...currentSnap,
@@ -343,8 +349,8 @@ export function createShipmentsReturnsCrudSlice(
           };
         },
         executeDirectRemote: async (googleWs, _preSnap, res) => {
-          await persistDeleteReturn(googleWs, returnId, res.boundItems);
           await persistReparentAttachmentsToOrder(googleWs, res.boundAttachments);
+          await persistDeleteReturn(googleWs, returnId, res.boundItems);
         },
       });
     },
