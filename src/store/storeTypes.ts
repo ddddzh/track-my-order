@@ -120,6 +120,7 @@ export interface AppState {
   errorMessage: string | null;
   toastMessage: string | null;
   toastAction: ToastAction | null;
+  toastSeq: number;
 
   // UI setters
   setActiveTab: (tab: ActiveTab) => void;

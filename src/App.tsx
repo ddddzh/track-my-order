@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AlertCircle, CheckCircle2, Info, Loader2, X } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { isStaySignedInEnabled, subscribeAuthStorageChanges } from './lib/google/auth';
 import { syncDynamicWebAppManifest } from './lib/pwaManifest';
 import { readFrame0HydrationCandidate, subscribeCrossTabCacheChanges } from './lib/snapshotCache';
@@ -7,6 +7,7 @@ import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
 import { useI18n } from './i18n';
 import { useAppStore } from './store/useAppStore';
 import { AppShell } from './components/layout/AppShell';
+import { AppNotifications } from './components/ui/AppNotifications';
 import { lazyComponent } from './components/ui/LazyBoundary';
 import { InboxView } from './components/views/InboxView';
 import { OrdersView } from './components/views/OrdersView';
@@ -44,13 +45,10 @@ const ShareWorkspaceModal = lazyComponent(() =>
 
 function useAppLifecycleEffects() {
   const {
-    toastMessage,
-    toastAction,
     restoreSessionIfPresent,
     checkSessionStatus,
     syncAuthFromOtherTab,
     applyCrossTabCacheUpdate,
-    clearToast,
   } = useAppStore();
 
   useEffect(() => {
@@ -144,97 +142,6 @@ function useAppLifecycleEffects() {
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
-
-  useEffect(() => {
-    if (!toastMessage) return;
-    const durationMs = toastAction ? 9000 : 3200;
-    const timer = window.setTimeout(() => clearToast(), durationMs);
-    return () => window.clearTimeout(timer);
-  }, [toastMessage, toastAction, clearToast]);
-}
-
-function AppGlobalNotifications({
-  errorMessage,
-  toastMessage,
-  toastAction,
-  closeLabel,
-  onClearError,
-  onClearToast,
-}: {
-  errorMessage: string | null;
-  toastMessage: string | null;
-  toastAction: { label: string; onAction: () => void } | null;
-  closeLabel: string;
-  onClearError: () => void;
-  onClearToast: () => void;
-}) {
-  return (
-    <>
-      {errorMessage && (
-        <div
-          role="alert"
-          className="fixed top-3 left-1/2 z-[70] flex w-[min(92vw,32rem)] -translate-x-1/2 items-start justify-between gap-3 rounded-2xl border border-[#FF3B30]/25 bg-[#FFF2F1]/95 px-4 py-3 text-[13px] text-[#B91C1C] shadow-xl backdrop-blur"
-        >
-          <div className="flex items-start gap-2">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF3B30]" />
-            <span className="break-words">{errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClearError}
-            aria-label={closeLabel}
-            className="rounded-full p-0.5 text-[#B91C1C] hover:bg-[#FF3B30]/15"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {toastMessage && (
-        <div
-          className={`fixed bottom-20 left-1/2 z-[70] flex -translate-x-1/2 bg-[#1C1C1E]/94 text-[13px] font-medium text-white shadow-xl backdrop-blur lg:bottom-6 ${
-            toastAction
-              ? 'w-[min(92vw,28rem)] items-start justify-between gap-3 rounded-2xl px-4 py-3'
-              : 'max-w-[92vw] items-center gap-2.5 rounded-full px-4 py-2'
-          }`}
-        >
-          <div className="flex min-w-0 items-start gap-2.5">
-            {toastAction ? (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0A84FF]" />
-            ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#34C759]" />
-            )}
-            <span className={toastAction ? 'break-words leading-snug' : 'truncate'}>
-              {toastMessage}
-            </span>
-          </div>
-          {toastAction && (
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const action = toastAction.onAction;
-                  onClearToast();
-                  action();
-                }}
-                className="shrink-0 rounded-full bg-[#0A84FF] px-3 py-1 text-[12px] font-semibold text-white transition hover:bg-[#007AFF]"
-              >
-                {toastAction.label}
-              </button>
-              <button
-                type="button"
-                onClick={onClearToast}
-                aria-label={closeLabel}
-                className="shrink-0 rounded-full p-1 text-white/70 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </>
-  );
 }
 
 export default function App() {
@@ -253,6 +160,7 @@ export default function App() {
     errorMessage,
     toastMessage,
     toastAction,
+    toastSeq,
     setNewOrderSheetOpen,
     clearError,
     clearToast,
@@ -295,10 +203,11 @@ export default function App() {
       )}
       {shareModalOpen && <ShareWorkspaceModal />}
 
-      <AppGlobalNotifications
+      <AppNotifications
         errorMessage={errorMessage}
         toastMessage={toastMessage}
         toastAction={toastAction}
+        toastSeq={toastSeq}
         closeLabel={dict.app.close}
         onClearError={clearError}
         onClearToast={clearToast}

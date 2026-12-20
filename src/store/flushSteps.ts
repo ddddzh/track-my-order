@@ -317,6 +317,39 @@ export async function flushQueuedOrderAttachmentsStep3(params: {
   return { aborted: false, confirmedRemoteSnap, finalWs, currentQueuedList, allUploadFailures };
 }
 
+function resolveFlushFeedbackPatches(params: {
+  allUploadFailures: readonly UploadFailureEntry[];
+  noticeToast: { toastMessage: string | null; toastAction: ReturnType<StoreGet>['toastAction'] };
+  hadHardAttachmentFailure: boolean;
+  silent: boolean;
+}): {
+  toastPatch: { toastMessage?: string | null; toastAction?: ReturnType<StoreGet>['toastAction'] };
+  errorPatch: { errorMessage?: string | null };
+} {
+  const { allUploadFailures, noticeToast, hadHardAttachmentFailure, silent } = params;
+
+  if (allUploadFailures.length > 0) {
+    const detail = allUploadFailures
+      .map((f) => `${f.fileName}: ${f.reason.replace(/^SESSION_EXPIRED:\s*/i, '')}`)
+      .join(' · ');
+    const toastPatch = noticeToast.toastMessage
+      ? { toastMessage: noticeToast.toastMessage, toastAction: noticeToast.toastAction }
+      : !silent
+        ? { toastMessage: null, toastAction: null }
+        : {};
+    const errorPatch = !silent || hadHardAttachmentFailure ? { errorMessage: detail } : {};
+    return { toastPatch, errorPatch };
+  }
+
+  const toastPatch = noticeToast.toastMessage
+    ? { toastMessage: noticeToast.toastMessage, toastAction: noticeToast.toastAction }
+    : !silent
+      ? { toastMessage: getDict().messages.refreshed, toastAction: null }
+      : {};
+  const errorPatch = !silent ? { errorMessage: null } : {};
+  return { toastPatch, errorPatch };
+}
+
 export async function finalizeFlushStateAndNotices(params: {
   set: StoreSet;
   get: StoreGet;
@@ -372,37 +405,12 @@ export async function finalizeFlushStateAndNotices(params: {
     !hadMissingScopeFailure &&
     params.allUploadFailures.some((f) => /SESSION_EXPIRED:|\b401\b/i.test(f.reason));
   const hadHardAttachmentFailure = params.allUploadFailures.some((f) => !f.deferrable);
-
-  let nextToastMessage = get().toastMessage;
-  let nextToastAction = get().toastAction;
-  let nextErrorMessage = get().errorMessage;
-
-  if (params.allUploadFailures.length > 0) {
-    const detail = params.allUploadFailures
-      .map((f) => `${f.fileName}: ${f.reason.replace(/^SESSION_EXPIRED:\s*/i, '')}`)
-      .join(' · ');
-    if (noticeToast.toastMessage) {
-      nextToastMessage = noticeToast.toastMessage;
-      nextToastAction = noticeToast.toastAction;
-    } else if (!params.silent) {
-      nextToastMessage = null;
-      nextToastAction = null;
-    }
-    if (!params.silent || hadHardAttachmentFailure) {
-      nextErrorMessage = detail;
-    }
-  } else {
-    if (noticeToast.toastMessage) {
-      nextToastMessage = noticeToast.toastMessage;
-      nextToastAction = noticeToast.toastAction;
-    } else if (!params.silent) {
-      nextToastMessage = getDict().messages.refreshed;
-      nextToastAction = null;
-    }
-    if (!params.silent) {
-      nextErrorMessage = null;
-    }
-  }
+  const { toastPatch, errorPatch } = resolveFlushFeedbackPatches({
+    allUploadFailures: params.allUploadFailures,
+    noticeToast,
+    hadHardAttachmentFailure,
+    silent: params.silent,
+  });
 
   set({
     activeWorkspace: finalWs,
@@ -435,9 +443,8 @@ export async function finalizeFlushStateAndNotices(params: {
       curActiveReturn && finalLocalSnapshot.returns.some((r) => r.return_id === curActiveReturn)
         ? curActiveReturn
         : null,
-    toastMessage: nextToastMessage,
-    toastAction: nextToastAction,
-    errorMessage: nextErrorMessage,
+    ...toastPatch,
+    ...errorPatch,
   });
 
   await persistCurrentBundleToCache({
@@ -546,6 +553,6 @@ export async function handleFlushError(params: {
         ? 'pending_push'
         : 'cached_offline'
       : 'error',
-    errorMessage: isSessionExpired && silent ? get().errorMessage : message,
+    ...(isSessionExpired && silent ? {} : { errorMessage: message }),
   });
 }

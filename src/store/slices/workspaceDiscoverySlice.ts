@@ -392,12 +392,14 @@ export function createWorkspaceDiscoverySlice(
           orderFocusTarget: null,
           activeShipmentId: null,
           activeReturnId: null,
-          toastMessage: isAutoRestore
-            ? get().toastMessage
-            : workspace.canEdit
-              ? fmt(getDict().messages.openedDb, { name: workspace.name })
-              : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
-          toastAction: null,
+          ...(isAutoRestore
+            ? {}
+            : {
+                toastMessage: workspace.canEdit
+                  ? fmt(getDict().messages.openedDb, { name: workspace.name })
+                  : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
+                toastAction: null,
+              }),
         });
 
         void persistCurrentBundleToCache({
