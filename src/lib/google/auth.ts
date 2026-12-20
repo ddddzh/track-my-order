@@ -116,18 +116,16 @@ declare global {
 }
 
 let gisLoadPromise: Promise<void> | null = null;
-let initializedClientId = '';
-let tokenClient: GisTokenClient | null = null;
 let pendingTokenPromise: Promise<string> | null = null;
+let activeInFlightTokenReject: ((err: Error) => void) | null = null;
 
 /**
  * Resets in-memory auth state. Intended for unit tests.
  */
 export function resetAuthStateForTests(): void {
   gisLoadPromise = null;
-  initializedClientId = '';
-  tokenClient = null;
   pendingTokenPromise = null;
+  activeInFlightTokenReject = null;
   resetAuthSessionStoreForTests();
 }
 
@@ -184,32 +182,28 @@ function loadGisScript(): Promise<void> {
 export function preloadGisScript(): void {
   const { clientId } = getGoogleCredentials();
   if (!clientId) return;
-  void loadGisScript()
-    .then(() => {
-      try {
-        getOrInitTokenClient(clientId);
-      } catch {
-        // ignore
-      }
-    })
-    .catch(() => {
-      // ignore offline preload
-    });
+  void loadGisScript().catch(() => {
+    // ignore offline preload
+  });
 }
 
-function getOrInitTokenClient(clientId: string): GisTokenClient {
+function createPerRequestTokenClient(
+  clientId: string,
+  onResponse: (response: GisTokenResponse) => void,
+  onError: (error: { type?: string; message?: string }) => void,
+): GisTokenClient {
   if (!window.google?.accounts?.oauth2) {
     throw new Error('Google Identity Services is not initialized yet.');
   }
-  if (!tokenClient || initializedClientId !== clientId) {
-    initializedClientId = clientId;
-    tokenClient = window.google.accounts.oauth2.initTokenClient({
-      client_id: clientId,
-      scope: GOOGLE_SCOPES,
-      callback: () => {},
-    });
-  }
-  return tokenClient;
+  const client = window.google.accounts.oauth2.initTokenClient({
+    client_id: clientId,
+    scope: GOOGLE_SCOPES,
+    callback: onResponse,
+    error_callback: onError,
+  });
+  client.callback = onResponse;
+  client.error_callback = onError;
+  return client;
 }
 
 interface ResolvedTokenRequestConfig {
@@ -260,20 +254,42 @@ function resolveGisGrantedScopes(resp: GisTokenResponse): string[] | undefined {
 }
 
 function executeGisPopupTokenRequest(
-  client: GisTokenClient,
+  clientId: string,
   prompt: OAuthPrompt,
   hint: string | undefined,
   isAccountSwitch: boolean,
 ): Promise<{ accessToken: string; grantedScopes?: string[] }> {
+  if (activeInFlightTokenReject) {
+    const cancelPrev = activeInFlightTokenReject;
+    activeInFlightTokenReject = null;
+    cancelPrev(new Error('Google token request superseded by a newer sign-in attempt.'));
+  }
+
   return new Promise<{ accessToken: string; grantedScopes?: string[] }>((resolve, reject) => {
-    client.callback = (resp: GisTokenResponse) => {
+    let settled = false;
+    const rejectOnce = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      if (activeInFlightTokenReject === rejectOnce) {
+        activeInFlightTokenReject = null;
+      }
+      reject(err);
+    };
+    activeInFlightTokenReject = rejectOnce;
+
+    const onResponse = (resp: GisTokenResponse) => {
+      if (settled) return;
       if (resp.error || !resp.access_token) {
-        reject(
+        rejectOnce(
           new Error(
             resp.error_description || resp.error || 'Google sign-in failed or was cancelled.',
           ),
         );
         return;
+      }
+      settled = true;
+      if (activeInFlightTokenReject === rejectOnce) {
+        activeInFlightTokenReject = null;
       }
       clearSilentReconnectGuards();
       const expiresInSec = Number(resp.expires_in) || 3600;
@@ -293,10 +309,13 @@ function executeGisPopupTokenRequest(
       resolve({ accessToken: resp.access_token, grantedScopes });
     };
 
-    client.error_callback = (err) => {
-      reject(new Error(err?.message || err?.type || 'Google sign-in popup was blocked or closed.'));
+    const onError = (err: { type?: string; message?: string }) => {
+      rejectOnce(
+        new Error(err?.message || err?.type || 'Google sign-in popup was blocked or closed.'),
+      );
     };
 
+    const client = createPerRequestTokenClient(clientId, onResponse, onError);
     const requestConfig: { prompt: OAuthPrompt; hint?: string } = { prompt };
     if (hint) {
       requestConfig.hint = hint;
@@ -339,9 +358,8 @@ export async function requestGoogleAccessToken(options?: {
   if (!window.google?.accounts?.oauth2) {
     await loadGisScript();
   }
-  const client = getOrInitTokenClient(clientId);
   const { accessToken: token, grantedScopes } = await executeGisPopupTokenRequest(
-    client,
+    clientId,
     prompt,
     hint,
     isAccountSwitch,
@@ -353,7 +371,7 @@ export async function requestGoogleAccessToken(options?: {
   const fetchedProfile = await fetchGoogleProfile(token);
   const profile = fetchedProfile ?? (hint ? existingProfile : null);
   const latestCached = getCachedTokenInMemory();
-  if (latestCached) {
+  if (latestCached && latestCached.accessToken === token) {
     writeSessionToken({ ...latestCached, profile });
   }
   return {

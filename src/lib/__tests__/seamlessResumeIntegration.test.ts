@@ -524,8 +524,17 @@ describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way backgro
       return jsonResponse({});
     }) as unknown as typeof fetch;
 
-    // Simulate cold reload landing from OAuth redirect `#access_token=...`
-    locationObj.hash = '#access_token=tok_fresh_ios&expires_in=3600';
+    // Simulate cold reload landing from OAuth redirect `#access_token=...` with matching CSRF state
+    localStorage.setItem(
+      'ordervault.google.oauth_state.v1',
+      JSON.stringify({
+        state: 'st_ios_resume_1',
+        silent: false,
+        switchAccount: false,
+        createdAt: Date.now(),
+      }),
+    );
+    locationObj.hash = '#access_token=tok_fresh_ios&expires_in=3600&state=st_ios_resume_1';
     useAppStore.setState({
       activeWorkspace: null,
       snapshot: null,

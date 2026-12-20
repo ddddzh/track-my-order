@@ -625,8 +625,17 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
   it('detects missing or granted drive.file scope in OAuth redirect hash and cross-tab storage sync', async () => {
     const env = setupBrowserGlobals();
 
+    localStorage.setItem(
+      'ordervault.google.oauth_state.v1',
+      JSON.stringify({
+        state: 'st_partial_scope_1',
+        silent: false,
+        switchAccount: false,
+        createdAt: Date.now(),
+      }),
+    );
     env.setHash(
-      '#access_token=tok_redir_partial&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20openid',
+      '#access_token=tok_redir_partial&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20openid&state=st_partial_scope_1',
     );
     const partial = await consumeOAuthRedirectHash();
     expect(partial).toEqual({
@@ -690,5 +699,53 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
     expect(getCachedSession()?.accessToken).toBe('tok_tab_b_with_drive');
     expect(getScopeInsufficientSession()).toBeNull();
     unsubscribe();
+  });
+
+  it('rejects unsolicited or missing-state OAuth redirect hashes (CSRF session-fixation protection)', async () => {
+    const env = setupBrowserGlobals();
+
+    env.setHash('#access_token=tok_attacker_1&expires_in=3600');
+    await expect(consumeOAuthRedirectHash()).rejects.toThrow(/OAuth state mismatch/);
+    expect(getCachedSession()).toBeNull();
+
+    localStorage.setItem(
+      'ordervault.google.oauth_state.v1',
+      JSON.stringify({ state: 'st_expected_99', silent: false, createdAt: Date.now() }),
+    );
+    env.setHash('#access_token=tok_attacker_2&expires_in=3600');
+    await expect(consumeOAuthRedirectHash()).rejects.toThrow(/OAuth state mismatch/);
+    expect(getCachedSession()).toBeNull();
+  });
+
+  it('settles superseded background silent refresh without deadlocking interactive sign-in', async () => {
+    const env = setupBrowserGlobals();
+    const captured: { silentCb: ((r: MockGisTokenResponse) => void) | null } = { silentCb: null };
+
+    env.triggerTokenResponse = (req, cb) => {
+      if (req.prompt === 'none') {
+        captured.silentCb = cb;
+        return;
+      }
+      cb({
+        access_token: 'tok_interactive_win',
+        expires_in: 3600,
+        scope: `email ${DRIVE_FILE_SCOPE}`,
+      });
+    };
+
+    const bgPromise = getValidAccessToken();
+    const interactiveRes = await requestGoogleAccessToken({
+      interactive: true,
+      prompt: 'select_account',
+    });
+    expect(interactiveRes.accessToken).toBe('tok_interactive_win');
+
+    captured.silentCb?.({
+      access_token: 'tok_stale_silent',
+      expires_in: 3600,
+      scope: `email ${DRIVE_FILE_SCOPE}`,
+    });
+    await expect(bgPromise).resolves.toBe('tok_interactive_win');
+    expect(getCachedSession()?.accessToken).toBe('tok_interactive_win');
   });
 });
