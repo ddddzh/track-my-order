@@ -82,6 +82,8 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     rememberedAccount: initialBoot.rememberedAccount,
     staySignedIn: initialBoot.staySignedIn,
     sessionExpired: initialBoot.sessionExpired,
+    missingDriveScope: initialBoot.missingDriveScope,
+    driveScopeRetryNotice: initialBoot.driveScopeRetryNotice,
 
     discoveredWorkspaces: [],
     recentWorkspaces: loadRecentWorkspaces(),

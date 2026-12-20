@@ -4,6 +4,7 @@ import {
   canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
   getRememberedAccount,
+  getScopeInsufficientSession,
   isIosStandalonePwa,
   isPendingAccountSwitchRedirect,
   preloadGisScript,
@@ -179,6 +180,60 @@ function createHydrateFromCacheHelper(
   };
 }
 
+async function completeMissingScopeRedirectBoot(params: {
+  set: StoreSet;
+  hydrateFromCacheIfAvailable: HydrateFromCacheFn;
+  profile: GoogleUserProfile | null;
+  email: string | undefined;
+  didSwitchAccount: boolean;
+  urlLink: WorkspaceLinkParams | null;
+  bootLink: WorkspaceLinkParams | null;
+  allowBootRestore: boolean;
+}): Promise<true> {
+  const {
+    set,
+    hydrateFromCacheIfAvailable,
+    profile,
+    email,
+    didSwitchAccount,
+    urlLink,
+    bootLink,
+    allowBootRestore,
+  } = params;
+  const preservedPending = !didSwitchAccount ? loadPendingWorkspaceLink() : null;
+  const targetLink =
+    preservedPending ||
+    urlLink ||
+    (!didSwitchAccount && allowBootRestore ? bootLink || getLastWorkspaceLink(email) : null);
+
+  set({
+    isAuthenticated: true,
+    userProfile: profile,
+    rememberedAccount: getRememberedAccount() ?? profile,
+    sessionExpired: false,
+    missingDriveScope: true,
+    driveScopeRetryNotice: false,
+    accessBlocked: null,
+    pendingLink: targetLink ?? null,
+    busyMessage: null,
+    errorMessage: null,
+    applicationsFolder: getSavedApplicationsFolder(email),
+    toastMessage: null,
+    toastAction: null,
+  });
+
+  if (targetLink) {
+    const hydrated = await hydrateFromCacheIfAvailable(email, targetLink.sheetId);
+    if (!hydrated) {
+      savePendingWorkspaceLink(targetLink, { persistAcrossRedirect: true });
+      setBrowserHash(buildWorkspaceHash(targetLink));
+      syncDynamicWebAppManifest(targetLink, targetLink.name);
+      set({ pendingLink: targetLink });
+    }
+  }
+  return true;
+}
+
 async function tryHandleOAuthRedirectBoot(params: {
   set: StoreSet;
   get: StoreGet;
@@ -232,22 +287,37 @@ async function tryHandleOAuthRedirectBoot(params: {
     }
 
     const bootPtr = readActiveBootPointer();
+    const allowBootRestore = Boolean(get().staySignedIn || bootPtr?.temporaryRedirectOnly);
     const bootLink =
       !didSwitchAccount && bootPtr && bootPtr.accountEmail === normEmail
         ? buildWorkspaceLinkParams(bootPtr.workspace)
         : null;
+
+    if (redirected.missingDriveScope) {
+      return completeMissingScopeRedirectBoot({
+        set,
+        hydrateFromCacheIfAvailable,
+        profile: redirected.profile,
+        email,
+        didSwitchAccount,
+        urlLink,
+        bootLink,
+        allowBootRestore,
+      });
+    }
+
     const targetLink =
       (!didSwitchAccount ? consumePendingWorkspaceLink() : null) ||
       urlLink ||
-      (!didSwitchAccount && (get().staySignedIn || bootPtr?.temporaryRedirectOnly)
-        ? bootLink || getLastWorkspaceLink(email)
-        : null);
+      (!didSwitchAccount && allowBootRestore ? bootLink || getLastWorkspaceLink(email) : null);
 
     set({
       isAuthenticated: true,
       userProfile: redirected.profile,
       rememberedAccount: getRememberedAccount() ?? redirected.profile,
       sessionExpired: false,
+      missingDriveScope: false,
+      driveScopeRetryNotice: false,
       accessBlocked: null,
       pendingLink: targetLink ?? null,
       busyMessage: targetLink ? getDict().messages.syncingDb : null,
@@ -289,6 +359,7 @@ async function tryRestoreViaUrlOrCachedBoot(params: {
   hydrateFromCacheIfAvailable: HydrateFromCacheFn;
   urlLink: WorkspaceLinkParams | null;
   cachedSession: StoredToken | null;
+  missingDriveScope: boolean;
   remembered: GoogleUserProfile | null;
   effectiveProfile: GoogleUserProfile | null;
 }): Promise<boolean> {
@@ -298,6 +369,7 @@ async function tryRestoreViaUrlOrCachedBoot(params: {
     hydrateFromCacheIfAvailable,
     urlLink,
     cachedSession,
+    missingDriveScope,
     remembered,
     effectiveProfile,
   } = params;
@@ -308,10 +380,12 @@ async function tryRestoreViaUrlOrCachedBoot(params: {
       isAuthenticated: true,
       userProfile: effectiveProfile,
       rememberedAccount: remembered ?? effectiveProfile,
-      sessionExpired: !cachedSession,
+      sessionExpired: !cachedSession && !missingDriveScope,
+      missingDriveScope,
+      ...(missingDriveScope ? {} : { driveScopeRetryNotice: false }),
       applicationsFolder: getSavedApplicationsFolder(email),
     });
-    if (cachedSession || !isIosStandalonePwa()) {
+    if (!missingDriveScope && (cachedSession || !isIosStandalonePwa())) {
       void get().flushAndRevalidateWorkspace({ silent: true });
     }
   };
@@ -327,16 +401,30 @@ async function tryRestoreViaUrlOrCachedBoot(params: {
       set({
         activeWorkspace: null,
         isHydratingCache: false,
-        isAuthenticated: Boolean(cachedSession),
+        isAuthenticated: Boolean(cachedSession) || missingDriveScope,
       });
     }
     set({ pendingLink: urlLink });
+    if (missingDriveScope) {
+      set({
+        isAuthenticated: true,
+        userProfile: effectiveProfile,
+        rememberedAccount: remembered ?? effectiveProfile,
+        sessionExpired: false,
+        missingDriveScope: true,
+        busyMessage: null,
+        applicationsFolder: getSavedApplicationsFolder(email),
+      });
+      return true;
+    }
     if (cachedSession) {
       set({
         isAuthenticated: true,
         userProfile: cachedSession.profile,
         rememberedAccount: remembered ?? cachedSession.profile,
         sessionExpired: false,
+        missingDriveScope: false,
+        driveScopeRetryNotice: false,
         applicationsFolder: getSavedApplicationsFolder(email),
       });
       await get().openGoogleWorkspaceByLink(urlLink);
@@ -406,8 +494,14 @@ export function createAuthBootSlice(
         }
 
         const cachedSession = syncCachedSessionFromStorage();
+        const scopeInsufficientSession = cachedSession ? null : getScopeInsufficientSession();
+        const missingDriveScope = Boolean(scopeInsufficientSession);
         const remembered = getRememberedAccount();
-        const effectiveProfile = cachedSession?.profile ?? remembered ?? get().userProfile;
+        const effectiveProfile =
+          cachedSession?.profile ??
+          scopeInsufficientSession?.profile ??
+          remembered ??
+          get().userProfile;
         const email = effectiveProfile?.email;
 
         if (
@@ -417,6 +511,7 @@ export function createAuthBootSlice(
             hydrateFromCacheIfAvailable,
             urlLink,
             cachedSession,
+            missingDriveScope,
             remembered,
             effectiveProfile,
           })
@@ -429,9 +524,24 @@ export function createAuthBootSlice(
           set({
             activeWorkspace: null,
             isHydratingCache: false,
-            isAuthenticated: Boolean(cachedSession),
-            userProfile: cachedSession?.profile ?? null,
+            isAuthenticated: Boolean(cachedSession) || missingDriveScope,
+            userProfile: cachedSession?.profile ?? scopeInsufficientSession?.profile ?? null,
           });
+        }
+
+        if (missingDriveScope) {
+          const preservedLink = urlLink || loadPendingWorkspaceLink() || get().pendingLink;
+          set({
+            isAuthenticated: true,
+            userProfile: effectiveProfile,
+            rememberedAccount: remembered ?? effectiveProfile,
+            sessionExpired: false,
+            missingDriveScope: true,
+            pendingLink: preservedLink ?? null,
+            busyMessage: null,
+            applicationsFolder: getSavedApplicationsFolder(email),
+          });
+          return;
         }
 
         if (cachedSession) {
@@ -440,6 +550,8 @@ export function createAuthBootSlice(
             userProfile: cachedSession.profile,
             rememberedAccount: remembered ?? cachedSession.profile,
             sessionExpired: false,
+            missingDriveScope: false,
+            driveScopeRetryNotice: false,
             applicationsFolder: getSavedApplicationsFolder(email),
           });
           const lastWs = !urlLink && get().staySignedIn ? getLastWorkspaceLink(email) : null;

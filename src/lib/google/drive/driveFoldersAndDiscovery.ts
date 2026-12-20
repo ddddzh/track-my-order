@@ -261,7 +261,11 @@ export async function findApplicationsFolder(
       }
       saveApplicationsFolder(null, accountEmail);
     } catch (err) {
-      if (err instanceof DriveApiError && (err.status === 403 || err.status === 404)) {
+      if (
+        err instanceof DriveApiError &&
+        !err.isInsufficientScope &&
+        (err.status === 403 || err.status === 404)
+      ) {
         saveApplicationsFolder(null, accountEmail);
       } else {
         throw err;

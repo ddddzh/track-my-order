@@ -88,11 +88,13 @@ function resolveAccountRowSummary(params: {
   userProfile: GoogleUserProfile | null;
   syncState: WorkspaceSyncState;
   sessionExpired: boolean;
+  missingDriveScope: boolean;
   unsyncedCount: number;
   sDict: ReturnType<typeof useI18n>['dict']['settings'];
   fmt: ReturnType<typeof useI18n>['fmt'];
 }) {
-  const { userProfile, syncState, sessionExpired, unsyncedCount, sDict, fmt } = params;
+  const { userProfile, syncState, sessionExpired, missingDriveScope, unsyncedCount, sDict, fmt } =
+    params;
   const accountLabel =
     (userProfile?.email || userProfile?.name || '').trim() || sDict.accountRowFallback;
   const accountInitial = (
@@ -100,7 +102,9 @@ function resolveAccountRowSummary(params: {
   ).toUpperCase();
 
   let status = { dot: 'bg-[#34C759]', text: sDict.accountSyncedShort };
-  if (syncState === 'error') {
+  if (missingDriveScope) {
+    status = { dot: 'bg-[#FF9500]', text: sDict.accountMissingScopeShort };
+  } else if (syncState === 'error') {
     status = { dot: 'bg-[#FF3B30]', text: sDict.accountErrorShort };
   } else if (sessionExpired || syncState === 'cached_offline') {
     status = { dot: 'bg-[#8E8E93]', text: sDict.accountExpiredShort };
@@ -165,6 +169,7 @@ export function SettingsView({ initialSubPage, initialEntitiesCategory }: Settin
     isAuthenticated,
     userProfile,
     sessionExpired,
+    missingDriveScope,
     syncState,
     unsyncedCount,
     settingsResetNonce,
@@ -239,6 +244,7 @@ export function SettingsView({ initialSubPage, initialEntitiesCategory }: Settin
     userProfile,
     syncState,
     sessionExpired,
+    missingDriveScope,
     unsyncedCount,
     sDict: dict.settings,
     fmt,

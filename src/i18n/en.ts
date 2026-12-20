@@ -293,6 +293,29 @@ export const en = {
     unlockStep2: '② Click "Select" to open immediately',
   },
 
+  drivePermission: {
+    title: 'Google Drive Permission Needed',
+    subtitle:
+      'You are signed in as {email}, so there is no need to sign out. In Google’s authorization popup, check the Google Drive box so Track My Order can read and write your order spreadsheet and upload receipts or photos.',
+    subtitleFallback:
+      'You are already signed in—no need to sign out. In Google’s authorization popup, check the Google Drive box so Track My Order can read and write your order spreadsheet and upload receipts or photos.',
+    privacyNote:
+      'Strict drive.file boundary: Track My Order can only access databases and attachments you create or explicitly open with this app—never your other personal Google Drive files.',
+    pendingLinkNotice: 'Once authorized, "{name}" will open automatically.',
+    retryStillUnchecked:
+      'The Google Drive checkbox was still left unchecked in the popup. Please open the authorization window again, check the box next to Google Drive, and click Continue.',
+    authorizeBtn: 'Authorize Google Drive Access',
+    grantedToast: 'Google Drive access authorized',
+    svgTitle: 'Check the Google Drive box in Google’s popup',
+    svgHeader: 'Select what Track My Order can access',
+    svgDriveRowTitle: 'Google Drive (drive.file)',
+    svgDriveRowDesc: 'Only files & folders created or opened with this app',
+    svgDriveScopeTag: 'Required',
+    svgContinueBtn: 'Continue',
+    svgStep1: '① Check the Google Drive box',
+    svgStep2: '② Click "Continue"',
+  },
+
   dbInfoModal: {
     title: 'Database Information',
     secOverview: 'Storage & Location',
@@ -859,6 +882,7 @@ export const en = {
     accountPendingShort: '{count} pending',
     accountExpiredShort: 'Expired',
     accountErrorShort: 'Sync issue',
+    accountMissingScopeShort: 'Drive auth needed',
     staySignedInTitle: 'Keep signed in (Auto-reconnect)',
     staySignedInDesc: 'Saves session across browser restarts and automatically renews after Google’s 1-hour OAuth token limit.',
     signOut: 'Sign Out',
@@ -941,6 +965,10 @@ export const en = {
       expiredSub: 'Local cache remains available. Reconnect to sync.',
       errorTitle: 'Cloud sync encountered an issue',
       errorSub: 'Your local changes are safe. Tap to retry.',
+      missingScopeTitle: 'Google Drive permission not granted',
+      missingScopeSub:
+        'Check the Google Drive box in Google’s consent window to enable cloud sync and uploads.',
+      grantDriveBtn: 'Authorize',
       secCachePref: 'Offline Cache & Persistent Sign-In',
       staySignedTitle: 'Keep signed in & local offline cache',
       staySignedBody:
@@ -1062,6 +1090,8 @@ export const en = {
     staySignedInOn: 'Auto-reconnect enabled for this browser',
     staySignedInOff: 'Auto-reconnect disabled (session ends when tab closes)',
     signedOut: 'Signed out of Google',
+    missingDriveScopeError:
+      'Google Drive permission was not checked during sign-in. Tap "Authorize Google Drive" and check the Google Drive box to continue.',
     pickingFolder: 'Select a target Google Drive folder...',
     initializingFolder: 'Initializing Sheet & attachments/ in "{name}"...',
     createdDbInFolder: 'Created database in "{name}"',
@@ -1373,8 +1403,16 @@ export const en = {
       'Tap Sync to connect to Google Drive before performing this action.',
     permissionDeniedTitle:
       'Write access unavailable — {count} local {count|change|changes} paused',
+    permissionDeniedOwnerHint:
+      'Ask the database owner to confirm your Editor access, then retry sync.',
     permissionDeniedRetry: 'Retry Sync',
     permissionDeniedDiscard: 'Discard Local & Load Cloud',
+    missingDriveScopeStatus: 'Drive permission needed',
+    missingDriveScopeBanner:
+      'Google Drive permission was not checked — cloud sync is paused until authorized.',
+    missingDriveScopeBannerUnsynced:
+      'Google Drive permission needed — {count} local {count|change|changes} saved locally and ready to sync.',
+    grantDriveBannerBtn: 'Authorize Google Drive',
     discardedLocalChanges: 'Reverted to latest cloud read-only snapshot',
     unsyncedSignOutConfirm:
       'You have {count} unsynced local {count|change|changes}. Sign out and discard unsynced data?',

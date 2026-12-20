@@ -1,5 +1,11 @@
 import { DriveApiError } from './driveClient';
+import {
+  isMissingDriveScopeError,
+  MISSING_DRIVE_SCOPE_ERROR_PREFIX,
+} from './oauthScope';
 import { SheetsApiError } from './sheetsClient';
+
+export { isMissingDriveScopeError, MISSING_DRIVE_SCOPE_ERROR_PREFIX };
 
 const TRANSPORT_FAILURE_RE =
   /failed to fetch|networkerror|load failed|network request failed|fetch failed/i;
@@ -27,6 +33,9 @@ export function isOfflineOrAuthDeferrableError(err: unknown): boolean {
 }
 
 export function isForbiddenGoogleApiError(err: unknown): boolean {
+  if (isMissingDriveScopeError(err)) {
+    return false;
+  }
   if (
     err &&
     typeof err === 'object' &&

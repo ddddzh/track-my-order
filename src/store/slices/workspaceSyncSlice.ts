@@ -9,8 +9,10 @@ import {
 import {
   getCachedSession,
   getRememberedAccount,
+  getScopeInsufficientSession,
   getValidAccessToken,
   isIosStandalonePwa,
+  isMissingDriveScopeError,
   requestGoogleAccessToken,
 } from '../../lib/google/auth';
 import { getSavedApplicationsFolder } from '../../lib/google/config';
@@ -72,6 +74,7 @@ function isolateWorkspaceOnAccountMismatch(
   get: StoreGet,
   profile: AppState['userProfile'],
   includeToast: boolean,
+  missingDriveScope = false,
 ): void {
   bumpSyncEpoch();
   revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
@@ -87,6 +90,9 @@ function isolateWorkspaceOnAccountMismatch(
     userProfile: profile,
     rememberedAccount: getRememberedAccount() ?? profile,
     sessionExpired: false,
+    missingDriveScope,
+    driveScopeRetryNotice: false,
+    discoveredWorkspaces: [],
     activeWorkspace: null,
     ...buildSnapshotStatePatch(null),
     baseSnapshot: null,
@@ -96,7 +102,7 @@ function isolateWorkspaceOnAccountMismatch(
     unsyncedCount: 0,
     syncState: 'idle',
     applicationsFolder: getSavedApplicationsFolder(profile?.email),
-    ...(includeToast
+    ...(includeToast && !missingDriveScope
       ? {
           toastMessage: profile
             ? fmt(getDict().messages.signedInAs, { email: profile.email })
@@ -104,6 +110,67 @@ function isolateWorkspaceOnAccountMismatch(
           toastAction: null,
         }
       : {}),
+  });
+}
+
+function computePausedSyncState(get: StoreGet): AppState['syncState'] {
+  if (get().syncState === 'permission_denied') return 'permission_denied';
+  return get().unsyncedCount > 0 ? 'pending_push' : 'cached_offline';
+}
+
+async function trySilentTokenRefreshBeforeFlush(params: {
+  set: StoreSet;
+  get: StoreGet;
+  currentlyMissingScope: boolean;
+}): Promise<boolean> {
+  const { set, get, currentlyMissingScope } = params;
+  if (currentlyMissingScope) {
+    set({
+      missingDriveScope: true,
+      sessionExpired: false,
+      syncState: computePausedSyncState(get),
+    });
+    return false;
+  }
+  if (!isIosStandalonePwa() && (get().rememberedAccount?.email || get().userProfile?.email)) {
+    try {
+      await getValidAccessToken();
+      set({ sessionExpired: false, missingDriveScope: false });
+      return true;
+    } catch (err) {
+      if (isMissingDriveScopeError(err)) {
+        set({
+          missingDriveScope: true,
+          sessionExpired: false,
+          syncState: computePausedSyncState(get),
+        });
+        return false;
+      }
+    }
+  }
+  set({ sessionExpired: true, syncState: computePausedSyncState(get) });
+  return false;
+}
+
+async function stageBundleBeforeFlushInteractiveAuth(
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+  ws: WorkspaceDescriptor,
+): Promise<void> {
+  if (isIosStandalonePwa()) {
+    await persistCurrentBundleToCache({
+      forcePersistForRedirect: true,
+      temporaryRedirectOnly: !get().staySignedIn,
+    });
+    await flushPendingCacheWrites();
+    savePendingWorkspaceLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta), {
+      persistAcrossRedirect: true,
+    });
+    return;
+  }
+  void persistCurrentBundleToCache({
+    forcePersistForRedirect: true,
+    temporaryRedirectOnly: !get().staySignedIn,
   });
 }
 
@@ -118,69 +185,51 @@ async function ensureValidTokenBeforeFlush(params: {
   const { set, get, persistCurrentBundleToCache, ws, interactiveAuth, silent } = params;
   if (getCachedSession()) return true;
 
-  const markExpiredDefer = () => {
-    set({
-      sessionExpired: true,
-      syncState:
-        get().syncState === 'permission_denied'
-          ? 'permission_denied'
-          : get().unsyncedCount > 0
-            ? 'pending_push'
-            : 'cached_offline',
-    });
-  };
+  const currentlyMissingScope =
+    get().missingDriveScope || Boolean(getScopeInsufficientSession());
 
   if (!interactiveAuth) {
-    if (!isIosStandalonePwa() && (get().rememberedAccount?.email || get().userProfile?.email)) {
-      try {
-        await getValidAccessToken();
-        set({ sessionExpired: false });
-        return true;
-      } catch {
-        markExpiredDefer();
-        return false;
-      }
-    }
-    markExpiredDefer();
-    return false;
+    return trySilentTokenRefreshBeforeFlush({ set, get, currentlyMissingScope });
   }
 
   const prevEmail = normalizeCacheAccountEmail(
     get().userProfile?.email || get().rememberedAccount?.email,
   );
-  if (isIosStandalonePwa()) {
-    await persistCurrentBundleToCache({
-      forcePersistForRedirect: true,
-      temporaryRedirectOnly: !get().staySignedIn,
-    });
-    await flushPendingCacheWrites();
-    savePendingWorkspaceLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta), {
-      persistAcrossRedirect: true,
-    });
-  } else {
-    void persistCurrentBundleToCache({
-      forcePersistForRedirect: true,
-      temporaryRedirectOnly: !get().staySignedIn,
-    });
-  }
+  await stageBundleBeforeFlushInteractiveAuth(get, persistCurrentBundleToCache, ws);
 
   try {
     const hint = get().userProfile?.email || get().rememberedAccount?.email;
-    const { profile } = await requestGoogleAccessToken({
+    const { profile, hasDriveScope } = await requestGoogleAccessToken({
       interactive: true,
-      prompt: '',
+      prompt: currentlyMissingScope ? 'consent' : '',
       hint,
     });
     const nextEmail = normalizeCacheAccountEmail(profile?.email);
     if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-      isolateWorkspaceOnAccountMismatch(set, get, profile, true);
-      void get()
-        .refreshApplicationsFolder()
-        .then((f) => get().refreshDiscoveredWorkspaces(f));
+      isolateWorkspaceOnAccountMismatch(set, get, profile, true, !hasDriveScope);
+      if (hasDriveScope) {
+        void get()
+          .refreshApplicationsFolder()
+          .then((f) => get().refreshDiscoveredWorkspaces(f));
+      }
       return false;
     }
 
     const nextProfile = profile ?? get().userProfile;
+    if (!hasDriveScope) {
+      set({
+        isAuthenticated: true,
+        userProfile: nextProfile,
+        rememberedAccount: getRememberedAccount() ?? nextProfile,
+        sessionExpired: false,
+        missingDriveScope: true,
+        driveScopeRetryNotice: currentlyMissingScope,
+        errorMessage: silent ? null : getDict().drivePermission.retryStillUnchecked,
+        syncState: computePausedSyncState(get),
+      });
+      return false;
+    }
+
     clearNegativeAttachmentPreviewCache();
     clearNegativeItemThumbnailCache();
     set({
@@ -188,13 +237,18 @@ async function ensureValidTokenBeforeFlush(params: {
       userProfile: nextProfile,
       rememberedAccount: getRememberedAccount() ?? nextProfile,
       sessionExpired: false,
+      missingDriveScope: false,
+      driveScopeRetryNotice: false,
       errorMessage: null,
     });
     return true;
   } catch (err) {
     if (!silent) {
-      const { message } = handleErrorMessage(err);
-      set({ errorMessage: message });
+      const { message, isMissingDriveScope } = handleErrorMessage(err);
+      set({
+        errorMessage: message,
+        ...(isMissingDriveScope ? { missingDriveScope: true, sessionExpired: false } : {}),
+      });
     }
     return false;
   }
@@ -326,6 +380,8 @@ export function createWorkspaceSyncSlice(
       }
 
       if (!getCachedSession()) {
+        const currentlyMissingScope =
+          get().missingDriveScope || Boolean(getScopeInsufficientSession());
         if (isIosStandalonePwa()) {
           savePendingWorkspaceLink(buildWorkspaceLinkParams(ws, get().snapshot?.meta), {
             persistAcrossRedirect: true,
@@ -333,21 +389,38 @@ export function createWorkspaceSyncSlice(
         }
         try {
           const hint = get().userProfile?.email || get().rememberedAccount?.email;
-          const { profile } = await requestGoogleAccessToken({
+          const { profile, hasDriveScope } = await requestGoogleAccessToken({
             interactive: true,
-            prompt: '',
+            prompt: currentlyMissingScope ? 'consent' : '',
             hint,
           });
           const nextEmail = normalizeCacheAccountEmail(profile?.email);
           if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-            isolateWorkspaceOnAccountMismatch(set, get, profile, false);
+            isolateWorkspaceOnAccountMismatch(set, get, profile, false, !hasDriveScope);
             return;
           }
-        } catch (err) {
-          const { message, isSessionExpired } = handleErrorMessage(err);
+          if (!hasDriveScope) {
+            set({
+              missingDriveScope: true,
+              driveScopeRetryNotice: currentlyMissingScope,
+              sessionExpired: false,
+              errorMessage: getDict().drivePermission.retryStillUnchecked,
+            });
+            return;
+          }
+          clearNegativeAttachmentPreviewCache();
+          clearNegativeItemThumbnailCache();
           set({
-            syncState: 'permission_denied',
+            missingDriveScope: false,
+            driveScopeRetryNotice: false,
+            sessionExpired: false,
+          });
+        } catch (err) {
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+          set({
+            syncState: isMissingDriveScope ? get().syncState : 'permission_denied',
             sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
             errorMessage: message,
           });
           return;
@@ -388,10 +461,15 @@ export function createWorkspaceSyncSlice(
             });
             return;
           }
-          const { message, isSessionExpired } = handleErrorMessage(err);
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
           set({
-            syncState: 'permission_denied',
+            syncState: isMissingDriveScope
+              ? get().unsyncedCount > 0
+                ? 'pending_push'
+                : 'cached_offline'
+              : 'permission_denied',
             sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
             errorMessage: message,
           });
         }
@@ -441,13 +519,17 @@ export function createWorkspaceSyncSlice(
           pendingAttachmentCount: totalForWorkspace,
         };
         const unsynced = countUnsyncedChanges(get().baseSnapshot, get().snapshot, nextMeta);
+        const missingScopeNow =
+          get().missingDriveScope || Boolean(getScopeInsufficientSession());
         set({
           pendingAttachmentRecords: nextPendingRecords,
           syncMeta: nextMeta,
           unsyncedCount: unsynced,
           syncState:
             get().syncState === 'permission_denied' ? 'permission_denied' : 'pending_push',
-          sessionExpired: !getCachedSession() ? true : get().sessionExpired,
+          missingDriveScope: missingScopeNow,
+          sessionExpired:
+            !getCachedSession() && !missingScopeNow ? true : get().sessionExpired,
           toastMessage: fmt(getDict().sync.queuedOfflineAttachments, { count: items.length }),
           toastAction: null,
         });

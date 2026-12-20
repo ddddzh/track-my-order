@@ -19,6 +19,9 @@ import { ConnectExistingDbsView } from './connect/ConnectExistingDbsView';
 const AccessBlockedView = lazyComponent(() =>
   import('./AccessBlockedView').then((m) => m.AccessBlockedView),
 );
+const DrivePermissionRequiredView = lazyComponent(() =>
+  import('./DrivePermissionRequiredView').then((m) => m.DrivePermissionRequiredView),
+);
 const ConnectCreateDbView = lazyComponent(() =>
   import('./connect/ConnectCreateDbView').then((m) => m.ConnectCreateDbView),
 );
@@ -114,6 +117,7 @@ export function ConnectScreen() {
     userProfile,
     rememberedAccount,
     sessionExpired,
+    missingDriveScope,
     discoveredWorkspaces,
     recentWorkspaces,
     applicationsFolder,
@@ -207,7 +211,7 @@ export function ConnectScreen() {
         <div className="mt-6 space-y-5">
           <ConnectSignedInAccountBar
             userProfile={userProfile}
-            sessionExpired={sessionExpired}
+            sessionExpired={sessionExpired && !missingDriveScope}
             busy={busy}
             onSwitchAccount={() => {
               if (!confirmAccountDiscardIfNeeded()) return;
@@ -220,7 +224,9 @@ export function ConnectScreen() {
             onReconnect={() => void reconnectGoogle()}
           />
 
-          {accessBlocked ? (
+          {missingDriveScope ? (
+            <DrivePermissionRequiredView />
+          ) : accessBlocked ? (
             <AccessBlockedView />
           ) : pendingLink && busyMessage ? (
             <ConnectOpeningDirectDbCard pendingName={pendingLink.name} />

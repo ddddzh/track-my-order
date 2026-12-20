@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
+  getActiveAccountEmailHint,
+  getAuthEpoch,
   getCachedSession,
   getRememberedAccount,
+  getScopeInsufficientSession,
   getValidAccessToken,
   invalidateCachedToken,
   isStaySignedInEnabled,
@@ -17,8 +20,19 @@ import {
 } from '../google/auth';
 import {
   clearLegacySavedGoogleCredentials,
+  DRIVE_FILE_SCOPE,
+  DRIVE_FULL_SCOPE,
   getGoogleCredentials,
 } from '../google/config';
+import {
+  createMissingDriveScopeError,
+  hasRequiredDriveScope,
+  isDriveScopeMissing,
+  isGoogleApiInsufficientScopeBody,
+  isMissingDriveScopeError,
+  MISSING_DRIVE_SCOPE_ERROR_PREFIX,
+  parseGrantedScopes,
+} from '../google/oauthScope';
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -459,6 +473,207 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
 
     expect(onSignedOut).toHaveBeenCalledTimes(1);
     expect(getCachedSession()).toBeNull();
+    unsubscribe();
+  });
+
+  it('parses OAuth scopes and distinguishes insufficient OAuth scope from file-level ACL 403 bodies', () => {
+    expect(parseGrantedScopes(undefined)).toBeUndefined();
+    expect(parseGrantedScopes(null)).toBeUndefined();
+    expect(parseGrantedScopes('')).toEqual([]);
+    expect(parseGrantedScopes('   ')).toEqual([]);
+    expect(parseGrantedScopes(`email  profile   ${DRIVE_FILE_SCOPE} email`)).toEqual([
+      'email',
+      'profile',
+      DRIVE_FILE_SCOPE,
+    ]);
+    expect(parseGrantedScopes(['email profile', DRIVE_FULL_SCOPE])).toEqual([
+      'email',
+      'profile',
+      DRIVE_FULL_SCOPE,
+    ]);
+
+    expect(hasRequiredDriveScope(undefined)).toBe(true);
+    expect(isDriveScopeMissing(undefined)).toBe(false);
+    expect(hasRequiredDriveScope([])).toBe(false);
+    expect(hasRequiredDriveScope(['https://www.googleapis.com/auth/userinfo.email'])).toBe(false);
+    expect(hasRequiredDriveScope([DRIVE_FILE_SCOPE])).toBe(true);
+    expect(hasRequiredDriveScope([DRIVE_FULL_SCOPE])).toBe(true);
+
+    expect(
+      isGoogleApiInsufficientScopeBody({
+        error: {
+          code: 403,
+          message: 'Request had insufficient authentication scopes.',
+          details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isGoogleApiInsufficientScopeBody({
+        error: {
+          code: 403,
+          errors: [{ domain: 'global', reason: 'insufficientPermissions' }],
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isGoogleApiInsufficientScopeBody({
+        error: {
+          code: 403,
+          message: 'The user does not have sufficient permissions for this file.',
+          errors: [{ domain: 'global', reason: 'insufficientFilePermissions' }],
+        },
+      }),
+    ).toBe(false);
+
+    const scopeErr = createMissingDriveScopeError();
+    expect(scopeErr.message.startsWith(MISSING_DRIVE_SCOPE_ERROR_PREFIX)).toBe(true);
+    expect(isMissingDriveScopeError(scopeErr)).toBe(true);
+    expect(isMissingDriveScopeError(new Error('SESSION_EXPIRED: expired'))).toBe(false);
+  });
+
+  it('isolates GIS tokens missing drive.file, preserves hint on prompt=consent, and bumps authEpoch only once Drive scope is granted', async () => {
+    const env = setupBrowserGlobals();
+    let grantDriveInPopup = false;
+    env.triggerTokenResponse = (_req, cb) => {
+      cb({
+        access_token: grantDriveInPopup ? 'tok_with_drive' : 'tok_no_drive',
+        expires_in: 3600,
+        scope: grantDriveInPopup
+          ? `https://www.googleapis.com/auth/userinfo.email ${DRIVE_FILE_SCOPE}`
+          : 'https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile',
+      });
+    };
+
+    const epochBefore = getAuthEpoch();
+    const first = await requestGoogleAccessToken({
+      interactive: true,
+      prompt: 'select_account',
+    });
+    expect(first.hasDriveScope).toBe(false);
+    expect(first.profile?.email).toBe('alice@gmail.com');
+    expect(getCachedSession()).toBeNull();
+    expect(getScopeInsufficientSession()?.accessToken).toBe('tok_no_drive');
+    expect(getAuthEpoch()).toBe(epochBefore);
+
+    // Even when stay-signed-in is disabled, email hint falls back to the scope-insufficient session
+    setStaySignedInEnabled(false);
+    expect(getActiveAccountEmailHint()).toBe('alice@gmail.com');
+    setStaySignedInEnabled(true);
+
+    // getValidAccessToken throws MISSING_DRIVE_SCOPE immediately without silent prompt=none or SESSION_EXPIRED
+    await expect(getValidAccessToken()).rejects.toThrow(/^MISSING_DRIVE_SCOPE:/);
+    await expect(getValidAccessToken({ passive: true })).rejects.toThrow(/^MISSING_DRIVE_SCOPE:/);
+    expect(env.tokenClientRequests).toHaveLength(1);
+
+    // Re-prompting with prompt='consent' preserves hint='alice@gmail.com' (not treated as account switch)
+    grantDriveInPopup = true;
+    const second = await requestGoogleAccessToken({
+      interactive: true,
+      prompt: 'consent',
+    });
+    expect(env.tokenClientRequests[1]).toEqual({
+      prompt: 'consent',
+      hint: 'alice@gmail.com',
+    });
+    expect(second.hasDriveScope).toBe(true);
+    expect(getCachedSession()?.accessToken).toBe('tok_with_drive');
+    expect(getScopeInsufficientSession()).toBeNull();
+    expect(getAuthEpoch()).toBe(epochBefore + 1);
+    expect(await getValidAccessToken()).toBe('tok_with_drive');
+  });
+
+  it('propagates MISSING_DRIVE_SCOPE if background silent refresh returns a token without drive.file', async () => {
+    const env = setupBrowserGlobals();
+    let callIdx = 0;
+    env.triggerTokenResponse = (_req, cb) => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        cb({
+          access_token: 'tok_expiring',
+          expires_in: 30,
+          scope: `email ${DRIVE_FILE_SCOPE}`,
+        });
+      } else {
+        cb({
+          access_token: 'tok_silent_stripped_drive',
+          expires_in: 3600,
+          scope: 'email profile',
+        });
+      }
+    };
+
+    await requestGoogleAccessToken({ interactive: true, prompt: 'select_account' });
+    await expect(getValidAccessToken()).rejects.toThrow(/^MISSING_DRIVE_SCOPE:/);
+  });
+
+  it('detects missing or granted drive.file scope in OAuth redirect hash and cross-tab storage sync', async () => {
+    const env = setupBrowserGlobals();
+
+    env.setHash(
+      '#access_token=tok_redir_partial&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20openid',
+    );
+    const partial = await consumeOAuthRedirectHash();
+    expect(partial).toEqual({
+      kind: 'success',
+      accessToken: 'tok_redir_partial',
+      profile: {
+        email: 'alice@gmail.com',
+        name: 'Alice',
+        picture: 'https://example.com/alice.png',
+      },
+      silent: false,
+      grantedScopes: ['https://www.googleapis.com/auth/userinfo.email', 'openid'],
+      missingDriveScope: true,
+    });
+    expect(getCachedSession()).toBeNull();
+    expect(getScopeInsufficientSession()?.accessToken).toBe('tok_redir_partial');
+    expect(canAttemptSilentReconnect()).toBe(false);
+
+    // Cross-tab storage update: scope-insufficient token does not bump authEpoch; Drive-ready token does
+    const epochStart = getAuthEpoch();
+    const onRefreshed = vi.fn();
+    const unsubscribe = subscribeAuthStorageChanges({
+      onSessionRefreshed: onRefreshed,
+      onSignedOut: vi.fn(),
+    });
+
+    const tabBStillMissing = {
+      accessToken: 'tok_tab_b_no_drive',
+      expiresAt: Date.now() + 3_600_000,
+      profile: { email: 'alice@gmail.com', name: 'Alice' },
+      grantedScopes: ['https://www.googleapis.com/auth/userinfo.email'],
+    };
+    localStorage.setItem('ordervault.google.token.v1', JSON.stringify(tabBStillMissing));
+    for (const listener of env.storageListeners) {
+      listener({
+        key: 'ordervault.google.token.v1',
+        newValue: JSON.stringify(tabBStillMissing),
+        storageArea: localStorage,
+      } as StorageEvent);
+    }
+    expect(onRefreshed).toHaveBeenCalledTimes(1);
+    expect(getAuthEpoch()).toBe(epochStart);
+    expect(getCachedSession()).toBeNull();
+
+    const tabBGranted = {
+      accessToken: 'tok_tab_b_with_drive',
+      expiresAt: Date.now() + 3_650_000,
+      profile: { email: 'alice@gmail.com', name: 'Alice' },
+      grantedScopes: ['https://www.googleapis.com/auth/userinfo.email', DRIVE_FILE_SCOPE],
+    };
+    localStorage.setItem('ordervault.google.token.v1', JSON.stringify(tabBGranted));
+    for (const listener of env.storageListeners) {
+      listener({
+        key: 'ordervault.google.token.v1',
+        newValue: JSON.stringify(tabBGranted),
+        storageArea: localStorage,
+      } as StorageEvent);
+    }
+    expect(onRefreshed).toHaveBeenCalledTimes(2);
+    expect(getAuthEpoch()).toBe(epochStart + 1);
+    expect(getCachedSession()?.accessToken).toBe('tok_tab_b_with_drive');
+    expect(getScopeInsufficientSession()).toBeNull();
     unsubscribe();
   });
 });

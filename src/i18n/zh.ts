@@ -289,6 +289,29 @@ export const zh: TranslationDict = {
     unlockStep2: '② 点击右下角「选择」即可直达',
   },
 
+  drivePermission: {
+    title: '需勾选 Google 云端硬盘权限',
+    subtitle:
+      '当前已登录 {email}，无需退出重登。刚才在 Google 授权弹窗中未勾选 Google Drive 权限——只有勾选该项，应用才能读写你的订单表格并上传商品图片与退货凭证。',
+    subtitleFallback:
+      '当前已完成账号登录，无需退出重登。刚才在 Google 授权弹窗中未勾选 Google Drive 权限——只有勾选该项，应用才能读写你的订单表格并上传商品图片与退货凭证。',
+    privacyNote:
+      '严格的 drive.file 隐私边界：本应用仅能访问由本应用创建或你主动选中的订单文件，绝无权限读取你云端硬盘中的任何其他私人文件。',
+    pendingLinkNotice: '完成授权后将自动继续打开「{name}」。',
+    retryStillUnchecked:
+      '刚才的授权窗口中仍未勾选 Google Drive 复选框。请再次打开授权窗口，勾选 Google Drive 权限后再点击「继续」。',
+    authorizeBtn: '重新打开授权窗口',
+    grantedToast: '已完成 Google Drive 权限授权',
+    svgTitle: '在 Google 授权窗口中勾选云盘权限示意',
+    svgHeader: '选择 Track My Order 可以访问的内容',
+    svgDriveRowTitle: 'Google 云端硬盘 (drive.file)',
+    svgDriveRowDesc: '仅限通过本应用创建或主动打开的文件与文件夹',
+    svgDriveScopeTag: '必选',
+    svgContinueBtn: '继续',
+    svgStep1: '① 勾选 Google Drive 权限复选框',
+    svgStep2: '② 点击「继续 / Continue」',
+  },
+
   dbInfoModal: {
     title: '数据库信息',
     secOverview: '存储结构与位置',
@@ -851,6 +874,7 @@ export const zh: TranslationDict = {
     accountPendingShort: '{count} 项待同步',
     accountExpiredShort: '授权过期',
     accountErrorShort: '同步异常',
+    accountMissingScopeShort: '需授权云盘',
     staySignedInTitle: '保持登录状态（自动续期）',
     staySignedInDesc: '关闭浏览器后保留登录，并在 Google 1 小时令牌到期后自动静默续期。',
     signOut: '退出登录',
@@ -930,6 +954,9 @@ export const zh: TranslationDict = {
       expiredSub: '本地缓存可正常查看与记账，点击重新连接云盘。',
       errorTitle: '云端同步遇到问题',
       errorSub: '本地修改已安全保留，请点击重试。',
+      missingScopeTitle: '尚未勾选 Google Drive 云盘权限',
+      missingScopeSub: '请在 Google 授权窗口中勾选 Google Drive 权限，以恢复订单表格同步与附件上传。',
+      grantDriveBtn: '重新授权',
       secCachePref: '离线缓存与登录持久化',
       staySignedTitle: '保持登录与本地离线缓存',
       staySignedBody:
@@ -1048,6 +1075,8 @@ export const zh: TranslationDict = {
     staySignedInOn: '已开启本机自动保持登录',
     staySignedInOff: '已关闭自动保持登录（关闭标签页后退出）',
     signedOut: '已退出 Google 账号',
+    missingDriveScopeError:
+      '登录时未勾选 Google 云端硬盘（Drive）权限。请点击「重新授权」并在弹窗中勾选 Google Drive 权限后继续。',
     pickingFolder: '请在弹窗中选择目标 Google Drive 文件夹...',
     initializingFolder: '正在文件夹「{name}」中初始化数据库与附件目录...',
     createdDbInFolder: '已在「{name}」创建订单数据库',
@@ -1347,8 +1376,14 @@ export const zh: TranslationDict = {
     queuedOfflineAttachments: '已保存在本地 · {count} 个附件待连接云端后自动上传',
     onlineRequiredForAction: '请先点击「同步」连接 Google 云端后再执行此操作。',
     permissionDeniedTitle: '当前无写入权限，{count} 项本地修改暂未同步',
+    permissionDeniedOwnerHint: '请联系数据库所有者确认你的编辑者（Editor）权限后再重试同步。',
     permissionDeniedRetry: '重试同步',
     permissionDeniedDiscard: '放弃本地更改并恢复云端版本',
+    missingDriveScopeStatus: '待授权云盘权限',
+    missingDriveScopeBanner: '尚未勾选 Google Drive 权限，云端读写已暂停，授权后即可恢复同步。',
+    missingDriveScopeBannerUnsynced:
+      '尚未勾选 Google Drive 权限 — {count} 项本地修改已妥善保存，授权后自动同步。',
+    grantDriveBannerBtn: '重新授权',
     discardedLocalChanges: '已恢复为云端最新只读版本',
     unsyncedSignOutConfirm:
       '当前有 {count} 项修改尚未同步到云端，退出登录将丢失这些本地修改，确定继续吗？',

@@ -1,6 +1,13 @@
 import type { AttachmentRecord, DatabaseSnapshot } from '../../types/domain';
-import { getCachedSession, isIosStandalonePwa } from '../../lib/google/auth';
-import { isOfflineOrAuthDeferrableError } from '../../lib/google/networkError';
+import {
+  getCachedSession,
+  getScopeInsufficientSession,
+  isIosStandalonePwa,
+} from '../../lib/google/auth';
+import {
+  isMissingDriveScopeError,
+  isOfflineOrAuthDeferrableError,
+} from '../../lib/google/networkError';
 import { createId } from '../../lib/id';
 import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import { cloneSnapshot, type PendingDriveOp } from '../../lib/snapshotCache';
@@ -261,7 +268,9 @@ export function createAttachmentsCrudSlice(
 
       const canAttemptOnlineUpload = (): boolean => {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
-        if (get().sessionExpired) return false;
+        if (get().sessionExpired || get().missingDriveScope || getScopeInsufficientSession()) {
+          return false;
+        }
         if (isIosStandalonePwa() && !getCachedSession()) return false;
         return true;
       };
@@ -387,16 +396,21 @@ export function createAttachmentsCrudSlice(
         });
       } catch (err) {
         if (get().activeWorkspace?.id !== wsId) return emptyOut;
+        if (activeWorkspace.mode === 'google' && isMissingDriveScopeError(err)) {
+          set({ missingDriveScope: true, sessionExpired: false });
+          return toQueuedReturn(items);
+        }
         if (activeWorkspace.mode === 'google' && isOfflineOrAuthDeferrableError(err)) {
           return toQueuedReturn(items);
         }
-        const { message, isSessionExpired } = handleErrorMessage(err);
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
         const errorMessage = options?.silentSuccessToast
           ? `${fmt(getDict().messages.statusUpdatedAttachmentFailed, { failed: items.length })} (${message})`
           : message;
         set({
           errorMessage,
           sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
           ...(options?.silentSuccessToast ? { toastMessage: null, toastAction: null } : {}),
         });
         return {

@@ -31,6 +31,7 @@ import {
 } from '../lib/google/sheetsClient';
 import {
   getCachedImagesFolderForWorkspace,
+  isMissingDriveScopeError,
   isSessionExpiredError,
   mapToWorkspaceAccessError,
   WorkspaceAccessError,
@@ -146,7 +147,7 @@ async function prepareSpreadsheetSchemaOnOpen(
       return state;
     }
   } catch (err) {
-    if (isSessionExpiredError(err)) throw err;
+    if (isSessionExpiredError(err) || isMissingDriveScopeError(err)) throw err;
     state.coreHeadersValid = false;
     state.effectiveCanEdit = false;
     state.schemaMigrationStatus = {
@@ -202,7 +203,7 @@ async function finalizeSchemaV2AndDedupeOnOpen(
         }
       }
     } catch (err) {
-      if (isSessionExpiredError(err)) throw err;
+      if (isSessionExpiredError(err) || isMissingDriveScopeError(err)) throw err;
       state.effectiveCanEdit = false;
       state.schemaMigrationStatus = {
         status: 'migration_failed',

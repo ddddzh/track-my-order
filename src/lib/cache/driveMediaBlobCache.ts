@@ -330,7 +330,7 @@ class AccountScopedBlobCache {
       if (!validAfterFetch) {
         return { outcome: 'invalidated' };
       }
-      if (fetched.status === 403 || fetched.status === 404) {
+      if (!fetched.isInsufficientScope && (fetched.status === 403 || fetched.status === 404)) {
         this.negativeKeys.add(scopedKey);
       }
       return { outcome: 'miss' };

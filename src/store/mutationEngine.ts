@@ -1,6 +1,9 @@
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../types/domain';
-import { getCachedSession } from '../lib/google/auth';
-import { isOfflineOrAuthDeferrableError } from '../lib/google/networkError';
+import { getCachedSession, getScopeInsufficientSession } from '../lib/google/auth';
+import {
+  isMissingDriveScopeError,
+  isOfflineOrAuthDeferrableError,
+} from '../lib/google/networkError';
 import { nowIso } from '../lib/id';
 import {
   cloneSnapshot,
@@ -94,6 +97,21 @@ async function handleDirectOptimisticRemoteError(params: {
 }): Promise<void> {
   const { err, set, get, persistCurrentBundleToCache, fallbackWs } = params;
 
+  if (isMissingDriveScopeError(err)) {
+    const currentCount = countUnsyncedChanges(
+      get().baseSnapshot,
+      get().snapshot,
+      get().syncMeta,
+    );
+    set({
+      missingDriveScope: true,
+      sessionExpired: false,
+      unsyncedCount: currentCount,
+      syncState: currentCount > 0 ? 'pending_push' : 'cached_offline',
+    });
+    return;
+  }
+
   if (isOfflineOrAuthDeferrableError(err)) {
     const isExpired = err instanceof Error && err.message.startsWith('SESSION_EXPIRED:');
     const currentCount = countUnsyncedChanges(
@@ -123,11 +141,12 @@ async function handleDirectOptimisticRemoteError(params: {
     return;
   }
 
-  const { message, isSessionExpired } = handleErrorMessage(err);
+  const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
   set({
     errorMessage: message,
     sessionExpired: isSessionExpired,
-    syncState: isSessionExpired ? 'pending_push' : 'error',
+    ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+    syncState: isSessionExpired || isMissingDriveScope ? 'pending_push' : 'error',
   });
 }
 
@@ -310,6 +329,8 @@ export function createOptimisticMutationExecutor(
     const optimisticUnsynced = countUnsyncedChanges(activeBase, optimisticLocal, nextSyncMeta);
 
     const hasTokenNow = Boolean(getCachedSession());
+    const missingScopeNow =
+      !hasTokenNow && (get().missingDriveScope || Boolean(getScopeInsufficientSession()));
     const canWriteNow = isOnlineWithValidToken();
     const preFlushedSeq = storeRuntime.lastFlushedMutationSeq;
     const mySeq = ++storeRuntime.localMutationSeq;
@@ -321,7 +342,8 @@ export function createOptimisticMutationExecutor(
       syncMeta: nextSyncMeta,
       unsyncedCount: optimisticUnsynced,
       syncState: canWriteNow ? 'syncing' : 'pending_push',
-      sessionExpired: !hasTokenNow ? true : get().sessionExpired,
+      missingDriveScope: missingScopeNow ? true : get().missingDriveScope,
+      sessionExpired: !hasTokenNow && !missingScopeNow ? true : get().sessionExpired,
       errorMessage: null,
       ...(computed.toastMessage !== undefined
         ? { toastMessage: computed.toastMessage, toastAction: null }
@@ -399,7 +421,13 @@ export function createCatalogMutationHelpers(
     if (activeWorkspace.mode !== 'google') return true;
 
     if (!isOnlineWithValidToken()) {
-      set({ errorMessage: getDict().sync.onlineRequiredForAction });
+      const missingScope = get().missingDriveScope || Boolean(getScopeInsufficientSession());
+      set({
+        ...(missingScope ? { missingDriveScope: true, sessionExpired: false } : {}),
+        errorMessage: missingScope
+          ? getDict().messages.missingDriveScopeError
+          : getDict().sync.onlineRequiredForAction,
+      });
       return false;
     }
 
@@ -490,8 +518,12 @@ export function createCatalogMutationHelpers(
       });
     } catch (err) {
       if (get().activeWorkspace?.id === wsId) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: message,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
       }
       return params.fallbackResult;
     } finally {

@@ -93,8 +93,12 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
         return false;
       } finally {
         set({ busyMessage: null });
@@ -126,8 +130,12 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
         return false;
       } finally {
         set({ busyMessage: null });
@@ -170,8 +178,12 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
         return false;
       } finally {
         set({ busyMessage: null });
@@ -225,8 +237,12 @@ export function createWorkspaceLifecycleSlice(
         });
         return true;
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
         return false;
       } finally {
         set({ busyMessage: null });

@@ -1,7 +1,9 @@
 import type { GoogleUserProfile } from '../../types/domain';
 import {
   clearSilentReconnectGuards,
+  getActiveAccountEmailHint,
   getRememberedAccount,
+  getScopeInsufficientSession,
   hasSilentReconnectTabGuard,
   isSilentReconnectInCooldown,
   isStaySignedInEnabled,
@@ -14,6 +16,7 @@ import {
   type OAuthPrompt,
 } from './authSessionStore';
 import { getGoogleCredentials, GOOGLE_SCOPES } from './config';
+import { isDriveScopeMissing, parseGrantedScopes } from './oauthScope';
 
 type OAuthRedirectResult =
   | {
@@ -22,6 +25,8 @@ type OAuthRedirectResult =
       profile: GoogleUserProfile | null;
       silent: boolean;
       switchAccount?: boolean;
+      grantedScopes?: string[];
+      missingDriveScope?: boolean;
     }
   | {
       kind: 'silent_failed';
@@ -69,6 +74,9 @@ export function canAttemptSilentReconnect(now = Date.now()): boolean {
   const remembered = getRememberedAccount();
   if (!remembered?.email) return false;
 
+  // Never bounce via silent prompt=none when an unexpired session already exists without Drive scope
+  if (getScopeInsufficientSession(now)) return false;
+
   // Per-tab guard: never attempt silent redirect twice in the same tab lifecycle
   if (hasSilentReconnectTabGuard()) return false;
 
@@ -112,7 +120,7 @@ export function startOAuthRedirectFlow(options?: {
   const loginHint =
     switchAccount || prompt === 'select_account'
       ? undefined
-      : options?.loginHint || getRememberedAccount()?.email;
+      : options?.loginHint || getActiveAccountEmailHint() || undefined;
 
   const state = `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   if (switchAccount) {
@@ -175,24 +183,63 @@ export function isPendingAccountSwitchRedirect(): boolean {
   return Boolean(storedState?.switchAccount);
 }
 
+function parseOAuthCallbackParams(): URLSearchParams | null {
+  if (typeof window === 'undefined') return null;
+  const rawHash = (window.location.hash || '').replace(/^#/, '');
+  // Ignore application route hashes like `#/open/...`
+  if (!rawHash || rawHash.startsWith('/')) return null;
+
+  const params = new URLSearchParams(rawHash);
+  if (!params.get('access_token') && !params.get('error')) return null;
+  return params;
+}
+
+async function finalizeOAuthRedirectSuccess(
+  accessToken: string,
+  params: URLSearchParams,
+  isSilent: boolean,
+  isSwitch: boolean,
+): Promise<OAuthRedirectResult> {
+  clearSilentReconnectGuards();
+  const expiresInSec = Number(params.get('expires_in')) || 3600;
+  const expiresAt = Date.now() + expiresInSec * 1000;
+  const grantedScopes = params.has('scope')
+    ? parseGrantedScopes(params.get('scope') ?? '')
+    : undefined;
+  const missingDriveScope = isDriveScopeMissing(grantedScopes);
+
+  if (isSwitch) {
+    writeRememberedAccount(null);
+  }
+  const fallbackProfile = isSwitch ? null : getRememberedAccount();
+  const scopeField = grantedScopes !== undefined ? { grantedScopes } : {};
+
+  writeSessionToken({ accessToken, expiresAt, profile: fallbackProfile, ...scopeField });
+  const fetchedProfile = await fetchGoogleProfile(accessToken);
+  const profile = fetchedProfile ?? fallbackProfile;
+  writeSessionToken({ accessToken, expiresAt, profile, ...scopeField });
+
+  return {
+    kind: 'success',
+    accessToken,
+    profile,
+    silent: isSilent,
+    ...(isSwitch ? { switchAccount: true } : {}),
+    ...scopeField,
+    ...(missingDriveScope ? { missingDriveScope: true } : {}),
+  };
+}
+
 /**
  * Parses `#access_token=...` or `#error=...` returned from OAuth Redirect Flow
  * and immediately strips the fragment from the URL bar.
  */
 export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | null> {
-  if (typeof window === 'undefined') return null;
-  const hash = window.location.hash;
-  if (!hash) return null;
+  const params = parseOAuthCallbackParams();
+  if (!params) return null;
 
-  const rawHash = hash.replace(/^#/, '');
-  // Ignore application route hashes like `#/open/...`
-  if (!rawHash || rawHash.startsWith('/')) return null;
-
-  const params = new URLSearchParams(rawHash);
   const accessToken = params.get('access_token');
   const oauthError = params.get('error');
-  if (!accessToken && !oauthError) return null;
-
   const storedState = readStoredOAuthState();
   const returnedState = params.get('state');
   writeStoredOAuthState(null);
@@ -212,28 +259,10 @@ export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | 
     throw new Error(description || oauthError || 'Google sign-in failed or was cancelled.');
   }
 
-  // Successful redirect token! Clear any silent reconnect guards/cooldowns.
-  clearSilentReconnectGuards();
-
-  const expiresInSec = Number(params.get('expires_in')) || 3600;
-  const expiresAt = Date.now() + expiresInSec * 1000;
-  const isSwitch = Boolean(storedState?.switchAccount);
-  if (isSwitch) {
-    writeRememberedAccount(null);
-  }
-  const fallbackProfile = isSwitch ? null : getRememberedAccount();
-
-  writeSessionToken({ accessToken: accessToken!, expiresAt, profile: fallbackProfile });
-
-  const fetchedProfile = await fetchGoogleProfile(accessToken!);
-  const profile = fetchedProfile ?? fallbackProfile;
-  writeSessionToken({ accessToken: accessToken!, expiresAt, profile });
-
-  return {
-    kind: 'success',
-    accessToken: accessToken!,
-    profile,
-    silent: Boolean(storedState?.silent),
-    ...(isSwitch ? { switchAccount: true } : {}),
-  };
+  return finalizeOAuthRedirectSuccess(
+    accessToken!,
+    params,
+    Boolean(storedState?.silent),
+    Boolean(storedState?.switchAccount),
+  );
 }
