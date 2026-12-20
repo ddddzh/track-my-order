@@ -319,7 +319,7 @@ export async function requestGoogleAccessToken(options?: {
 }> {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
-    throw new Error('Google OAuth Client ID is not configured. Click "API Config" to set it up.');
+    throw new Error('Google OAuth Client ID is not configured in this build.');
   }
 
   const { prompt, isAccountSwitch, hint } = resolveTokenRequestConfig(options);

@@ -23,7 +23,7 @@ export interface NotificationExitOrigin {
   opacity: number;
 }
 
-export interface NotificationPresenceState<T> {
+interface NotificationPresenceState<T> {
   rendered: T | null;
   phase: NotificationPhase;
   mountNonce: number;

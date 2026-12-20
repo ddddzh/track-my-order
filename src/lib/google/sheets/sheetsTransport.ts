@@ -141,7 +141,7 @@ export function hasLegacySixCoreTabs(meta: SpreadsheetMetaResponse): boolean {
 }
 
 /**
- * Fetches Row 1 header rows for all 6 core tabs in one batch request.
+ * Fetches Row 1 header rows for all 7 core tabs in one batch request.
  */
 export async function fetchCoreTabHeaders(
   spreadsheetId: string,

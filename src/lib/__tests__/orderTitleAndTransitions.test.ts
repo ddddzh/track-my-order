@@ -3,7 +3,6 @@ import {
   generateOrderTitle,
   getOrderDisplayTitle,
   inferItemCategory,
-  summarizeScopedItems,
 } from '../orderTitle';
 import { getReturnNextAction, getShipmentNextAction } from '../statusTransitions';
 import {
@@ -49,15 +48,6 @@ describe('Static order title generator & display helpers', () => {
     expect(
       getOrderDisplayTitle({ merchant: 'uniqlo.com', title: 'uniqlo.com | Summer Basics' }, items),
     ).toBe('uniqlo.com | Summer Basics');
-  });
-
-  it('summarizes parcel items concisely for Inbox/Refunds distinction', () => {
-    expect(
-      summarizeScopedItems([
-        { name: 'Air Crew Tee', size: 'L', quantity: 1 },
-        { name: 'Flex Terry Pant', size: '34-32', quantity: 2 },
-      ]),
-    ).toBe('Air Crew Tee +2');
   });
 });
 

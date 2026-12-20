@@ -1,11 +1,11 @@
 import { AlertTriangle, Info, Lock, Search, X } from 'lucide-react';
 import type { EntityType, SchemaMigrationStatus } from '../../../types/domain';
+import type { MerchantPolicyFilter } from '../../../lib/viewSessionState';
 import { useI18n } from '../../../i18n';
 import { EntityTypeIcon } from '../../ui/MetadataCombobox';
 import {
   ENTITY_CATEGORY_ORDER,
   type EntitiesProtectionNotice,
-  type MerchantPolicyFilter,
 } from './entitiesManagerHelpers';
 
 export function EntitiesProtectionBanner({

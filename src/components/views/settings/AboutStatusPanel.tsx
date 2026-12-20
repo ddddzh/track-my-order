@@ -24,7 +24,7 @@ const DatabaseInspector = lazyComponent(
   () => import('../../workspace/DatabaseInspector').then((m) => m.DatabaseInspector),
 );
 
-export interface AboutStatusPanelProps {
+interface AboutStatusPanelProps {
   /** Optional runtime override for deterministic SSR testing */
   runtimeModeOverride?: AppRuntimeMode;
   /** Optional initial diagnostics expanded state for deterministic SSR testing */

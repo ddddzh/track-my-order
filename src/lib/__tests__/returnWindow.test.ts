@@ -5,7 +5,6 @@ import {
   computeReturnWindow,
   evaluateS5aCountdown,
   formatS5aCountdownLabel,
-  getReturnCountdownTier,
   needsReturnAction,
 } from '../returnWindow';
 import { parseSizeTokens, splitVariantAndSku } from '../itemParser';
@@ -55,22 +54,6 @@ describe('returnWindow calculator (N days & N-10 reminder)', () => {
     expect(classifyS5aTier(-1)).toBe('expired');
     expect(classifyS5aTier(-5)).toBe('expired');
     expect(classifyS5aTier(null)).toBeNull();
-
-    expect(
-      getReturnCountdownTier({ hasWindow: false, urgency: 'none', daysRemaining: null }),
-    ).toBe('none');
-    expect(
-      getReturnCountdownTier({ hasWindow: true, urgency: 'pending_anchor', daysRemaining: null }),
-    ).toBe('pending_anchor');
-    expect(getReturnCountdownTier({ hasWindow: true, urgency: 'normal', daysRemaining: 15 })).toBe(
-      'plenty',
-    );
-    expect(getReturnCountdownTier({ hasWindow: true, urgency: 'urgent', daysRemaining: 3 })).toBe(
-      'urgent',
-    );
-    expect(getReturnCountdownTier({ hasWindow: true, urgency: 'expired', daysRemaining: 0 })).toBe(
-      'expired',
-    );
   });
 
   it('formats S5a countdown labels cleanly in English and Chinese', () => {

@@ -147,23 +147,3 @@ export function getOrderDisplayTitle(
   if (custom) return custom;
   return generateOrderTitle(order, items);
 }
-
-/**
- * Compact item preview for a single shipment or return row (helps distinguish parcels of the same order).
- */
-export function summarizeScopedItems(items: OrderTitleItemLike[]): string {
-  if (items.length === 0) return '';
-  const distinctNames = uniquePreservingOrder(items.map((it) => it.name));
-  const totalUnits = items.reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0);
-
-  if (distinctNames.length === 1) {
-    const sizes = uniquePreservingOrder(items.map((it) => it.size ?? ''));
-    const sizeHint = sizes.length > 0 && sizes.length <= 3 ? ` (${sizes.join('/')})` : '';
-    const qtyHint = totalUnits > 1 && sizes.length <= 1 ? ` ×${totalUnits}` : '';
-    return `${distinctNames[0]}${sizeHint}${qtyHint}`;
-  }
-
-  const first = distinctNames[0];
-  const restUnits = totalUnits - Math.max(1, Number(items[0].quantity) || 1);
-  return restUnits > 0 ? `${first} +${restUnits}` : first;
-}

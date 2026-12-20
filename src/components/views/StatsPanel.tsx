@@ -5,23 +5,13 @@ import {
   computeWorkspaceStats,
   formatLocalIsoDate,
   resolveDefaultStatsPeriod,
-  type CardStatBucket,
-  type MerchantStatBucket,
   type StatsTimePeriod,
   type WorkspaceStatsSummary,
 } from '../../lib/workspaceStats';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
-export {
-  computeWorkspaceStats,
-  type CardStatBucket,
-  type MerchantStatBucket,
-  type StatsTimePeriod,
-  type WorkspaceStatsSummary,
-};
-
-export interface StatsPanelProps {
+interface StatsPanelProps {
   initialPeriod?: StatsTimePeriod;
   /** Optional `YYYY-MM-DD` override for deterministic testing */
   referenceDate?: string;

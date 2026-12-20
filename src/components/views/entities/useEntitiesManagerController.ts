@@ -9,6 +9,11 @@ import {
   getEntityCandidates,
   getEntityReferenceCounts,
 } from '../../../lib/google/schema';
+import {
+  getEntitiesManagerSessionState,
+  setEntitiesManagerSessionState,
+  type MerchantPolicyFilter,
+} from '../../../lib/viewSessionState';
 import { deriveWorkspaceAccessSummary } from '../../../lib/workspaceAccessState';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
@@ -18,16 +23,13 @@ import {
   filterEntityDisplayRows,
   findConflictingEntity,
   getEligibleMergeTargets,
-  getEntitiesManagerSessionState,
   isEntityFormDraftValid,
   partitionEntityCandidateRows,
   resolveEntitiesProtectionNotice,
   resolveModalFormEntityType,
   resolveModalMergeTargets,
-  setEntitiesManagerSessionState,
   type EntityFormDraft,
   type EntityModalState,
-  type MerchantPolicyFilter,
 } from './entitiesManagerHelpers';
 
 export interface EntitiesManagerPanelProps {

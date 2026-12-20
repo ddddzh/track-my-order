@@ -1,11 +1,5 @@
 import { QuickActionButtonB54 } from '../ui/QuickActionButtonB54';
 import {
-  getEligibleMergeTargets,
-  getEntitiesManagerSessionState,
-  resetEntitiesManagerSessionState,
-  setEntitiesManagerSessionState,
-} from './entities/entitiesManagerHelpers';
-import {
   ActiveEntitiesCatalogSection,
   ArchivedEntitiesSection,
 } from './entities/EntityCatalogSections';
@@ -19,13 +13,6 @@ import {
   useEntitiesManagerController,
   type EntitiesManagerPanelProps,
 } from './entities/useEntitiesManagerController';
-
-export {
-  getEligibleMergeTargets,
-  getEntitiesManagerSessionState,
-  resetEntitiesManagerSessionState,
-  setEntitiesManagerSessionState,
-};
 
 export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
   const ctrl = useEntitiesManagerController(props);

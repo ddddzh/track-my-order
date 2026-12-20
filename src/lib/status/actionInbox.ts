@@ -157,9 +157,7 @@ function collectOrderLevelInboxEntries(
 ) {
   const orderMetaMap = new Map<string, OrderInboxMeta>();
   const expiringSoon: InboxExpiringSoonEntry[] = [];
-  const returnWindowAlerts: ActionInboxBuckets['returnWindowAlerts'] = [];
   const keepOrReturn: InboxKeepOrReturnEntry[] = [];
-  const pendingDecisionOrders: ActionInboxBuckets['pendingDecisionOrders'] = [];
   const unboundReturnDropoffs: InboxReturnDropoffEntry[] = [];
   const unassignedUnshipped: InboxUnshippedEntry[] = [];
 
@@ -202,7 +200,6 @@ function collectOrderLevelInboxEntries(
         steppers: deriveOrderSectionSteppers(section, summary, orderReturns, locale),
         deliveredUndecidedItemIds,
       });
-      returnWindowAlerts.push({ order, summary, windowInfo });
     }
 
     if (summary.isSettled) continue;
@@ -218,7 +215,6 @@ function collectOrderLevelInboxEntries(
         deliveredUndecidedItemIds,
         unitBreakdown,
       });
-      pendingDecisionOrders.push({ order, summary, windowInfo, daysSinceOrder });
     }
 
     if (summary.unboundReturnUnits > 0) {
@@ -256,14 +252,11 @@ function collectOrderLevelInboxEntries(
   ) => (a.windowInfo.daysRemaining ?? 999) - (b.windowInfo.daysRemaining ?? 999);
 
   expiringSoon.sort(byDaysRemainingAsc);
-  returnWindowAlerts.sort(byDaysRemainingAsc);
 
   return {
     orderMetaMap,
     expiringSoon,
-    returnWindowAlerts,
     keepOrReturn,
-    pendingDecisionOrders,
     unboundReturnDropoffs,
     unassignedUnshipped,
   };
@@ -277,7 +270,6 @@ function collectShipmentInboxEntries(
 ) {
   const pendingShipmentUnshipped: InboxUnshippedEntry[] = [];
   const inTransit: InboxInTransitEntry[] = [];
-  const inTransitShipments: ActionInboxBuckets['inTransitShipments'] = [];
 
   for (const shipment of shipments) {
     const order = indexed.orderMap.get(shipment.order_id);
@@ -304,7 +296,6 @@ function collectShipmentInboxEntries(
         unitBreakdown: meta.unitBreakdown,
       });
     } else if (shipment.status === 'shipped') {
-      inTransitShipments.push({ order, shipment, itemCount });
       inTransit.push({
         order,
         shipment,
@@ -316,7 +307,7 @@ function collectShipmentInboxEntries(
     }
   }
 
-  return { pendingShipmentUnshipped, inTransit, inTransitShipments };
+  return { pendingShipmentUnshipped, inTransit };
 }
 
 function collectReturnInboxEntries(
@@ -328,8 +319,6 @@ function collectReturnInboxEntries(
   locale?: Locale,
 ) {
   const boundReturnDropoffs: InboxReturnDropoffEntry[] = [];
-  const pendingDropoffReturns: ActionInboxBuckets['pendingDropoffReturns'] = [];
-  const awaitingRefundReturns: ActionInboxBuckets['awaitingRefundReturns'] = [];
   const returnProcessingEntries: InboxReturnProcessingEntry[] = [];
   const cardGroupMap = new Map<string, InboxReturnProcessingCardGroup>();
 
@@ -344,7 +333,6 @@ function collectReturnInboxEntries(
     if (!stepper) continue;
 
     if (isDropoffReturnStatus(ret.status)) {
-      pendingDropoffReturns.push({ order, ret, itemCount });
       boundReturnDropoffs.push({
         kind: 'return',
         id: ret.return_id,
@@ -360,7 +348,6 @@ function collectReturnInboxEntries(
       continue;
     }
 
-    awaitingRefundReturns.push({ order, ret, itemCount });
     const cardGroup = resolveOrderPaymentCard(order, entityMap, unknownCardLabel);
     const entry: InboxReturnProcessingEntry = {
       order,
@@ -396,8 +383,6 @@ function collectReturnInboxEntries(
 
   return {
     boundReturnDropoffs,
-    pendingDropoffReturns,
-    awaitingRefundReturns,
     returnProcessingEntries,
     returnProcessingGroups,
   };
@@ -451,11 +436,6 @@ export function buildActionInbox(
   };
 
   return {
-    returnWindowAlerts: orderPass.returnWindowAlerts,
-    inTransitShipments: shipmentPass.inTransitShipments,
-    pendingDecisionOrders: orderPass.pendingDecisionOrders,
-    pendingDropoffReturns: returnPass.pendingDropoffReturns,
-    awaitingRefundReturns: returnPass.awaitingRefundReturns,
     sections,
     returnProcessingEntries: returnPass.returnProcessingEntries,
     badgeCount: computeInboxBadgeCount(sections),

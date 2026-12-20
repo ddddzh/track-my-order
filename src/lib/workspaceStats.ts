@@ -67,7 +67,7 @@ export interface WorkspaceStatsSummary {
   merchants: MerchantStatBucket[];
 }
 
-export interface ComputeWorkspaceStatsOptions {
+interface ComputeWorkspaceStatsOptions {
   unknownCard: string;
   unknownMerchant: string;
   period?: StatsTimePeriod;

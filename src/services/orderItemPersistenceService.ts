@@ -47,7 +47,7 @@ export interface NewOrderInput {
   items: NewItemInput[];
 }
 
-export interface OrderUpdatePatch {
+interface OrderUpdatePatch {
   merchant?: string;
   merchant_id?: string;
   title?: string;

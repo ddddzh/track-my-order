@@ -4,7 +4,6 @@ import type { EntityRecord, EntityType, GoogleUserProfile } from '../../types/do
 import type { WorkspaceSyncState } from '../../store/storeTypes';
 import {
   getSettingsViewSessionState,
-  resetSettingsViewSessionState,
   setSettingsViewSessionState,
   type SettingsSubPage,
 } from '../../lib/viewSessionState';
@@ -22,13 +21,6 @@ import {
   SettingsActiveDbSection,
   SettingsAnalyticsAndDirectoriesSection,
 } from './settings/SettingsHomeSections';
-
-export {
-  getSettingsViewSessionState,
-  resetSettingsViewSessionState,
-  setSettingsViewSessionState,
-  type SettingsSubPage,
-};
 
 const subPageFallback = (
   <div className="space-y-3 pt-2" aria-busy="true">
@@ -65,7 +57,7 @@ const SwitchDatabaseSheet = lazyComponent(() =>
   import('./settings/SwitchDatabaseSheet').then((m) => m.SwitchDatabaseSheet),
 );
 
-export interface SettingsViewProps {
+interface SettingsViewProps {
   initialSubPage?: SettingsSubPage;
   initialEntitiesCategory?: EntityType;
 }

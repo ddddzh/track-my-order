@@ -70,7 +70,7 @@ export function buildWorkspaceReadmeContent(options: {
     `- Spreadsheet / 数据库表格: ${sheetUrl}`,
     '',
     'Folder Structure / 文件夹结构说明:',
-    `- ${dbName} (DB).gsheet — Main 6-tab order database / 核心 6 表订单数据库（Orders, Items, Shipments, Returns, Attachments, _Meta）`,
+    `- ${dbName} (DB).gsheet — Main 7-tab order database / 核心 7 表订单数据库（Orders, Items, Shipments, Returns, Attachments, Entities, _Meta）`,
     '- images/               — Compressed product thumbnails / 压缩后的商品缩略图',
     '- attachments/          — Order invoices, receipts & return labels / 订单发票、收据与退货面单附件',
     '- README.txt            — This guide & quick-open App link / 本说明文件与 App 快捷打开链接',

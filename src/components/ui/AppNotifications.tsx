@@ -18,7 +18,7 @@ import {
   type NotificationPhase,
 } from './notifications/useNotificationMotion';
 
-export interface AppNotificationsProps {
+interface AppNotificationsProps {
   errorMessage: string | null;
   toastMessage: string | null;
   toastAction: ToastAction | null;

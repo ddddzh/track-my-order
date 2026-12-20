@@ -91,7 +91,7 @@ async function postSpreadsheetBatchUpdate(
 /**
  * Non-destructively appends any newly added trailing schema columns to existing core tabs
  * (e.g. `Orders.title`, `Orders.merchant_id`, `Orders.payment_card_id`, `Shipments.carrier_id`,
- * `Returns.carrier_id`) ONLY after validating all 6 core tabs' header prefixes.
+ * `Returns.carrier_id`) ONLY after validating all core tabs' header prefixes.
  * Preserves any user custom trailing columns by appending missing schema columns strictly after them.
  */
 export async function ensureTrailingSchemaColumns(

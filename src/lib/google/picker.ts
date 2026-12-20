@@ -105,7 +105,7 @@ async function openPickerMulti(
 ): Promise<PickedDriveItem[] | null> {
   const { clientId, apiKey } = getGoogleCredentials();
   if (!apiKey) {
-    throw new Error('Google Picker API Key is not configured. Open API Config to set it up.');
+    throw new Error('Google Picker API Key is not configured in this build.');
   }
 
   const [accessToken] = await Promise.all([getValidAccessToken(), loadGooglePickerApi()]);

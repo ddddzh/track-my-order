@@ -12,13 +12,13 @@ export type SettingsSubPage =
   | 'entities'
   | 'inspector';
 
-export interface SettingsViewSessionState {
+interface SettingsViewSessionState {
   subPage: SettingsSubPage;
 }
 
 export type MerchantPolicyFilter = 'all' | 'custom' | 'none' | 'unset';
 
-export interface EntitiesManagerSessionState {
+interface EntitiesManagerSessionState {
   activeCategory: EntityType;
   archivedExpanded: Partial<Record<EntityType, boolean>>;
   merchantPolicyFilter?: MerchantPolicyFilter;

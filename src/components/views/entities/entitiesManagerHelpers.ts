@@ -15,20 +15,8 @@ import {
   normalizeEntityName,
 } from '../../../lib/google/schema';
 import { normalizeMerchantReturnPolicy } from '../../../lib/returnWindow';
-import {
-  getEntitiesManagerSessionState,
-  resetEntitiesManagerSessionState,
-  setEntitiesManagerSessionState,
-  type MerchantPolicyFilter,
-} from '../../../lib/viewSessionState';
+import type { MerchantPolicyFilter } from '../../../lib/viewSessionState';
 import type { CreateEntityInput, UpdateEntityPatch } from '../../../services/workspaceService';
-
-export {
-  getEntitiesManagerSessionState,
-  resetEntitiesManagerSessionState,
-  setEntitiesManagerSessionState,
-  type MerchantPolicyFilter,
-};
 
 export const ENTITY_CATEGORY_ORDER: readonly EntityType[] = [
   'merchant',

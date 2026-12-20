@@ -25,7 +25,7 @@ export const CORE_SHEET_TABS: readonly CoreSheetTabName[] = [
   'Entities',
 ];
 
-export const ALL_SHEET_TABS: readonly AnySheetTabName[] = CORE_SHEET_TABS;
+export const ALL_SHEET_TABS: readonly AnySheetTabName[] = [...CORE_SHEET_TABS];
 
 export const SHEET_TABS: CoreSheetTabName[] = [...CORE_SHEET_TABS];
 
@@ -303,7 +303,7 @@ export interface CoreHeaderValidationResult {
 }
 
 /**
- * Validates that all 6 core tabs start with the expected core header prefixes before
+ * Validates that all 7 core tabs start with the expected core header prefixes before
  * creating `Entities` or appending foreign-key columns (`merchant_id`, `payment_card_id`, `carrier_id`).
  */
 export function validateCoreSheetHeaderPrefixes(

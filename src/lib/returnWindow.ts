@@ -86,8 +86,6 @@ export type ReturnWindowUrgency = 'none' | 'pending_anchor' | 'normal' | 'urgent
  */
 export type S5aTier = 'plenty' | 'urgent' | 'expired';
 
-type ReturnCountdownTier = 'none' | 'pending_anchor' | S5aTier;
-
 export interface ReturnWindowInfo {
   hasWindow: boolean;
   windowDays: number | null;
@@ -171,14 +169,6 @@ export function classifyS5aTier(daysRemaining: number | null): S5aTier | null {
   if (daysRemaining <= 0) return 'expired';
   if (daysRemaining <= 10) return 'urgent';
   return 'plenty';
-}
-
-export function getReturnCountdownTier(
-  info: Pick<ReturnWindowInfo, 'hasWindow' | 'urgency' | 'daysRemaining'>,
-): ReturnCountdownTier {
-  if (!info.hasWindow || info.urgency === 'none') return 'none';
-  if (info.urgency === 'pending_anchor' || info.daysRemaining === null) return 'pending_anchor';
-  return classifyS5aTier(info.daysRemaining) ?? 'none';
 }
 
 /**

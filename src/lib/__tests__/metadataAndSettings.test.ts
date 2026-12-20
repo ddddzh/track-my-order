@@ -51,28 +51,27 @@ import { OrderFormSheet } from '../../components/forms/OrderFormSheet';
 import { ReturnFormSheet } from '../../components/forms/ReturnFormSheet';
 import { ShipmentFormSheet } from '../../components/forms/ShipmentFormSheet';
 import {
-  EntitiesManagerPanel,
-  getEligibleMergeTargets,
   getEntitiesManagerSessionState,
+  getSettingsViewSessionState,
   resetEntitiesManagerSessionState,
+  resetSettingsViewSessionState,
   setEntitiesManagerSessionState,
-} from '../../components/views/EntitiesManagerPanel';
+  setSettingsViewSessionState,
+} from '../viewSessionState';
+import { computeWorkspaceStats } from '../workspaceStats';
+import { EntitiesManagerPanel } from '../../components/views/EntitiesManagerPanel';
 import {
   buildEntityMutationFromDraft,
   createInitialEntityFormDraft,
+  getEligibleMergeTargets,
   isEntityFormDraftValid,
 } from '../../components/views/entities/entitiesManagerHelpers';
-import {
-  SettingsView,
-  getSettingsViewSessionState,
-  resetSettingsViewSessionState,
-  setSettingsViewSessionState,
-} from '../../components/views/SettingsView';
+import { SettingsView } from '../../components/views/SettingsView';
 import { AboutStatusPanel } from '../../components/views/settings/AboutStatusPanel';
 import { AccountSyncPanel } from '../../components/views/settings/AccountSyncPanel';
 import { DatabaseManagePanel } from '../../components/views/settings/DatabaseManagePanel';
 import { SwitchDatabaseSheet } from '../../components/views/settings/SwitchDatabaseSheet';
-import { StatsPanel, computeWorkspaceStats } from '../../components/views/StatsPanel';
+import { StatsPanel } from '../../components/views/StatsPanel';
 import { ConnectScreen } from '../../components/workspace/ConnectScreen';
 import { DatabaseInspector } from '../../components/workspace/DatabaseInspector';
 import { WorkspaceDeleteModal } from '../../components/workspace/WorkspaceActionModals';
