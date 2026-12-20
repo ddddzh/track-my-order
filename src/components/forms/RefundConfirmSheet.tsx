@@ -5,6 +5,7 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import {
   flushStagedAttachments,
@@ -36,6 +37,9 @@ export function RefundConfirmSheet({
   const [refundedDate, setRefundedDate] = useState(todayDateString());
   const [statusCommitted, setStatusCommitted] = useState(false);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(open, ret?.return_id ?? '');
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     staged.reset();
@@ -56,57 +60,61 @@ export function RefundConfirmSheet({
     e.preventDefault();
     if (hasCompressingDrafts) return;
 
-    staged.setUploadError(null);
-    if (!statusCommitted) {
-      const cleaned = actualAmount.replace(/[$,\s]/g, '');
-      const parsed = cleaned ? Number(cleaned) : null;
-      const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      staged.setUploadError(null);
+      if (!statusCommitted) {
+        const cleaned = actualAmount.replace(/[$,\s]/g, '');
+        const parsed = cleaned ? Number(cleaned) : null;
+        const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
 
-      const ok = await updateReturnStatus(
-        ret.return_id,
-        'refunded',
-        {
-          date: refundedDate,
-          refundAmount: validAmount,
-        },
-        { awaitRemotePersist: drafts.length > 0 },
-      );
-      if (!ok) return;
-      setStatusCommitted(true);
-    }
+        const ok = await updateReturnStatus(
+          ret.return_id,
+          'refunded',
+          {
+            date: refundedDate,
+            refundAmount: validAmount,
+          },
+          { awaitRemotePersist: drafts.length > 0 },
+        );
+        if (!ok || !isCurrent()) return;
+        setStatusCommitted(true);
+      }
 
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: order.order_id,
-      targetType: 'return',
-      targetId: ret.return_id,
-      dateStr: refundedDate || todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: order.order_id,
+        targetType: 'return',
+        targetId: ret.return_id,
+        dateStr: refundedDate || todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
 
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={f.title}
       subtitle={orderTitle || `${order.merchant} · ${order.order_number}`}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] disabled:opacity-40"
           >
             {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="refund-confirm-form"
-            disabled={Boolean(busyMessage) || hasCompressingDrafts}
+            disabled={isBusy || hasCompressingDrafts}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#34C759] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm hover:bg-[#2DB84E] disabled:opacity-40 sm:flex-none"
           >
             <CheckCircle2 className="h-4.5 w-4.5" />
@@ -162,7 +170,7 @@ export function RefundConfirmSheet({
           controller={staged}
           primaryTag="bank_refund"
           allowPdf
-          disabled={Boolean(busyMessage)}
+          disabled={isBusy}
           testId="refund-confirm-attachments"
         />
       </form>

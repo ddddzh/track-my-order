@@ -18,6 +18,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../../attachments/useStagedAttachments';
+import { useAsyncModalGuard } from '../../ui/useAsyncModalGuard';
 import {
   applyTrackingCarrierAutoDetect,
   computeInitialCarrierState,
@@ -99,6 +100,11 @@ export function useReturnFormController({
   const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
   const initialBaselineRef = useRef<ReturnFormBaseline | null>(null);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(
+    open,
+    `${order.order_id}:${editingReturn?.return_id ?? 'new'}`,
+  );
+  const handleClose = modalGuard.createGuardedClose(onClose);
 
   const eligibleItems = useMemo(
     () => orderItems.filter((i) => !i.return_id && i.decision !== 'cancelled'),
@@ -273,67 +279,69 @@ export function useReturnFormController({
     const submitCarrier = returnMethod === 'mail' ? carrierState.carrier : '';
     const submitCarrierId = returnMethod === 'mail' ? carrierState.carrierId : '';
 
-    if (editingReturn) {
-      const dirtyPatch = buildDirtyReturnPatch({
-        base: initialBaselineRef.current,
-        returnMethod,
-        rmaNumber,
-        submitCarrier,
-        submitCarrierId,
-        trackingNumber,
-        trackingUrl,
-        validStatus,
-        requestedDate,
-        packedDate,
-        shipDate,
-        deliverDate,
-        completedDate,
-        refundedDate,
-        validRefund,
-        notes,
-      });
-      if (Object.keys(dirtyPatch).length > 0) {
-        await updateReturn(editingReturn.return_id, dirtyPatch);
-      }
-      onClose();
-      return;
-    }
-
-    staged.setUploadError(null);
-    let targetReturnId = committedReturnId;
-    if (!targetReturnId) {
-      const createdId = await createReturnForOrder(
-        order.order_id,
-        {
-          return_method: returnMethod,
-          rma_number: rmaNumber,
-          carrier: submitCarrier,
-          carrier_id: submitCarrierId,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
-          status: validStatus,
-          refund_amount: validRefund,
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      if (editingReturn) {
+        const dirtyPatch = buildDirtyReturnPatch({
+          base: initialBaselineRef.current,
+          returnMethod,
+          rmaNumber,
+          submitCarrier,
+          submitCarrierId,
+          trackingNumber,
+          trackingUrl,
+          validStatus,
+          requestedDate,
+          packedDate,
+          shipDate,
+          deliverDate,
+          completedDate,
+          refundedDate,
+          validRefund,
           notes,
-        },
-        selectedBindings,
-        { awaitRemotePersist: staged.drafts.length > 0 },
-      );
-      if (!createdId) return;
-      targetReturnId = createdId;
-      setCommittedReturnId(createdId);
-    }
+        });
+        if (Object.keys(dirtyPatch).length > 0) {
+          await updateReturn(editingReturn.return_id, dirtyPatch);
+        }
+        if (isCurrent()) onClose();
+        return;
+      }
 
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: order.order_id,
-      targetType: 'return',
-      targetId: targetReturnId,
-      dateStr: todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      staged.setUploadError(null);
+      let targetReturnId = committedReturnId;
+      if (!targetReturnId) {
+        const createdId = await createReturnForOrder(
+          order.order_id,
+          {
+            return_method: returnMethod,
+            rma_number: rmaNumber,
+            carrier: submitCarrier,
+            carrier_id: submitCarrierId,
+            tracking_number: trackingNumber,
+            tracking_url: trackingUrl,
+            status: validStatus,
+            refund_amount: validRefund,
+            notes,
+          },
+          selectedBindings,
+          { awaitRemotePersist: staged.drafts.length > 0 },
+        );
+        if (!createdId || !isCurrent()) return;
+        targetReturnId = createdId;
+        setCommittedReturnId(createdId);
+      }
+
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: order.order_id,
+        targetType: 'return',
+        targetId: targetReturnId,
+        dateStr: todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
 
   return {
@@ -341,6 +349,8 @@ export function useReturnFormController({
     fmt,
     canEdit,
     busyMessage,
+    submitting: modalGuard.submitting,
+    handleClose,
     allDbItems: snapshot?.items ?? orderItems,
     carrierCandidates,
     returnMethod,

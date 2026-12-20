@@ -7,6 +7,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import {
   buildDirtyItemPatch,
   captureItemFormBaseline,
@@ -42,10 +43,12 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
   const [notes, setNotes] = useState('');
 
   const [imageExplicitlyChanged, setImageExplicitlyChanged] = useState(false);
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const initialBaselineRef = useRef<ItemFormBaseline | null>(null);
   const allItems = snapshot?.items ?? EMPTY_ITEMS;
+  const modalGuard = useAsyncModalGuard(open, `${orderId}:${editingItem?.item_id ?? 'new'}`);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     if (!open) return;
@@ -118,66 +121,66 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const uploadedUrl = await uploadItemImage(file, orderId);
-    if (uploadedUrl) {
-      setImageExplicitlyChanged(true);
-      setImageUrl(uploadedUrl);
-    }
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const uploadedUrl = await uploadItemImage(file, orderId);
+      if (uploadedUrl && isCurrent()) {
+        setImageExplicitlyChanged(true);
+        setImageUrl(uploadedUrl);
+      }
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-
     const split = sku.trim() ? { variant: variant.trim(), sku: sku.trim() } : splitVariantAndSku(variant);
     const validPrice = parseCurrencyAmount(unitPrice);
     const finalImageUrl = imageUrl.trim() || inheritedImageUrl;
 
-    if (editingItem) {
-      const { dirtyPatch, imageActuallyChanged } = buildDirtyItemPatch({
-        base: initialBaselineRef.current,
-        editingItem,
-        name,
-        category,
-        variant: split.variant,
-        sku: split.sku,
-        size: sizesInput,
-        quantity,
-        validPrice,
-        imageUrl,
-        finalImageUrl,
-        imageExplicitlyChanged,
-        decision,
-        notes,
-      });
-      const siblingIds =
-        syncToSiblings && imageActuallyChanged
-          ? siblingItemsInOrder.map((s) => s.item_id)
-          : [];
-
-      if (Object.keys(dirtyPatch).length > 0 || siblingIds.length > 0) {
-        await updateItem(editingItem.item_id, dirtyPatch, siblingIds);
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      if (editingItem) {
+        const { dirtyPatch, imageActuallyChanged } = buildDirtyItemPatch({
+          base: initialBaselineRef.current,
+          editingItem,
+          name,
+          category,
+          variant: split.variant,
+          sku: split.sku,
+          size: sizesInput,
+          quantity,
+          validPrice,
+          imageUrl,
+          finalImageUrl,
+          imageExplicitlyChanged,
+          decision,
+          notes,
+        });
+        const siblingIds =
+          syncToSiblings && imageActuallyChanged ? siblingItemsInOrder.map((s) => s.item_id) : [];
+        if (Object.keys(dirtyPatch).length > 0 || siblingIds.length > 0) {
+          await updateItem(editingItem.item_id, dirtyPatch, siblingIds);
+        }
+        if (isCurrent()) onClose();
+        return;
       }
-      onClose();
-      return;
-    }
 
-    const tokens = parseSizeTokens(sizesInput);
-    await addItemsToOrder(
-      orderId,
-      tokens.map((tok) => ({
-        name: name.trim(),
-        category: category.trim(),
-        variant: split.variant,
-        sku: split.sku,
-        size: tok.size,
-        quantity: tok.quantity,
-        unit_price: validPrice,
-        image_url: finalImageUrl,
-        notes: notes.trim(),
-      })),
-    );
-    onClose();
+      const tokens = parseSizeTokens(sizesInput);
+      await addItemsToOrder(
+        orderId,
+        tokens.map((tok) => ({
+          name: name.trim(),
+          category: category.trim(),
+          variant: split.variant,
+          sku: split.sku,
+          size: tok.size,
+          quantity: tok.quantity,
+          unit_price: validPrice,
+          image_url: finalImageUrl,
+          notes: notes.trim(),
+        })),
+      );
+      if (isCurrent()) onClose();
+    });
   };
 
   const previewUrl = imageUrl.trim() || inheritedImageUrl;
@@ -185,22 +188,24 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={editingItem ? f.editTitle : f.createTitle}
       subtitle={editingItem ? editingItem.name : f.createSub}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] disabled:opacity-40"
           >
             {dict.app.cancel}
           </button>
           <button
             type="submit"
             form="item-form"
-            disabled={!name.trim() || Boolean(busyMessage)}
+            disabled={!name.trim() || isBusy}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {editingItem ? dict.app.saveChanges : f.createSubmit}
@@ -386,7 +391,7 @@ export function ItemFormSheet({ open, onClose, orderId, editingItem }: ItemFormS
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={Boolean(busyMessage)}
+                    disabled={isBusy}
                     onClick={() => fileInputRef.current?.click()}
                     className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF]/10 px-3 py-1 text-[12px] font-semibold text-[#007AFF]"
                   >

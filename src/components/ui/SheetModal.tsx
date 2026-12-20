@@ -67,6 +67,7 @@ interface SheetModalProps {
   title: string;
   subtitle?: string;
   variant?: 'sheet' | 'drawer';
+  dismissDisabled?: boolean;
   headerAction?: ReactNode;
   footer?: ReactNode;
   scrollContainerRef?: RefObject<HTMLDivElement>;
@@ -79,13 +80,18 @@ export function SheetModal({
   title,
   subtitle,
   variant = 'sheet',
+  dismissDisabled = false,
   headerAction,
   footer,
   scrollContainerRef,
   children,
 }: SheetModalProps) {
   const { dict } = useI18n();
-  useModalStackRegistration(open, onClose);
+  const handleDismiss = () => {
+    if (dismissDisabled) return;
+    onClose();
+  };
+  useModalStackRegistration(open, handleDismiss);
 
   if (!open) return null;
 
@@ -101,7 +107,7 @@ export function SheetModal({
     >
       <div
         className="fixed inset-0 bg-black/30 backdrop-blur-[2px] transition-opacity"
-        onClick={onClose}
+        onClick={handleDismiss}
       />
 
       <div
@@ -128,9 +134,10 @@ export function SheetModal({
             {headerAction}
             <button
               type="button"
-              onClick={onClose}
+              disabled={dismissDisabled}
+              onClick={handleDismiss}
               aria-label={dict.app.close}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] transition hover:bg-black/[0.1] active:scale-95"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] transition hover:bg-black/[0.1] active:scale-95 disabled:opacity-40"
             >
               <X className="h-4 w-4" />
             </button>

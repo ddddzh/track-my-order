@@ -16,6 +16,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../../attachments/useStagedAttachments';
+import { useAsyncModalGuard } from '../../ui/useAsyncModalGuard';
 import {
   applyTrackingCarrierAutoDetect,
   computeInitialCarrierState,
@@ -91,6 +92,11 @@ export function useShipmentFormController({
   const initialBaselineRef = useRef<ShipmentFormBaseline | null>(null);
   const touchedItemIdsRef = useRef<Set<string>>(new Set());
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(
+    open,
+    `${orderId}:${editingShipment?.shipment_id ?? 'new'}`,
+  );
+  const handleClose = modalGuard.createGuardedClose(onClose);
 
   const currentlyBoundItems = useMemo(
     () =>
@@ -283,72 +289,75 @@ export function useShipmentFormController({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || staged.hasCompressingDrafts) return;
-    if (editingShipment) {
-      const base = initialBaselineRef.current;
-      const dirtyPatch = buildDirtyShipmentPatch({
-        base,
-        label,
-        carrier: carrierState.carrier,
-        carrierId: carrierState.carrierId,
-        trackingNumber,
-        trackingUrl,
-        status,
-        shipDate,
-        deliverDate,
-        notes,
-      });
-      const qtyChanged =
-        !base ||
-        editAdjustments.some(
-          (adj) => adj.bindQty !== (base.selectedQty[adj.item.item_id] ?? 0),
-        );
 
-      if (Object.keys(dirtyPatch).length > 0 || qtyChanged) {
-        await updateShipment(
-          editingShipment.shipment_id,
-          dirtyPatch,
-          qtyChanged ? editAdjustments : undefined,
-        );
-      }
-      onClose();
-      return;
-    }
-
-    staged.setUploadError(null);
-    let targetShipmentId = committedShipmentId;
-    if (!targetShipmentId) {
-      const createdId = await createShipmentForOrder(
-        orderId,
-        {
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      if (editingShipment) {
+        const base = initialBaselineRef.current;
+        const dirtyPatch = buildDirtyShipmentPatch({
+          base,
           label,
           carrier: carrierState.carrier,
-          carrier_id: carrierState.carrierId,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
+          carrierId: carrierState.carrierId,
+          trackingNumber,
+          trackingUrl,
           status,
-          ship_date: shipDate,
-          deliver_date: deliverDate,
+          shipDate,
+          deliverDate,
           notes,
-        },
-        selectedBindings,
-        { awaitRemotePersist: staged.drafts.length > 0 },
-      );
-      if (!createdId) return;
-      targetShipmentId = createdId;
-      setCommittedShipmentId(createdId);
-    }
+        });
+        const qtyChanged =
+          !base ||
+          editAdjustments.some(
+            (adj) => adj.bindQty !== (base.selectedQty[adj.item.item_id] ?? 0),
+          );
 
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId,
-      targetType: 'shipment',
-      targetId: targetShipmentId,
-      dateStr: (status === 'delivered' ? deliverDate : shipDate) || todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+        if (Object.keys(dirtyPatch).length > 0 || qtyChanged) {
+          await updateShipment(
+            editingShipment.shipment_id,
+            dirtyPatch,
+            qtyChanged ? editAdjustments : undefined,
+          );
+        }
+        if (isCurrent()) onClose();
+        return;
+      }
+
+      staged.setUploadError(null);
+      let targetShipmentId = committedShipmentId;
+      if (!targetShipmentId) {
+        const createdId = await createShipmentForOrder(
+          orderId,
+          {
+            label,
+            carrier: carrierState.carrier,
+            carrier_id: carrierState.carrierId,
+            tracking_number: trackingNumber,
+            tracking_url: trackingUrl,
+            status,
+            ship_date: shipDate,
+            deliver_date: deliverDate,
+            notes,
+          },
+          selectedBindings,
+          { awaitRemotePersist: staged.drafts.length > 0 },
+        );
+        if (!createdId || !isCurrent()) return;
+        targetShipmentId = createdId;
+        setCommittedShipmentId(createdId);
+      }
+
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId,
+        targetType: 'shipment',
+        targetId: targetShipmentId,
+        dateStr: (status === 'delivered' ? deliverDate : shipDate) || todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
 
   return {
@@ -356,6 +365,8 @@ export function useShipmentFormController({
     fmt,
     canEdit,
     busyMessage,
+    submitting: modalGuard.submitting,
+    handleClose,
     carrierCandidates,
     label,
     setLabel,

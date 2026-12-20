@@ -18,6 +18,7 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from './ContextualAttachmentDropzone';
 import {
   resolveSmartAttachmentTarget,
@@ -61,6 +62,12 @@ export function AttachmentUploadSheet({
   const [targetId, setTargetId] = useState<string>(initialTargetId || order.order_id);
   const [notes, setNotes] = useState('');
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(
+    open,
+    `${order.order_id}:${initialTag}:${initialTargetType ?? ''}:${initialTargetId ?? ''}`,
+  );
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     staged.reset();
@@ -118,26 +125,29 @@ export function AttachmentUploadSheet({
     e.preventDefault();
     if (drafts.length === 0 || hasCompressingDrafts) return;
 
-    staged.setUploadError(null);
-    const resolvedTargetId = targetType === 'order' ? order.order_id : targetId || order.order_id;
-    const res = await uploadAttachments(
-      order.order_id,
-      stagedDraftsToUploadItems(drafts, targetType, resolvedTargetId, {
-        dateStr: todayDateString(),
-        notes,
-      }),
-    );
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      staged.setUploadError(null);
+      const resolvedTargetId = targetType === 'order' ? order.order_id : targetId || order.order_id;
+      const res = await uploadAttachments(
+        order.order_id,
+        stagedDraftsToUploadItems(drafts, targetType, resolvedTargetId, {
+          dateStr: todayDateString(),
+          notes,
+        }),
+      );
+      if (!isCurrent()) return;
 
-    if (res.uploadedDraftIds.length > 0) {
-      staged.pruneUploadedDrafts(res.uploadedDraftIds);
-    }
+      if (res.uploadedDraftIds.length > 0) {
+        staged.pruneUploadedDrafts(res.uploadedDraftIds);
+      }
 
-    if (res.failed.length === 0 && (res.uploaded.length > 0 || (res.queuedCount ?? 0) > 0)) {
-      staged.reset();
-      onClose();
-    } else if (res.failed.length > 0) {
-      staged.setUploadError(res.failed.map((f) => `${f.fileName}: ${f.reason}`).join(' · '));
-    }
+      if (res.failed.length === 0 && (res.uploaded.length > 0 || (res.queuedCount ?? 0) > 0)) {
+        staged.reset();
+        onClose();
+      } else if (res.failed.length > 0) {
+        staged.setUploadError(res.failed.map((f) => `${f.fileName}: ${f.reason}`).join(' · '));
+      }
+    });
   };
 
   const renderTagPill = (tag: CanonicalAttachmentTag) => {
@@ -174,22 +184,24 @@ export function AttachmentUploadSheet({
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={a.uploadSheetTitle}
       subtitle={a.uploadSheetSub}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
           >
             {dict.app.cancel}
           </button>
           <button
             type="submit"
             form="attachment-upload-form"
-            disabled={drafts.length === 0 || hasCompressingDrafts || Boolean(busyMessage)}
+            disabled={drafts.length === 0 || hasCompressingDrafts || isBusy}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
           >
             <Upload className="h-4 w-4" />
@@ -278,7 +290,7 @@ export function AttachmentUploadSheet({
           resolveTagForFile={isDropoffQrSelected ? resolveReturnDropoffCodeTag : undefined}
           allowPdf
           pdfAutoNote={isDropoffQrSelected}
-          disabled={Boolean(busyMessage)}
+          disabled={isBusy}
           testId="attachment-upload-sheet-dropzone"
         />
       </form>

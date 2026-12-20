@@ -12,6 +12,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
@@ -47,6 +48,9 @@ export function ReturnTransitionSheet({
   const [rmaNumber, setRmaNumber] = useState('');
   const [statusCommitted, setStatusCommitted] = useState(false);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(open, `${ret?.return_id ?? ''}:${dialogKind ?? ''}`);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     staged.reset();
@@ -121,88 +125,92 @@ export function ReturnTransitionSheet({
     e.preventDefault();
     if ((!statusCommitted && !isDateOptional && !date) || hasCompressingDrafts) return;
 
-    const persistOpts = { awaitRemotePersist: drafts.length > 0 };
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const persistOpts = { awaitRemotePersist: drafts.length > 0 };
+      staged.setUploadError(null);
 
-    staged.setUploadError(null);
-    if (!statusCommitted) {
-      let ok = false;
-      if (dialogKind === 'requested') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'requested',
-          {
-            date,
-            recordDate: Boolean(date),
-            rma_number: rmaNumber,
-            tracking_number: trackingNumber,
-            tracking_url: trackingUrl,
-          },
-          persistOpts,
-        );
-      } else if (dialogKind === 'shipped') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'shipped',
-          {
-            date,
-            tracking_number: trackingNumber,
-            tracking_url: trackingUrl,
-          },
-          persistOpts,
-        );
-      } else if (dialogKind === 'delivered') {
-        ok = await updateReturnStatus(ret.return_id, 'delivered', { date }, persistOpts);
-      } else if (dialogKind === 'return_completed') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'return_completed',
-          {
-            date,
-            recordDate: Boolean(date),
-          },
-          persistOpts,
-        );
-      } else {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'return_completed',
-          {
-            date,
-            rma_number: rmaNumber,
-          },
-          persistOpts,
-        );
+      if (!statusCommitted) {
+        let ok = false;
+        if (dialogKind === 'requested') {
+          ok = await updateReturnStatus(
+            ret.return_id,
+            'requested',
+            {
+              date,
+              recordDate: Boolean(date),
+              rma_number: rmaNumber,
+              tracking_number: trackingNumber,
+              tracking_url: trackingUrl,
+            },
+            persistOpts,
+          );
+        } else if (dialogKind === 'shipped') {
+          ok = await updateReturnStatus(
+            ret.return_id,
+            'shipped',
+            {
+              date,
+              tracking_number: trackingNumber,
+              tracking_url: trackingUrl,
+            },
+            persistOpts,
+          );
+        } else if (dialogKind === 'delivered') {
+          ok = await updateReturnStatus(ret.return_id, 'delivered', { date }, persistOpts);
+        } else if (dialogKind === 'return_completed') {
+          ok = await updateReturnStatus(
+            ret.return_id,
+            'return_completed',
+            {
+              date,
+              recordDate: Boolean(date),
+            },
+            persistOpts,
+          );
+        } else {
+          ok = await updateReturnStatus(
+            ret.return_id,
+            'return_completed',
+            {
+              date,
+              rma_number: rmaNumber,
+            },
+            persistOpts,
+          );
+        }
+
+        if (!ok || !isCurrent()) return;
+        setStatusCommitted(true);
       }
 
-      if (!ok) return;
-      setStatusCommitted(true);
-    }
-
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: ret.order_id,
-      targetType: 'return',
-      targetId: ret.return_id,
-      dateStr: date || todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: ret.order_id,
+        targetType: 'return',
+        targetId: ret.return_id,
+        dateStr: date || todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
 
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={title}
       subtitle={orderTitle}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
           >
             {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
@@ -211,7 +219,7 @@ export function ReturnTransitionSheet({
             form="return-transition-form"
             disabled={
               (!statusCommitted && !isDateOptional && !date) ||
-              Boolean(busyMessage) ||
+              isBusy ||
               hasCompressingDrafts
             }
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#4947C4] disabled:opacity-40 sm:flex-none"
@@ -285,7 +293,7 @@ export function ReturnTransitionSheet({
                       </span>
                     )}
                     <TrackingBarcodeScanButton
-                      disabled={statusCommitted || Boolean(busyMessage)}
+                      disabled={statusCommitted || isBusy}
                       testId="return-transition-scan-barcode-btn"
                       onDetected={(res) => {
                         setTrackingNumber(res.trackingNumber);
@@ -350,7 +358,7 @@ export function ReturnTransitionSheet({
           })}
           allowPdf
           pdfAutoNote={dialogKind === 'requested'}
-          disabled={Boolean(busyMessage)}
+          disabled={isBusy}
           testId="return-transition-attachments"
         />
       </form>

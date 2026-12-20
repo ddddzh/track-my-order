@@ -40,6 +40,8 @@ export function ShipmentFormSheet({
     fmt,
     canEdit,
     busyMessage,
+    submitting,
+    handleClose,
     carrierCandidates,
     label,
     setLabel,
@@ -83,10 +85,13 @@ export function ShipmentFormSheet({
       ? fmt(f.saveEditSubmit, { units: selectedUnitsCount })
       : fmt(f.createSubmit, { units: selectedUnitsCount });
 
+  const isBusy = Boolean(busyMessage) || submitting;
+
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      dismissDisabled={submitting}
       title={editingShipment ? f.editTitle : f.createTitle}
       subtitle={
         editingShipment ? editingShipment.tracking_number || editingShipment.label : f.createSub
@@ -95,15 +100,16 @@ export function ShipmentFormSheet({
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+            disabled={submitting}
+            onClick={handleClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] disabled:opacity-40"
           >
             {committedShipmentId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="shipment-form"
-            disabled={!canEdit || Boolean(busyMessage) || hasCompressingDrafts}
+            disabled={!canEdit || isBusy || hasCompressingDrafts}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {submitLabel}
@@ -157,7 +163,7 @@ export function ShipmentFormSheet({
               onTrackingUrlChange: handleTrackingUrlChange,
             })}
             allowPdf
-            disabled={!canEdit || Boolean(busyMessage)}
+            disabled={!canEdit || isBusy}
             testId="shipment-form-attachments"
           />
         )}

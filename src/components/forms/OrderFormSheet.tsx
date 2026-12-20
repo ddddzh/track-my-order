@@ -21,6 +21,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
     fmt,
     canEdit,
     busyMessage,
+    submitting,
     uploadItemImage,
     merchantCandidates,
     cardCandidates,
@@ -82,10 +83,13 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
               : '',
         });
 
+  const isBusy = Boolean(busyMessage) || submitting;
+
   return (
     <SheetModal
       open={open}
       onClose={() => handleFinishAndClose()}
+      dismissDisabled={submitting}
       title={editingOrder ? f.editTitle : f.createTitle}
       subtitle={
         editingOrder
@@ -96,8 +100,9 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
+            disabled={submitting}
             onClick={() => handleFinishAndClose()}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
           >
             {committedOrderId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
@@ -107,7 +112,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
             disabled={
               !canEdit ||
               (!committedOrderId && !merchant.trim()) ||
-              Boolean(busyMessage) ||
+              isBusy ||
               hasCompressingDrafts
             }
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-40 sm:flex-none"
@@ -177,7 +182,7 @@ export function OrderFormSheet({ open, onClose, editingOrder }: OrderFormSheetPr
               controller={staged}
               primaryTag="order_screenshot"
               allowPdf
-              disabled={!canEdit || Boolean(busyMessage)}
+              disabled={!canEdit || isBusy}
               testId="order-form-attachments"
             />
           </section>

@@ -16,6 +16,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../../attachments/useStagedAttachments';
+import { useAsyncModalGuard } from '../../ui/useAsyncModalGuard';
 import {
   buildDirtyOrderPatch,
   parseCurrencyAmount,
@@ -148,6 +149,7 @@ export function useOrderFormController({
   const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
   const initialBaselineRef = useRef<OrderFormBaseline | null>(null);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(open, editingOrder?.order_id ?? 'new');
 
   const returnPolicy = useOrderReturnPolicy({
     open,
@@ -270,6 +272,7 @@ export function useOrderFormController({
   }, [editingOrder, snapshot?.items, expandedItems, merchant]);
 
   const handleFinishAndClose = (createdOrderId?: string | null) => {
+    if (modalGuard.submitting) return;
     const targetId = createdOrderId ?? committedOrderId;
     onClose();
     if (targetId) {
@@ -291,70 +294,75 @@ export function useOrderFormController({
     const validDays = parsedDays && parsedDays > 0 ? parsedDays : null;
     const validAnchor: ReturnWindowAnchor = validDays ? returnWindowAnchor : '';
 
-    if (editingOrder) {
-      const dirtyPatch = buildDirtyOrderPatch({
-        base: initialBaselineRef.current,
-        merchant,
-        merchantId,
-        title,
-        orderNumber,
-        orderDate,
-        validAmount,
-        card,
-        paymentCardId,
-        statusOverride,
-        validDays,
-        validAnchor,
-        returnDeadline,
-        notes,
-      });
-      if (Object.keys(dirtyPatch).length > 0) {
-        await updateOrder(editingOrder.order_id, dirtyPatch);
-      }
-      onClose();
-      return;
-    }
-
-    staged.setUploadError(null);
-    let targetOrderId = committedOrderId;
-    if (!targetOrderId) {
-      const createdId = await addOrder(
-        {
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      if (editingOrder) {
+        const dirtyPatch = buildDirtyOrderPatch({
+          base: initialBaselineRef.current,
           merchant,
-          merchant_id: merchantId,
+          merchantId,
           title,
-          order_number: orderNumber,
-          order_date: orderDate,
-          total_amount: validAmount,
+          orderNumber,
+          orderDate,
+          validAmount,
           card,
-          payment_card_id: paymentCardId,
-          return_window_days: validDays,
-          return_window_anchor: validAnchor,
-          return_deadline: returnDeadline,
+          paymentCardId,
+          statusOverride,
+          validDays,
+          validAnchor,
+          returnDeadline,
           notes,
-          items: expandedItems,
-        },
-        {
-          keepSheetOpen: staged.drafts.length > 0,
-          awaitRemotePersist: staged.drafts.length > 0,
-        },
-      );
-      if (!createdId) return;
-      targetOrderId = createdId;
-      setCommittedOrderId(createdId);
-    }
+        });
+        if (Object.keys(dirtyPatch).length > 0) {
+          await updateOrder(editingOrder.order_id, dirtyPatch);
+        }
+        if (isCurrent()) onClose();
+        return;
+      }
 
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: targetOrderId,
-      targetType: 'order',
-      targetId: targetOrderId,
-      dateStr: orderDate || todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      staged.setUploadError(null);
+      let targetOrderId = committedOrderId;
+      if (!targetOrderId) {
+        const createdId = await addOrder(
+          {
+            merchant,
+            merchant_id: merchantId,
+            title,
+            order_number: orderNumber,
+            order_date: orderDate,
+            total_amount: validAmount,
+            card,
+            payment_card_id: paymentCardId,
+            return_window_days: validDays,
+            return_window_anchor: validAnchor,
+            return_deadline: returnDeadline,
+            notes,
+            items: expandedItems,
+          },
+          {
+            keepSheetOpen: staged.drafts.length > 0,
+            awaitRemotePersist: staged.drafts.length > 0,
+          },
+        );
+        if (!createdId || !isCurrent()) return;
+        targetOrderId = createdId;
+        setCommittedOrderId(createdId);
+      }
+
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: targetOrderId,
+        targetType: 'order',
+        targetId: targetOrderId,
+        dateStr: orderDate || todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
+      if (targetOrderId) {
+        openOrderDetail(targetOrderId);
+      }
     });
-    if (!uploadedOk) return;
-    handleFinishAndClose(targetOrderId);
   };
 
   const updateGroup = (key: string, patch: Partial<DraftItemGroup>) => {
@@ -366,6 +374,7 @@ export function useOrderFormController({
     fmt,
     canEdit,
     busyMessage,
+    submitting: modalGuard.submitting,
     uploadItemImage,
     merchantCandidates,
     cardCandidates,

@@ -207,6 +207,10 @@ function useOrderDetailSheetModals(selectedOrderId: string | null) {
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
 
   useEffect(() => {
+    setEditOrderOpen(false);
+    setItemSheetState({ open: false, editing: null });
+    setShipmentSheetState({ open: false, editing: null });
+    setReturnSheetState({ open: false, editing: null });
     setShipmentTransition(null);
     setReturnTransition(null);
     setRefundConfirmTarget(null);
@@ -290,6 +294,7 @@ export function useOrderDetailSheet(nowMs?: number) {
   const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const modals = useOrderDetailSheetModals(selectedOrderId);
 
@@ -319,7 +324,21 @@ export function useOrderDetailSheet(nowMs?: number) {
     setSelectedItemIds([]);
     setConfirmDeleteOrder(false);
     setExpandedDeliveredIds({});
+    setCopiedOrderNo(false);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, [selectedOrderId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const lifecycleGroups = useMemo(
     () => (data ? deriveOrderDetailLifecycle(data.items, data.shipments, data.returns) : null),
@@ -421,10 +440,16 @@ export function useOrderDetailSheet(nowMs?: number) {
     },
     copyOrderNo: async () => {
       if (!order.order_number) return;
+      const targetOrderId = order.order_id;
       try {
         await navigator.clipboard.writeText(order.order_number);
+        if (useAppStore.getState().selectedOrderId !== targetOrderId) return;
         setCopiedOrderNo(true);
-        setTimeout(() => setCopiedOrderNo(false), 1500);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedOrderNo(false);
+        }, 1500);
       } catch {
         // ignore
       }

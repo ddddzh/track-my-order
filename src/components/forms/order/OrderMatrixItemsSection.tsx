@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type { NewItemInput } from '../../../services/workspaceService';
 import { useI18n } from '../../../i18n';
@@ -27,7 +27,18 @@ export function OrderMatrixItemsSection({
   const { dict, fmt } = useI18n();
   const f = dict.forms.order;
   const [uploadingGroupKey, setUploadingGroupKey] = useState<string | null>(null);
+  const [uploadInFlight, setUploadInFlight] = useState(false);
   const groupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   return (
     <section>
@@ -55,7 +66,10 @@ export function OrderMatrixItemsSection({
               {groups.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => onRemoveGroup(g.key)}
+                  onClick={() => {
+                    if (uploadingGroupKey === g.key) setUploadingGroupKey(null);
+                    onRemoveGroup(g.key);
+                  }}
                   className="rounded-lg p-1 text-[#FF3B30] hover:bg-[#FF3B30]/10"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -117,7 +131,7 @@ export function OrderMatrixItemsSection({
               />
               <button
                 type="button"
-                disabled={Boolean(busyMessage)}
+                disabled={Boolean(busyMessage) || uploadInFlight}
                 onClick={() => {
                   setUploadingGroupKey(g.key);
                   groupFileInputRef.current?.click();
@@ -137,10 +151,24 @@ export function OrderMatrixItemsSection({
           onChange={async (e) => {
             const file = e.target.files?.[0];
             e.target.value = '';
-            if (!file || !uploadingGroupKey) return;
-            const url = await onUploadItemImage(file);
-            if (url) onUpdateGroup(uploadingGroupKey, { imageUrl: url });
+            const targetKey = uploadingGroupKey;
             setUploadingGroupKey(null);
+            if (!file || !targetKey || uploadInFlight) return;
+            setUploadInFlight(true);
+            try {
+              const url = await onUploadItemImage(file);
+              if (
+                url &&
+                mountedRef.current &&
+                groupsRef.current.some((grp) => grp.key === targetKey)
+              ) {
+                onUpdateGroup(targetKey, { imageUrl: url });
+              }
+            } finally {
+              if (mountedRef.current) {
+                setUploadInFlight(false);
+              }
+            }
           }}
           className="hidden"
         />

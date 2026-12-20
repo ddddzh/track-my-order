@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
@@ -46,6 +47,9 @@ export function ShipmentTransitionSheet({
   const [deliveredTagMode, setDeliveredTagMode] = useState<CanonicalAttachmentTag>('delivery_proof');
   const [statusCommitted, setStatusCommitted] = useState(false);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(open, `${shipment?.shipment_id ?? ''}:${targetStatus ?? ''}`);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     staged.reset();
@@ -81,55 +85,59 @@ export function ShipmentTransitionSheet({
     e.preventDefault();
     if ((!statusCommitted && !date) || hasCompressingDrafts) return;
 
-    staged.setUploadError(null);
-    if (!statusCommitted) {
-      const ok = await updateShipmentStatus(
-        shipment.shipment_id,
-        targetStatus,
-        {
-          date,
-          ...(targetStatus === 'shipped'
-            ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
-            : {}),
-        },
-        { awaitRemotePersist: drafts.length > 0 },
-      );
-      if (!ok) return;
-      setStatusCommitted(true);
-    }
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      staged.setUploadError(null);
+      if (!statusCommitted) {
+        const ok = await updateShipmentStatus(
+          shipment.shipment_id,
+          targetStatus,
+          {
+            date,
+            ...(targetStatus === 'shipped'
+              ? { tracking_number: trackingNumber, tracking_url: trackingUrl }
+              : {}),
+          },
+          { awaitRemotePersist: drafts.length > 0 },
+        );
+        if (!ok || !isCurrent()) return;
+        setStatusCommitted(true);
+      }
 
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: shipment.order_id,
-      targetType: 'shipment',
-      targetId: shipment.shipment_id,
-      dateStr: date,
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: shipment.order_id,
+        targetType: 'shipment',
+        targetId: shipment.shipment_id,
+        dateStr: date,
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
 
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={isDelivered ? t.deliveredTitle : t.shippedTitle}
       subtitle={orderTitle || shipment.label || dict.detail.parcelFallback}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
           >
             {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="shipment-transition-form"
-            disabled={(!statusCommitted && !date) || Boolean(busyMessage) || hasCompressingDrafts}
+            disabled={(!statusCommitted && !date) || isBusy || hasCompressingDrafts}
             className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition disabled:opacity-40 sm:flex-none ${
               isDelivered
                 ? 'bg-[#34C759] hover:bg-[#2DB84E]'
@@ -198,7 +206,7 @@ export function ShipmentTransitionSheet({
                       </span>
                     )}
                     <TrackingBarcodeScanButton
-                      disabled={statusCommitted || Boolean(busyMessage)}
+                      disabled={statusCommitted || isBusy}
                       testId="shipment-transition-scan-barcode-btn"
                       onDetected={(res) => {
                         setTrackingNumber(res.trackingNumber);
@@ -249,7 +257,7 @@ export function ShipmentTransitionSheet({
             onTrackingUrlChange: setTrackingUrl,
           })}
           allowPdf
-          disabled={Boolean(busyMessage)}
+          disabled={isBusy}
           testId="shipment-transition-attachments"
         />
       </form>

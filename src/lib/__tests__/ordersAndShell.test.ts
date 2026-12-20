@@ -38,6 +38,7 @@ import { getOrderDisplayTitle } from '../orderTitle';
 import { buildActionInbox, classifyOrdersForView, deriveOrderSummary } from '../statusEngine';
 import App from '../../App';
 import { AppShell } from '../../components/layout/AppShell';
+import { SheetModal } from '../../components/ui/SheetModal';
 import {
   getOrdersViewSessionState,
   resetOrdersViewSessionState,
@@ -1286,5 +1287,28 @@ describe('OrderDetailSheet: unshipped unit count fix, canonical entities & S5a c
     expect(procHtml).toContain('UPS Ground'); // canonical shipment carrier
     expect(procHtml).not.toContain('data-s5a-countdown="true"');
     expect(procHtml).not.toContain('data-detail-window-banner="true"');
+  });
+
+  it('disables SheetModal close trigger while dismissDisabled is active and resets nested OrderDetailSheet modals on order switch', () => {
+    const lockedModalHtml = renderToStaticMarkup(
+      createElement(SheetModal, {
+        open: true,
+        onClose: () => {},
+        title: 'Saving Return',
+        dismissDisabled: true,
+        children: createElement('div', null, 'Modal body'),
+      }),
+    );
+    expect(lockedModalHtml).toMatch(/<button[^>]*aria-label="Close"[^>]*disabled/);
+    expect(hasNestedNativeButton(lockedModalHtml)).toBe(false);
+
+    const detailHookSource = readFileSync(
+      resolve(REPO_ROOT, 'src/components/orders/detail/useOrderDetailSheet.ts'),
+      'utf8',
+    );
+    expect(detailHookSource).toContain('setEditOrderOpen(false);');
+    expect(detailHookSource).toContain('setItemSheetState({ open: false, editing: null });');
+    expect(detailHookSource).toContain('setShipmentSheetState({ open: false, editing: null });');
+    expect(detailHookSource).toContain('setReturnSheetState({ open: false, editing: null });');
   });
 });

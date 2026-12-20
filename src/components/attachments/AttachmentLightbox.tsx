@@ -33,6 +33,7 @@ import {
 import { useI18n } from '../../i18n';
 import { isPendingQueuedAttachment, useAppStore } from '../../store/useAppStore';
 import { useModalStackRegistration } from '../ui/SheetModal';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 
 interface AttachmentLightboxProps {
   attachment: AttachmentRecord | null;
@@ -74,23 +75,22 @@ export function AttachmentLightbox({
   const isImage = attachment
     ? !isPdf && isImageFileLike({ type: attachment.mime_type, name: attachment.file_name })
     : false;
+  const modalGuard = useAsyncModalGuard(Boolean(attachment), attId);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isActionBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
-    if (!attachment) {
-      setPreviewSrc('');
-      setLoadingPreview(false);
-      setPreviewFailed(false);
-      setEditingMeta(false);
-      setConfirmDelete(false);
-      return;
-    }
-
     setEditingMeta(false);
     setConfirmDelete(false);
+    if (!attachment) return;
     setDraftTag(normalizeAttachmentCategory(attachment.category));
     setDraftNotes(attachment.notes ?? '');
+    // Only reset draft form state when switching to a different attachment ID
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attId]);
 
-    if (!isImage) {
+  useEffect(() => {
+    if (!attId || !isImage) {
       setPreviewSrc('');
       setLoadingPreview(false);
       setPreviewFailed(false);
@@ -126,10 +126,10 @@ export function AttachmentLightbox({
         releaseAttachmentPreviewKey(retainedKey);
       }
     };
-  }, [attId, driveFileId, isImage, workspaceMode, attachment, authEpoch]);
+  }, [attId, driveFileId, isImage, workspaceMode, authEpoch]);
 
   // Register Lightbox on the shared SheetModal LIFO stack so Escape closes only the Lightbox
-  useModalStackRegistration(Boolean(attachment), onClose);
+  useModalStackRegistration(Boolean(attachment), guardedClose);
 
   if (!attachment) return null;
 
@@ -148,27 +148,33 @@ export function AttachmentLightbox({
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated = await updateAttachment(attachment.attachment_id, {
-      category: draftTag,
-      notes: draftNotes,
+    const targetAttachmentId = attachment.attachment_id;
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const updated = await updateAttachment(targetAttachmentId, {
+        category: draftTag,
+        notes: draftNotes,
+      });
+      if (updated && isCurrent()) {
+        setEditingMeta(false);
+      }
     });
-    if (updated) {
-      setEditingMeta(false);
-    }
   };
 
   const handleConfirmDelete = async () => {
-    const ok = await deleteAttachment(attachment.attachment_id);
-    if (ok) {
-      onClose();
-    }
+    const targetAttachmentId = attachment.attachment_id;
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const ok = await deleteAttachment(targetAttachmentId);
+      if (ok && isCurrent()) {
+        onClose();
+      }
+    });
   };
 
   return (
     <div
       data-testid="attachment-lightbox"
       className="fixed inset-0 z-[80] flex flex-col bg-black/85 backdrop-blur-md"
-      onClick={onClose}
+      onClick={guardedClose}
     >
       {/* Top Bar */}
       <div
@@ -215,7 +221,7 @@ export function AttachmentLightbox({
               {!isPendingLocal && (
                 <button
                   type="button"
-                  disabled={Boolean(busyMessage)}
+                  disabled={isActionBusy}
                   onClick={() => {
                     setConfirmDelete(false);
                     setEditingMeta((v) => !v);
@@ -231,7 +237,7 @@ export function AttachmentLightbox({
               )}
               <button
                 type="button"
-                disabled={Boolean(busyMessage)}
+                disabled={isActionBusy}
                 onClick={() => {
                   setEditingMeta(false);
                   setConfirmDelete((v) => !v);
@@ -250,9 +256,10 @@ export function AttachmentLightbox({
           )}
           <button
             type="button"
-            onClick={onClose}
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
             aria-label={dict.app.close}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 disabled:opacity-45"
           >
             <X className="h-5 w-5" />
           </button>
@@ -401,7 +408,7 @@ export function AttachmentLightbox({
               </button>
               <button
                 type="submit"
-                disabled={Boolean(busyMessage)}
+                disabled={isActionBusy}
                 className="inline-flex items-center gap-1 rounded-xl bg-[#007AFF] px-4 py-1.5 text-[13px] font-semibold text-white hover:bg-[#0066D6] disabled:opacity-45"
               >
                 <Check className="h-3.5 w-3.5" />
@@ -425,7 +432,7 @@ export function AttachmentLightbox({
               </button>
               <button
                 type="button"
-                disabled={Boolean(busyMessage)}
+                disabled={isActionBusy}
                 onClick={handleConfirmDelete}
                 className="rounded-xl bg-[#FF3B30] px-3.5 py-1.5 text-[12.5px] font-semibold text-white disabled:opacity-45"
               >

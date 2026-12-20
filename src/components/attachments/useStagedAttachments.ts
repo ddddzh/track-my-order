@@ -149,8 +149,36 @@ export function useStagedAttachments(): StagedAttachmentsController {
   const draftsRef = useRef<StagedAttachmentDraft[]>(drafts);
   draftsRef.current = drafts;
 
+  const allocatedUrlsRef = useRef<Set<string>>(new Set());
   const latestEpochByIdRef = useRef<Map<string, number>>(new Map());
   const mountedRef = useRef(true);
+
+  const allocateTrackedUrl = useCallback((blob: Blob): string => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return '';
+    }
+    const url = URL.createObjectURL(blob);
+    if (url) {
+      allocatedUrlsRef.current.add(url);
+    }
+    return url;
+  }, []);
+
+  const revokeTrackedUrl = useCallback((url: string | undefined): void => {
+    if (!url) return;
+    allocatedUrlsRef.current.delete(url);
+    safeRevokeUrl(url);
+  }, []);
+
+  const revokeAllTrackedUrls = useCallback((extraDrafts?: readonly StagedAttachmentDraft[]) => {
+    if (extraDrafts) {
+      revokeStagedDraftUrls(extraDrafts);
+    }
+    for (const url of allocatedUrlsRef.current) {
+      safeRevokeUrl(url);
+    }
+    allocatedUrlsRef.current.clear();
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -158,9 +186,9 @@ export function useStagedAttachments(): StagedAttachmentsController {
     return () => {
       mountedRef.current = false;
       epochMap.clear();
-      revokeStagedDraftUrls(draftsRef.current);
+      revokeAllTrackedUrls(draftsRef.current);
     };
-  }, []);
+  }, [revokeAllTrackedUrls]);
 
   const runCompressionForDraft = useCallback(
     async (draftId: string, originalFile: File, category: CanonicalAttachmentTag, epoch: number) => {
@@ -172,22 +200,17 @@ export function useStagedAttachments(): StagedAttachmentsController {
         return;
       }
 
-      const nextPreviewUrl =
-        result.wasCompressed &&
-        typeof URL !== 'undefined' &&
-        typeof URL.createObjectURL === 'function'
-          ? URL.createObjectURL(result.file)
-          : '';
+      const nextPreviewUrl = result.wasCompressed ? allocateTrackedUrl(result.file) : '';
 
       setDrafts((prev) => {
         const current = prev.find((d) => d.id === draftId);
         if (!current || current.compressionEpoch !== epoch) {
-          safeRevokeUrl(nextPreviewUrl);
+          revokeTrackedUrl(nextPreviewUrl);
           return prev;
         }
         const resolvedPreviewUrl = nextPreviewUrl || current.previewUrl;
         if (nextPreviewUrl && current.previewUrl && nextPreviewUrl !== current.previewUrl) {
-          safeRevokeUrl(current.previewUrl);
+          revokeTrackedUrl(current.previewUrl);
         }
         return prev.map((d) =>
           d.id === draftId
@@ -203,7 +226,7 @@ export function useStagedAttachments(): StagedAttachmentsController {
         );
       });
     },
-    [],
+    [allocateTrackedUrl, revokeTrackedUrl],
   );
 
   const enqueueFiles = useCallback<StagedAttachmentsController['enqueueFiles']>(
@@ -227,10 +250,7 @@ export function useStagedAttachments(): StagedAttachmentsController {
       const placeholders: StagedAttachmentDraft[] = accepted.map((file) => {
         const tag = options.resolveTagForFile ? options.resolveTagForFile(file) : options.activeTag;
         const isPdf = isPdfFileLike(file);
-        const previewUrl =
-          !isPdf && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-            ? URL.createObjectURL(file)
-            : '';
+        const previewUrl = !isPdf ? allocateTrackedUrl(file) : '';
         const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const epoch = 1;
         latestEpochByIdRef.current.set(id, epoch);
@@ -249,7 +269,11 @@ export function useStagedAttachments(): StagedAttachmentsController {
         };
       });
 
-      setDrafts((prev) => [...prev, ...placeholders]);
+      setDrafts((prev) => {
+        const next = [...prev, ...placeholders];
+        draftsRef.current = next;
+        return next;
+      });
 
       for (const placeholder of placeholders) {
         if (!placeholder.compressing) continue;
@@ -261,21 +285,26 @@ export function useStagedAttachments(): StagedAttachmentsController {
         );
       }
     },
-    [runCompressionForDraft],
+    [allocateTrackedUrl, runCompressionForDraft],
   );
 
-  const removeDraft = useCallback((id: string) => {
-    latestEpochByIdRef.current.delete(id);
-    setDrafts((prev) => {
-      const target = prev.find((d) => d.id === id);
-      if (target) safeRevokeUrl(target.previewUrl);
-      const next = prev.filter((d) => d.id !== id);
-      if (next.length === 0) {
+  const removeDraft = useCallback(
+    (id: string) => {
+      latestEpochByIdRef.current.delete(id);
+      const willBeEmpty = draftsRef.current.every((d) => d.id === id);
+      setDrafts((prev) => {
+        const target = prev.find((d) => d.id === id);
+        if (target) revokeTrackedUrl(target.previewUrl);
+        const next = prev.filter((d) => d.id !== id);
+        draftsRef.current = next;
+        return next;
+      });
+      if (willBeEmpty) {
         setUploadError(null);
       }
-      return next;
-    });
-  }, []);
+    },
+    [revokeTrackedUrl],
+  );
 
   const retagDrafts = useCallback<StagedAttachmentsController['retagDrafts']>(
     (resolveNextCategory, options) => {
@@ -344,31 +373,39 @@ export function useStagedAttachments(): StagedAttachmentsController {
     [runCompressionForDraft],
   );
 
-  const pruneUploadedDrafts = useCallback((uploadedDraftIds: readonly string[]) => {
-    if (uploadedDraftIds.length === 0) return;
-    const idSet = new Set(uploadedDraftIds);
-    for (const id of idSet) {
-      latestEpochByIdRef.current.delete(id);
-    }
-    setDrafts((prev) => {
-      for (const d of prev) {
-        if (idSet.has(d.id)) {
-          safeRevokeUrl(d.previewUrl);
-        }
+  const pruneUploadedDrafts = useCallback(
+    (uploadedDraftIds: readonly string[]) => {
+      if (uploadedDraftIds.length === 0) return;
+      const idSet = new Set(uploadedDraftIds);
+      for (const id of idSet) {
+        latestEpochByIdRef.current.delete(id);
       }
-      return prev.filter((d) => !idSet.has(d.id));
-    });
-  }, []);
+      setDrafts((prev) => {
+        for (const d of prev) {
+          if (idSet.has(d.id)) {
+            revokeTrackedUrl(d.previewUrl);
+          }
+        }
+        const next = prev.filter((d) => !idSet.has(d.id));
+        draftsRef.current = next;
+        return next;
+      });
+    },
+    [revokeTrackedUrl],
+  );
 
   const reset = useCallback(() => {
     latestEpochByIdRef.current.clear();
+    const snapshotToRevoke = draftsRef.current;
+    draftsRef.current = [];
+    revokeAllTrackedUrls(snapshotToRevoke);
     setDrafts((prev) => {
       revokeStagedDraftUrls(prev);
       return [];
     });
     setRejectedSummary(null);
     setUploadError(null);
-  }, []);
+  }, [revokeAllTrackedUrls]);
 
   const clearRejectedSummary = useCallback(() => {
     setRejectedSummary(null);

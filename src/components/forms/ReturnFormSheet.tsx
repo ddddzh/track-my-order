@@ -41,6 +41,8 @@ export function ReturnFormSheet({
     fmt,
     canEdit,
     busyMessage,
+    submitting,
+    handleClose,
     allDbItems,
     carrierCandidates,
     returnMethod,
@@ -100,25 +102,29 @@ export function ReturnFormSheet({
           units: selectedBindings.reduce((s, b) => s + b.bindQty, 0),
         });
 
+  const isBusy = Boolean(busyMessage) || submitting;
+
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      dismissDisabled={submitting}
       title={editingReturn ? f.editTitle : f.createTitle}
       subtitle={f.createSub}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+            disabled={submitting}
+            onClick={handleClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] disabled:opacity-40"
           >
             {committedReturnId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="return-form"
-            disabled={!canEdit || Boolean(busyMessage) || hasCompressingDrafts}
+            disabled={!canEdit || isBusy || hasCompressingDrafts}
             className="flex-1 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {submitLabel}
@@ -222,7 +228,7 @@ export function ReturnFormSheet({
             })}
             allowPdf
             pdfAutoNote={isDropoffCodeStage}
-            disabled={!canEdit || Boolean(busyMessage)}
+            disabled={!canEdit || isBusy}
             testId="return-form-attachments"
           />
         )}

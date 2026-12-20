@@ -134,6 +134,8 @@ function useLiveBarcodeCamera(params: {
         streamRef.current = stream;
         const videoEl = videoRef.current;
         if (!videoEl) {
+          stopMediaStream(stream);
+          streamRef.current = null;
           setCameraStatus('unavailable');
           return;
         }
@@ -195,6 +197,7 @@ export default function BarcodeScannerSheet({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const resolvedRef = useRef(false);
+  const sessionEpochRef = useRef(0);
 
   const [scanningImage, setScanningImage] = useState(false);
   const [imageMissNotice, setImageMissNotice] = useState(false);
@@ -202,10 +205,19 @@ export default function BarcodeScannerSheet({
   useModalStackRegistration(open, onClose);
 
   useEffect(() => {
-    if (!open) return;
+    sessionEpochRef.current += 1;
+    if (!open) {
+      resolvedRef.current = true;
+      setScanningImage(false);
+      return;
+    }
     resolvedRef.current = false;
     setImageMissNotice(false);
     setScanningImage(false);
+    return () => {
+      sessionEpochRef.current += 1;
+      resolvedRef.current = true;
+    };
   }, [open]);
 
   const commitDetection = useCallback(
@@ -231,17 +243,23 @@ export default function BarcodeScannerSheet({
 
   const decodeSingleImageFile = useCallback(
     async (file: File) => {
+      const startEpoch = sessionEpochRef.current;
       setImageMissNotice(false);
       setScanningImage(true);
       try {
         const hit = await scanShippingBarcodeFromImageFile(file);
+        if (sessionEpochRef.current !== startEpoch || resolvedRef.current) {
+          return;
+        }
         if (hit) {
           commitDetection(hit);
         } else {
           setImageMissNotice(true);
         }
       } finally {
-        setScanningImage(false);
+        if (sessionEpochRef.current === startEpoch) {
+          setScanningImage(false);
+        }
       }
     },
     [commitDetection],
