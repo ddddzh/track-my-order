@@ -46,6 +46,22 @@ export function formatPaymentCardDisplayName(
   return parts.length > 0 ? parts.join(' ') : fallbackName.trim();
 }
 
+/**
+ * Formats a clean primary title for a payment card directory row (`[Issuer, Product]`)
+ * without repeating `card_holder` or `card_last_digits` already shown in structured badges.
+ */
+export function formatPaymentCardPrimaryLabel(
+  entity: Pick<EntityRecord, 'name' | 'card_issuer' | 'card_product'>,
+  fallbackName = '',
+): string {
+  const structured = [entity.card_issuer, entity.card_product]
+    .map((s) => (s ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+  if (structured) return structured;
+  return (entity.name ?? '').trim() || fallbackName.trim();
+}
+
 const VALID_ENTITY_TYPES = new Set<EntityType>(['merchant', 'carrier', 'payment_card']);
 const VALID_ENTITY_STATUS = new Set<EntityStatus>(['active', 'archived']);
 

@@ -26,6 +26,7 @@ import {
   snapshotsEqual,
 } from '../../lib/syncMerge';
 import { clearItemThumbnailMemoryCache } from '../../lib/thumbnailCache';
+import { resetAllViewSessionStates } from '../../lib/viewSessionState';
 import {
   buildWorkspaceLinkParams,
   saveLastWorkspaceLink,
@@ -213,6 +214,7 @@ export function createAuthCrossTabSlice(
           clearItemThumbnailMemoryCache();
           clearWorkspaceFolderCaches();
           clearActiveBootCache();
+          resetAllViewSessionStates();
           savePendingWorkspaceLink(null);
           setBrowserHash('');
           syncDynamicWebAppManifest(null);
@@ -251,6 +253,7 @@ export function createAuthCrossTabSlice(
       clearAllAttachmentPreviewCaches();
       clearItemThumbnailMemoryCache();
       clearWorkspaceFolderCaches();
+      resetAllViewSessionStates();
       void purgeAllPersistedCaches();
       savePendingWorkspaceLink(null);
       setBrowserHash('');
@@ -357,6 +360,7 @@ export function createAuthCrossTabSlice(
       clearAllAttachmentPreviewCaches();
       clearItemThumbnailMemoryCache();
       clearWorkspaceFolderCaches();
+      resetAllViewSessionStates();
       void purgeAllPersistedCaches();
       signOutGoogle();
       savePendingWorkspaceLink(null);

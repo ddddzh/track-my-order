@@ -20,6 +20,7 @@ import {
   clearItemThumbnailMemoryCache,
   clearNegativeItemThumbnailCache,
 } from '../../lib/thumbnailCache';
+import { resetAllViewSessionStates } from '../../lib/viewSessionState';
 import {
   buildWorkspaceLinkParams,
   consumePendingWorkspaceLink,
@@ -45,6 +46,7 @@ function clearCachesOnAccountSwitch(get: StoreGet): void {
   clearAllAttachmentPreviewCaches();
   clearItemThumbnailMemoryCache();
   clearWorkspaceFolderCaches();
+  resetAllViewSessionStates();
 }
 
 export function createAuthInteractiveSlice(

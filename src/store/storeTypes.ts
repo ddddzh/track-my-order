@@ -75,6 +75,7 @@ export interface MutationPersistOptions {
 export interface AppState {
   // Navigation & Global Sheets
   activeTab: ActiveTab;
+  settingsResetNonce: number;
   selectedOrderId: string | null;
   orderFocusTarget: OrderFocusTarget | null;
   activeShipmentId: string | null;
@@ -126,6 +127,7 @@ export interface AppState {
   setNewOrderSheetOpen: (open: boolean) => void;
   openShareModal: (ws?: WorkspaceDescriptor | null) => void;
   closeShareModal: () => void;
+  markWorkspaceShared: (workspaceId: string) => void;
   clearPendingLink: () => void;
   dismissAccessBlocked: () => void;
   clearError: () => void;

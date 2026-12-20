@@ -72,6 +72,7 @@ interface EntityActionModalsProps {
   setSelectedMergeTargetId: (targetId: string) => void;
   mobileMenuEntity: EntityRecord | null;
   mobileMenuRefCount: number;
+  canMergeMobileEntity: boolean;
   categoryTabLabels: Record<EntityType, string>;
   categorySingularLabels: Record<EntityType, string>;
   canManageEntities: boolean;
@@ -93,6 +94,7 @@ export function EntityActionModals(props: EntityActionModalsProps) {
       <EntityMobileActionSheet
         mobileMenuEntity={props.mobileMenuEntity}
         mobileMenuRefCount={props.mobileMenuRefCount}
+        canMergeEntity={props.canMergeMobileEntity}
         categorySingularLabels={props.categorySingularLabels}
         canManageEntities={props.canManageEntities}
         isBusy={props.isBusy}

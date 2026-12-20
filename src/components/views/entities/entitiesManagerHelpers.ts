@@ -2,68 +2,39 @@ import type {
   DatabaseSnapshot,
   EntityCandidate,
   EntityRecord,
+  EntityReferenceBreakdown,
   EntityType,
   ReturnWindowAnchor,
 } from '../../../types/domain';
 import type { useI18n } from '../../../i18n';
 import {
   formatPaymentCardDisplayName,
+  formatPaymentCardPrimaryLabel,
   getEntityCandidates,
   isValidCardLastDigits,
   normalizeEntityName,
 } from '../../../lib/google/schema';
 import { normalizeMerchantReturnPolicy } from '../../../lib/returnWindow';
+import {
+  getEntitiesManagerSessionState,
+  resetEntitiesManagerSessionState,
+  setEntitiesManagerSessionState,
+  type MerchantPolicyFilter,
+} from '../../../lib/viewSessionState';
 import type { CreateEntityInput, UpdateEntityPatch } from '../../../services/workspaceService';
+
+export {
+  getEntitiesManagerSessionState,
+  resetEntitiesManagerSessionState,
+  setEntitiesManagerSessionState,
+  type MerchantPolicyFilter,
+};
 
 export const ENTITY_CATEGORY_ORDER: readonly EntityType[] = [
   'merchant',
   'carrier',
   'payment_card',
 ];
-
-interface EntitiesManagerSessionState {
-  activeCategory: EntityType;
-  archivedExpanded: Partial<Record<EntityType, boolean>>;
-}
-
-function createDefaultEntitiesSessionState(): EntitiesManagerSessionState {
-  return {
-    activeCategory: 'merchant',
-    archivedExpanded: {},
-  };
-}
-
-const entitiesSessionByWorkspace = new Map<string, EntitiesManagerSessionState>();
-
-/** Reads persisted EntitiesManagerPanel state for a workspace across tab switches. */
-export function getEntitiesManagerSessionState(
-  workspaceId: string,
-): EntitiesManagerSessionState | undefined {
-  return entitiesSessionByWorkspace.get(workspaceId);
-}
-
-/** Merges a partial patch into a workspace's persisted EntitiesManagerPanel session state. */
-export function setEntitiesManagerSessionState(
-  workspaceId: string,
-  patch: Partial<EntitiesManagerSessionState>,
-): EntitiesManagerSessionState {
-  const prev = entitiesSessionByWorkspace.get(workspaceId) ?? createDefaultEntitiesSessionState();
-  const next: EntitiesManagerSessionState = {
-    activeCategory: patch.activeCategory ?? prev.activeCategory,
-    archivedExpanded: patch.archivedExpanded ?? prev.archivedExpanded,
-  };
-  entitiesSessionByWorkspace.set(workspaceId, next);
-  return next;
-}
-
-/** Clears persisted EntitiesManagerPanel session state for one workspace (or all workspaces). */
-export function resetEntitiesManagerSessionState(workspaceId?: string): void {
-  if (workspaceId) {
-    entitiesSessionByWorkspace.delete(workspaceId);
-  } else {
-    entitiesSessionByWorkspace.clear();
-  }
-}
 
 export type EntityModalState =
   | { kind: 'add'; entityType: EntityType }
@@ -119,7 +90,7 @@ export function createInitialEntityFormDraft(
   return {
     name: initialNameInput ?? '',
     notes: '',
-    policyMode: 'custom',
+    policyMode: 'default',
     customPolicyDays: '30',
     customPolicyAnchor: 'delivery',
     cardIssuer: '',
@@ -216,14 +187,36 @@ export interface EntityDisplayRow {
   key: string;
   entity: EntityRecord;
   name: string;
+  primaryLabel: string;
   normalizedName: string;
   status: 'active' | 'archived';
   usageCount: number;
+  breakdown: EntityReferenceBreakdown;
+  merchantPolicyKind: 'custom' | 'none' | 'unset';
 }
 
 export interface EntitiesProtectionNotice {
   tone: 'amber' | 'neutral';
   text: string;
+}
+
+const ZERO_BREAKDOWN: EntityReferenceBreakdown = {
+  total: 0,
+  orders: 0,
+  shipments: 0,
+  returns: 0,
+};
+
+function classifyMerchantPolicyKind(entity: EntityRecord): 'custom' | 'none' | 'unset' {
+  if (entity.entity_type !== 'merchant') return 'unset';
+  const norm = normalizeMerchantReturnPolicy(
+    'merchant',
+    entity.default_return_window_days,
+    entity.default_return_window_anchor,
+  );
+  if (norm.days === 0) return 'none';
+  if (norm.days !== null && norm.days > 0) return 'custom';
+  return 'unset';
 }
 
 /** Returns selectable merge targets for a source entity (active same-type entities excluding source). */
@@ -246,19 +239,28 @@ export function getEligibleMergeTargets(
 export function partitionEntityCandidateRows(
   categoryCandidates: readonly EntityCandidate[],
   entityById: ReadonlyMap<string, EntityRecord>,
+  refCounts: Readonly<Record<string, EntityReferenceBreakdown>>,
+  unnamedCardFallback: string,
 ): { activeRows: EntityDisplayRow[]; archivedRows: EntityDisplayRow[] } {
   const activeRows: EntityDisplayRow[] = [];
   const archivedRows: EntityDisplayRow[] = [];
   for (const cand of categoryCandidates) {
     const entity = entityById.get(cand.entity_id);
     if (!entity) continue;
+    const primaryLabel =
+      entity.entity_type === 'payment_card'
+        ? formatPaymentCardPrimaryLabel(entity, unnamedCardFallback)
+        : cand.name;
     const row: EntityDisplayRow = {
       key: cand.entity_id,
       entity,
       name: cand.name,
+      primaryLabel,
       normalizedName: cand.normalized_name,
       status: cand.status,
       usageCount: cand.usageCount,
+      breakdown: refCounts[cand.entity_id] ?? ZERO_BREAKDOWN,
+      merchantPolicyKind: classifyMerchantPolicyKind(entity),
     };
     if (cand.status === 'archived') {
       archivedRows.push(row);
@@ -269,12 +271,47 @@ export function partitionEntityCandidateRows(
   return { activeRows, archivedRows };
 }
 
+export function filterEntityDisplayRows(
+  rows: readonly EntityDisplayRow[],
+  activeCategory: EntityType,
+  searchQuery: string,
+  merchantPolicyFilter: MerchantPolicyFilter,
+): EntityDisplayRow[] {
+  const normQuery = normalizeEntityName(searchQuery);
+  return rows.filter((row) => {
+    if (
+      activeCategory === 'merchant' &&
+      merchantPolicyFilter !== 'all' &&
+      row.merchantPolicyKind !== merchantPolicyFilter
+    ) {
+      return false;
+    }
+    if (!normQuery) return true;
+    const { entity } = row;
+    const haystack = normalizeEntityName(
+      [
+        row.name,
+        row.primaryLabel,
+        entity.card_issuer,
+        entity.card_product,
+        entity.card_last_digits,
+        entity.card_holder,
+        entity.notes,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+    return haystack.includes(normQuery);
+  });
+}
+
 export function resolveModalMergeTargets(
   modal: EntityModalState | null,
   snapshot: DatabaseSnapshot | null,
+  refCounts?: Readonly<Record<string, EntityReferenceBreakdown>>,
 ): EntityCandidate[] {
   if (!modal || !snapshot || modal.kind !== 'merge') return [];
-  const sameTypeCandidates = getEntityCandidates(snapshot, modal.source.entity_type);
+  const sameTypeCandidates = getEntityCandidates(snapshot, modal.source.entity_type, refCounts);
   return getEligibleMergeTargets(modal.source, sameTypeCandidates);
 }
 

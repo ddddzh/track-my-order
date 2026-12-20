@@ -26,6 +26,7 @@ export {
 export {
   buildEntityMap,
   formatPaymentCardDisplayName,
+  formatPaymentCardPrimaryLabel,
   isValidCardLastDigits,
   normalizeEntityName,
   normalizeEntityRecord,

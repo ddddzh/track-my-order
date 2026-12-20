@@ -9,11 +9,13 @@ import {
   getEntityCandidates,
   getEntityReferenceCounts,
 } from '../../../lib/google/schema';
+import { deriveWorkspaceAccessSummary } from '../../../lib/workspaceAccessState';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import {
   buildEntityMutationFromDraft,
   createInitialEntityFormDraft,
+  filterEntityDisplayRows,
   findConflictingEntity,
   getEligibleMergeTargets,
   getEntitiesManagerSessionState,
@@ -25,13 +27,20 @@ import {
   setEntitiesManagerSessionState,
   type EntityFormDraft,
   type EntityModalState,
+  type MerchantPolicyFilter,
 } from './entitiesManagerHelpers';
 
 export interface EntitiesManagerPanelProps {
+  /** Locks the panel to a dedicated directory sub-page (hides 3-tab switcher) */
+  fixedCategory?: EntityType;
   /** Optional initial category override (defaults to persisted per-workspace session state) */
   initialCategory?: EntityType;
   /** Optional initial archived drawer expanded state for active category */
   initialArchivedExpanded?: boolean;
+  /** Optional initial search query */
+  initialSearchQuery?: string;
+  /** Optional initial merchant return-policy filter */
+  initialMerchantPolicyFilter?: MerchantPolicyFilter;
   /** Optional initial modal state (useful for deterministic SSR testing) */
   initialModal?: EntityModalState | null;
   /** Optional initial input text for Add/Edit modal (useful for deterministic SSR testing) */
@@ -42,18 +51,26 @@ export interface EntitiesManagerPanelProps {
 
 function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerPanelProps) {
   const persisted = workspaceId ? getEntitiesManagerSessionState(workspaceId) : undefined;
-  const [activeCategory, setActiveCategory] = useState<EntityType>(
-    () => props.initialCategory ?? persisted?.activeCategory ?? 'merchant',
+  const resolvedInitialCategory =
+    props.fixedCategory ?? props.initialCategory ?? persisted?.activeCategory ?? 'merchant';
+
+  const [activeCategoryState, setActiveCategory] = useState<EntityType>(
+    () => resolvedInitialCategory,
   );
+  const activeCategory: EntityType = props.fixedCategory ?? activeCategoryState;
+
   const [archivedExpanded, setArchivedExpanded] = useState<Partial<Record<EntityType, boolean>>>(
     () => {
       const base = persisted?.archivedExpanded ? { ...persisted.archivedExpanded } : {};
       if (props.initialArchivedExpanded !== undefined) {
-        const cat = props.initialCategory ?? persisted?.activeCategory ?? 'merchant';
-        base[cat] = props.initialArchivedExpanded;
+        base[resolvedInitialCategory] = props.initialArchivedExpanded;
       }
       return base;
     },
+  );
+  const [searchQuery, setSearchQuery] = useState<string>(() => props.initialSearchQuery ?? '');
+  const [merchantPolicyFilter, setMerchantPolicyFilterState] = useState<MerchantPolicyFilter>(
+    () => props.initialMerchantPolicyFilter ?? persisted?.merchantPolicyFilter ?? 'all',
   );
 
   const [modal, setModal] = useState<EntityModalState | null>(props.initialModal ?? null);
@@ -69,9 +86,15 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
   if (workspaceId !== trackedWorkspaceId) {
     setTrackedWorkspaceId(workspaceId);
     const nextPersisted = workspaceId ? getEntitiesManagerSessionState(workspaceId) : undefined;
-    setActiveCategory(props.initialCategory ?? nextPersisted?.activeCategory ?? 'merchant');
+    setActiveCategory(
+      props.fixedCategory ?? props.initialCategory ?? nextPersisted?.activeCategory ?? 'merchant',
+    );
     setArchivedExpanded(
       nextPersisted?.archivedExpanded ? { ...nextPersisted.archivedExpanded } : {},
+    );
+    setSearchQuery('');
+    setMerchantPolicyFilterState(
+      props.initialMerchantPolicyFilter ?? nextPersisted?.merchantPolicyFilter ?? 'all',
     );
     setModal(null);
     setDraft(createInitialEntityFormDraft(null));
@@ -81,6 +104,13 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
 
   const updateDraft = (patch: Partial<EntityFormDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  const setMerchantPolicyFilter = (next: MerchantPolicyFilter) => {
+    setMerchantPolicyFilterState(next);
+    if (workspaceId) {
+      setEntitiesManagerSessionState(workspaceId, { merchantPolicyFilter: next });
+    }
   };
 
   const closeModal = () => {
@@ -94,6 +124,10 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
     setActiveCategory,
     archivedExpanded,
     setArchivedExpanded,
+    searchQuery,
+    setSearchQuery,
+    merchantPolicyFilter,
+    setMerchantPolicyFilter,
     modal,
     setModal,
     draft,
@@ -110,6 +144,7 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
 function buildEntityModalActionHandlers(params: {
   canManageEntities: boolean;
   workspaceId: string;
+  fixedCategory?: EntityType;
   activeCategory: EntityType;
   isArchivedExpanded: boolean;
   modal: EntityModalState | null;
@@ -124,6 +159,7 @@ function buildEntityModalActionHandlers(params: {
   const {
     canManageEntities,
     workspaceId,
+    fixedCategory,
     activeCategory,
     isArchivedExpanded,
     modal,
@@ -154,6 +190,7 @@ function buildEntityModalActionHandlers(params: {
       if (!canManageEntities) return;
       state.setMobileMenuEntityId(null);
       const targets = getEligibleMergeTargets(source, categoryCandidates);
+      if (targets.length === 0) return;
       state.setSelectedMergeTargetId(targets[0]?.entity_id ?? '');
       state.setModal({ kind: 'merge', source });
     },
@@ -165,7 +202,9 @@ function buildEntityModalActionHandlers(params: {
       state.setModal({ kind: 'delete', entity });
     },
     handleSelectCategory: (cat: EntityType) => {
+      if (fixedCategory) return;
       state.setActiveCategory(cat);
+      state.setSearchQuery('');
       state.setMobileMenuEntityId(null);
       if (workspaceId) setEntitiesManagerSessionState(workspaceId, { activeCategory: cat });
     },
@@ -222,6 +261,8 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   const state = useEntitiesPanelLocalState(workspaceId, props);
   const {
     activeCategory,
+    searchQuery,
+    merchantPolicyFilter,
     modal,
     draft,
     selectedMergeTargetId,
@@ -230,17 +271,8 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   } = state;
 
   const eDict = dict.entities;
-  const migrationStatus = snapshot?.schemaMigrationStatus?.status;
-  const isReadOnly = !activeWorkspace?.canEdit;
-  const isReadOnlyLegacy = migrationStatus === 'read_only_legacy';
-  const isHeaderValidationFailed = migrationStatus === 'header_validation_failed';
-  const isMigrationFailed = migrationStatus === 'migration_failed';
-  const canManageEntities = Boolean(
-    activeWorkspace?.canEdit &&
-      !isReadOnlyLegacy &&
-      !isHeaderValidationFailed &&
-      !isMigrationFailed,
-  );
+  const access = deriveWorkspaceAccessSummary(activeWorkspace, snapshot?.schemaMigrationStatus);
+  const canManageEntities = access.isEffectiveWritable;
 
   const entityById = useMemo(
     () => new Map((snapshot?.entities ?? []).map((ent) => [ent.entity_id, ent])),
@@ -248,16 +280,26 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
   );
   const refCounts = useMemo(() => (snapshot ? getEntityReferenceCounts(snapshot) : {}), [snapshot]);
   const categoryCandidates = useMemo(
-    () => (snapshot ? getEntityCandidates(snapshot, activeCategory) : []),
-    [snapshot, activeCategory],
+    () => (snapshot ? getEntityCandidates(snapshot, activeCategory, refCounts) : []),
+    [snapshot, activeCategory, refCounts],
   );
-  const { activeRows, archivedRows } = useMemo(
-    () => partitionEntityCandidateRows(categoryCandidates, entityById),
-    [categoryCandidates, entityById],
+  const { activeRows: allActiveRows, archivedRows } = useMemo(
+    () =>
+      partitionEntityCandidateRows(
+        categoryCandidates,
+        entityById,
+        refCounts,
+        eDict.unnamedCardFallback,
+      ),
+    [categoryCandidates, entityById, refCounts, eDict.unnamedCardFallback],
+  );
+  const filteredActiveRows = useMemo(
+    () => filterEntityDisplayRows(allActiveRows, activeCategory, searchQuery, merchantPolicyFilter),
+    [allActiveRows, activeCategory, searchQuery, merchantPolicyFilter],
   );
   const mergeTargets = useMemo<EntityCandidate[]>(
-    () => resolveModalMergeTargets(modal, snapshot),
-    [modal, snapshot],
+    () => resolveModalMergeTargets(modal, snapshot, refCounts),
+    [modal, snapshot, refCounts],
   );
 
   useEffect(() => {
@@ -281,6 +323,15 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
       : mergeTargets[0]?.entity_id ?? '';
   const isArchivedExpanded = Boolean(state.archivedExpanded[activeCategory]);
   const mobileMenuEntity = mobileMenuEntityId ? entityById.get(mobileMenuEntityId) ?? null : null;
+  const totalActiveCount = allActiveRows.length;
+  const hasActiveFilter =
+    Boolean(searchQuery.trim()) ||
+    (activeCategory === 'merchant' && merchantPolicyFilter !== 'all');
+  const canMergeMobileEntity = mobileMenuEntity
+    ? mobileMenuEntity.status === 'archived'
+      ? totalActiveCount >= 1
+      : totalActiveCount >= 2
+    : false;
 
   return {
     dict,
@@ -289,19 +340,22 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
     store,
     snapshot,
     workspaceId,
+    fixedCategory: props.fixedCategory,
     state,
     canManageEntities,
-    isHeaderValidationFailed,
+    isHeaderValidationFailed: access.isHeaderValidationFailed,
     protectionNotice: resolveEntitiesProtectionNotice({
-      isHeaderValidationFailed,
-      isMigrationFailed,
-      isReadOnlyLegacy,
-      isReadOnly,
+      isHeaderValidationFailed: access.isHeaderValidationFailed,
+      isMigrationFailed: access.isMigrationFailed,
+      isReadOnlyLegacy: access.isReadOnlyLegacy,
+      isReadOnly: !activeWorkspace.canEdit,
       eDict,
     }),
     refCounts,
     categoryCandidates,
-    activeRows,
+    totalActiveCount,
+    hasActiveFilter,
+    activeRows: filteredActiveRows,
     archivedRows,
     mergeTargets,
     modalConflictEntity,
@@ -310,6 +364,7 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
     isBusy: Boolean(busyMessage),
     mobileMenuEntity,
     mobileMenuRefCount: mobileMenuEntity ? refCounts[mobileMenuEntity.entity_id]?.total ?? 0 : 0,
+    canMergeMobileEntity,
     categoryTabLabels: {
       merchant: eDict.tabMerchants,
       carrier: eDict.tabCarriers,
@@ -323,6 +378,7 @@ export function useEntitiesManagerController(props: EntitiesManagerPanelProps) {
     ...buildEntityModalActionHandlers({
       canManageEntities,
       workspaceId,
+      fixedCategory: props.fixedCategory,
       activeCategory,
       isArchivedExpanded,
       modal,

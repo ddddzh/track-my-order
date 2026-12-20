@@ -156,35 +156,35 @@ export function ShareInviteFormSection({
               <span>{dict.shareModal.notifyToggle}</span>
             </label>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label
-                  htmlFor="share-invite-message"
-                  className="text-[12px] font-semibold text-[#48484A]"
-                >
-                  {dict.shareModal.messageLabel}
-                </label>
-                {messageEdited && (
-                  <button
-                    type="button"
-                    onClick={onResetMessage}
-                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#007AFF] hover:underline"
+            {sendNotificationEmail && (
+              <div>
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="share-invite-message"
+                    className="text-[12px] font-semibold text-[#48484A]"
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>{dict.shareModal.resetMessageBtn}</span>
-                  </button>
-                )}
+                    {dict.shareModal.messageLabel}
+                  </label>
+                  {messageEdited && (
+                    <button
+                      type="button"
+                      onClick={onResetMessage}
+                      className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#007AFF] hover:underline"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>{dict.shareModal.resetMessageBtn}</span>
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  id="share-invite-message"
+                  rows={4}
+                  value={inviteMessage}
+                  onChange={(e) => onInviteMessageChange(e.target.value)}
+                  className="w-full resize-y rounded-xl bg-[#F2F2F7] px-3 py-2.5 leading-relaxed text-[#1C1C1E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
+                />
               </div>
-              <textarea
-                id="share-invite-message"
-                rows={4}
-                value={inviteMessage}
-                onChange={(e) => onInviteMessageChange(e.target.value)}
-                className={`w-full resize-y rounded-xl bg-[#F2F2F7] px-3 py-2.5 leading-relaxed text-[#1C1C1E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30 ${
-                  !sendNotificationEmail ? 'opacity-75' : ''
-                }`}
-              />
-            </div>
+            )}
 
             {inviteSuccess && (
               <div className="flex items-start gap-2 rounded-xl bg-[#34C759]/12 px-3 py-2.5 text-[12.5px] font-medium text-[#146C2E]">

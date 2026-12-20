@@ -371,6 +371,12 @@ export async function moveGoogleWorkspace(
       'FLAT_WORKSPACE_CANNOT_MOVE: This database does not have a dedicated folder. Move it directly in Google Drive.',
     );
   }
+  if (targetParent.id === ws.rootFolderId) {
+    throw new Error('CIRCULAR_WORKSPACE_MOVE: Cannot move a database folder into itself.');
+  }
+  if (ws.parentFolderId && targetParent.id === ws.parentFolderId) {
+    return ws;
+  }
 
   await moveDriveFile(ws.rootFolderId, targetParent.id);
 

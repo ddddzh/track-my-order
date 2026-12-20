@@ -68,9 +68,15 @@ import {
   resetSettingsViewSessionState,
   setSettingsViewSessionState,
 } from '../../components/views/SettingsView';
+import { AboutStatusPanel } from '../../components/views/settings/AboutStatusPanel';
+import { AccountSyncPanel } from '../../components/views/settings/AccountSyncPanel';
+import { DatabaseManagePanel } from '../../components/views/settings/DatabaseManagePanel';
+import { SwitchDatabaseSheet } from '../../components/views/settings/SwitchDatabaseSheet';
 import { StatsPanel, computeWorkspaceStats } from '../../components/views/StatsPanel';
 import { ConnectScreen } from '../../components/workspace/ConnectScreen';
 import { DatabaseInspector } from '../../components/workspace/DatabaseInspector';
+import { WorkspaceDeleteModal } from '../../components/workspace/WorkspaceActionModals';
+import { WorkspaceInfoModal } from '../../components/workspace/WorkspaceInfoModal';
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 
@@ -1151,16 +1157,21 @@ describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Struct
     const settingsHtml = renderToStaticMarkup(createElement(SettingsView));
     expect(hasNestedNativeButton(settingsHtml)).toBe(false);
     expect(EMOJI_RE.test(settingsHtml)).toBe(false);
-    expect(settingsHtml).toContain('data-settings-entities-entry="true"');
+    expect(settingsHtml).toContain('data-settings-switch-db="true"');
+    expect(settingsHtml).toContain('data-settings-db-manage-entry="true"');
     expect(settingsHtml).toContain('data-settings-stats-entry="true"');
+    expect(settingsHtml).toContain('data-settings-cards-entry="true"');
+    expect(settingsHtml).toContain('data-settings-merchants-entry="true"');
+    expect(settingsHtml).toContain('data-settings-carriers-entry="true"');
     expect(settingsHtml).not.toContain('Google Cloud Client ID');
     expect(settingsHtml).not.toContain('5-step setup checklist');
     expect(settingsHtml).not.toContain('data-settings-reconcile-badge');
 
-    // DatabaseInspector previews all 7 core tabs including Entities with 14 columns
+    // DatabaseInspector previews all 7 core tabs in read-only mode (no Write Smoke Test!)
     const inspectorHtml = renderToStaticMarkup(createElement(DatabaseInspector));
     expect(inspectorHtml).toContain('Entities');
     expect(inspectorHtml).toContain('_Meta');
+    expect(inspectorHtml).not.toContain('Write Smoke Test');
     expect(hasNestedNativeButton(inspectorHtml)).toBe(false);
 
     // ConnectScreen when env credentials are missing shows serviceAuthUnavailable and no API config button
@@ -1215,10 +1226,12 @@ describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Struct
     expect(zaraDeleteBtn).toBeTruthy();
     expect(zaraDeleteBtn).not.toContain('disabled=""');
 
-    // Cards tab renders structured last-digits & cardholder badges
+    // Cards tab renders clean primary [Issuer Product] title + structured digits & holder badges without duplication
     const cardsHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, { initialCategory: 'payment_card' }),
     );
+    expect(cardsHtml).toContain('Amex Platinum');
+    expect(cardsHtml).not.toContain('>PPG Amex Platinum 1003<');
     expect(cardsHtml).toContain('data-entity-card-digits-badge="true"');
     expect(cardsHtml).toContain('•••• 1003');
     expect(cardsHtml).toContain('•••• 07777');
@@ -1226,7 +1239,7 @@ describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Struct
     expect(cardsHtml).toContain('PPG');
     expect(cardsHtml).toContain('Schwab travel rewards');
 
-    // Expanded Archived (1) shows Restore and Delete buttons
+    // Expanded Archived (1) shows Restore, direct Merge, and Delete buttons
     const expandedHtml = renderToStaticMarkup(
       createElement(EntitiesManagerPanel, { initialArchivedExpanded: true }),
     );
@@ -1234,6 +1247,7 @@ describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Struct
     expect(expandedHtml).toContain('data-archived-entities-list="true"');
     expect(expandedHtml).toContain('OldShop');
     expect(expandedHtml).toContain('data-entity-restore-btn="ent_mer_old"');
+    expect(expandedHtml).toContain('data-archived-merge-btn="ent_mer_old"');
 
     // EMM1 mobile action sheet renders edit, merge, archive, delete (with in-use hint for Nike)
     const mobileSheetHtml = renderToStaticMarkup(
@@ -1433,29 +1447,191 @@ describe('SettingsView, ConnectScreen & EntitiesManagerPanel (Schema v2.0 Struct
 
     seedStore(snap, makeWorkspace({ id: 'ws_beta' }));
     const betaHtml = renderToStaticMarkup(createElement(SettingsView));
-    expect(betaHtml).toContain('data-settings-entities-entry="true"');
+    expect(betaHtml).toContain('data-settings-cards-entry="true"');
+    expect(betaHtml).toContain('data-settings-merchants-entry="true"');
+    expect(betaHtml).toContain('data-settings-carriers-entry="true"');
     expect(betaHtml).not.toContain('data-testid="entities-manager-panel"');
   });
 
-  it('displays the current package.json app version in the Settings About section for both en and zh-CN', () => {
+  it('displays the current package.json app version in Settings Home & AboutStatusPanel for both en and zh-CN, and gates iOS PWA install guide strictly to uninstalled iOS browsers', () => {
     const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
     const snap = buildRichSnapshot();
-    seedStore(snap);
+    seedStore(snap, makeWorkspace({ name: '2026-Orders' }));
 
     const enHtml = renderToStaticMarkup(createElement(SettingsView));
     expect(enHtml).toContain('data-settings-about-section="true"');
+    expect(enHtml).toContain('data-settings-about-entry="true"');
     expect(enHtml).toContain('data-settings-app-version="true"');
-    expect(enHtml).toContain('App Version');
+    expect(enHtml).toContain('About &amp; System Status');
     expect(enHtml).toContain(`v${pkg.version}`);
     expect(EMOJI_RE.test(enHtml)).toBe(false);
+
+    const aboutIosBrowserHtml = renderToStaticMarkup(
+      createElement(AboutStatusPanel, {
+        runtimeModeOverride: 'ios_browser',
+        defaultDiagnosticsOpen: true,
+      }),
+    );
+    expect(aboutIosBrowserHtml).toContain('App Version');
+    expect(aboutIosBrowserHtml).toContain('Check Update');
+    expect(aboutIosBrowserHtml).toContain(`v${pkg.version}`);
+    expect(aboutIosBrowserHtml).toContain('data-about-ios-pwa-guide="true"');
+    expect(aboutIosBrowserHtml).toContain('2026-Orders');
+    expect(aboutIosBrowserHtml).toContain('data-about-diagnostics-body="true"');
+    expect(aboutIosBrowserHtml).toContain('7/7 core tabs matched');
+    expect(hasNestedNativeButton(aboutIosBrowserHtml)).toBe(false);
+
+    const aboutIosPwaHtml = renderToStaticMarkup(
+      createElement(AboutStatusPanel, { runtimeModeOverride: 'ios_pwa' }),
+    );
+    expect(aboutIosPwaHtml).not.toContain('data-about-ios-pwa-guide="true"');
+    expect(aboutIosPwaHtml).toContain('iOS Home Screen Standalone PWA');
+
+    const aboutDesktopHtml = renderToStaticMarkup(
+      createElement(AboutStatusPanel, { runtimeModeOverride: 'desktop_browser' }),
+    );
+    expect(aboutDesktopHtml).not.toContain('data-about-ios-pwa-guide="true"');
 
     useI18nStore.getState().setLocale('zh-CN');
     const zhHtml = renderToStaticMarkup(createElement(SettingsView));
     expect(zhHtml).toContain('关于');
-    expect(zhHtml).toContain('应用版本');
+    expect(zhHtml).toContain('关于与系统状态');
     expect(zhHtml).toContain(`v${pkg.version}`);
+
+    const zhAboutHtml = renderToStaticMarkup(
+      createElement(AboutStatusPanel, { runtimeModeOverride: 'ios_browser' }),
+    );
+    expect(zhAboutHtml).toContain('应用版本');
+    expect(zhAboutHtml).toContain('检查更新');
+    expect(zhAboutHtml).toContain('添加到 iPhone 主屏幕');
+  });
+
+  it('supports dedicated single-category directories (cards, merchants with search & policy filters + default Unset on add, carriers with inbound/return breakdown & auto-detect tip)', () => {
+    const snap = buildRichSnapshot();
+    seedStore(snap);
+
+    // 1. New merchant draft defaults to policyMode: 'default' (Unset), NOT 30d custom!
+    const newMerchantDraft = createInitialEntityFormDraft({
+      kind: 'add',
+      entityType: 'merchant',
+    });
+    expect(newMerchantDraft.policyMode).toBe('default');
+
+    // 2. Dedicated Merchants view hides 3-tab switcher, renders search + 4 policy filters, and filters accurately
+    const merchantsNoReturnHtml = renderToStaticMarkup(
+      createElement(EntitiesManagerPanel, {
+        fixedCategory: 'merchant',
+        initialMerchantPolicyFilter: 'none',
+      }),
+    );
+    expect(merchantsNoReturnHtml).not.toContain('data-entities-category-tabs="true"');
+    expect(merchantsNoReturnHtml).toContain('Merchants &amp; Return Policy');
+    expect(merchantsNoReturnHtml).toContain('data-entity-search-input="true"');
+    expect(merchantsNoReturnHtml).toContain('data-merchant-policy-filters="true"');
+    expect(merchantsNoReturnHtml).toContain('Lululemon');
+    expect(merchantsNoReturnHtml).not.toContain('data-entity-row="ent_mer_nike"');
+    expect(hasNestedNativeButton(merchantsNoReturnHtml)).toBe(false);
+
+    const merchantsSearchHtml = renderToStaticMarkup(
+      createElement(EntitiesManagerPanel, {
+        fixedCategory: 'merchant',
+        initialSearchQuery: 'zar',
+      }),
+    );
+    expect(merchantsSearchHtml).toContain('data-entity-row="ent_mer_zara"');
+    expect(merchantsSearchHtml).not.toContain('data-entity-row="ent_mer_nike"');
+    expect(merchantsSearchHtml).toContain('data-entity-policy-badge="unset"');
+
+    // 3. Dedicated Carriers view shows auto-detect tip + inbound/return parcel split
+    const carriersHtml = renderToStaticMarkup(
+      createElement(EntitiesManagerPanel, { fixedCategory: 'carrier' }),
+    );
+    expect(carriersHtml).not.toContain('data-entities-category-tabs="true"');
+    expect(carriersHtml).toContain('Shipping Carriers');
+    expect(carriersHtml).toContain('data-carrier-autodetect-tip="true"');
+    expect(carriersHtml).toContain('2 inbound · 1 return');
+    expect(carriersHtml).toContain('0 linked parcels (can be deleted)');
+  });
+
+  it('unifies read-only & schema-lock status across SettingsView, DatabaseManagePanel, and WorkspaceInfoModal, guards unsynced data on Switch DB & Trash, and resets sub-page on active Settings tab re-tap', () => {
+    const legacySnap = buildRichSnapshot({
+      schemaMigrationStatus: { status: 'read_only_legacy' },
+    });
+    const googleWs = makeWorkspace({
+      id: 'ws_google_1',
+      name: '2026-Orders',
+      mode: 'google',
+      canEdit: true,
+      isOwner: true,
+      isDedicatedRootFolder: true,
+      rootFolderId: 'fld_root_1',
+    });
+    useAppStore.setState({
+      activeWorkspace: googleWs,
+      snapshot: legacySnap,
+      entities: legacySnap.entities,
+      discoveredWorkspaces: [],
+      isAuthenticated: true,
+      userProfile: { name: 'Ding', email: 'ding@gmail.com', picture: '' },
+      staySignedIn: false,
+      unsyncedCount: 3,
+      syncState: 'pending_push',
+      activeTab: 'settings',
+    });
+
+    // Consistent schema-lock read-only messaging across Settings Home, DatabaseManagePanel & WorkspaceInfoModal
+    const l1Html = renderToStaticMarkup(createElement(SettingsView));
+    expect(l1Html).toContain('Legacy Schema Protected · Read-only');
+    expect(l1Html).toContain('3 pending');
+
+    const dbManageHtml = renderToStaticMarkup(createElement(DatabaseManagePanel));
+    expect(dbManageHtml).toContain('data-db-protection-banner="schema"');
+    expect(dbManageHtml).toContain('Read-only (Legacy Schema Lock)');
+    expect(dbManageHtml).toContain('data-db-table-counts="true"');
+    expect(hasNestedNativeButton(dbManageHtml)).toBe(false);
+
+    // Active cloud workspace is verified as cloud-synced even when discoveredWorkspaces is empty on cold boot
+    const infoHtml = renderToStaticMarkup(
+      createElement(WorkspaceInfoModal, { workspace: googleWs, onClose: () => {} }),
+    );
+    expect(infoHtml).toContain('Read-only (Legacy Schema Lock)');
+    expect(infoHtml).toContain('Synced from Google Drive');
+
+    // SwitchDatabaseSheet warns when staySignedIn is false and unsyncedCount > 0
+    const switchSheetHtml = renderToStaticMarkup(
+      createElement(SwitchDatabaseSheet, { open: true, onClose: () => {} }),
+    );
+    expect(switchSheetHtml).toContain('data-switch-unsynced-warning="true"');
+    expect(switchSheetHtml).toContain('3 unsynced changes');
+    expect(hasNestedNativeButton(switchSheetHtml)).toBe(false);
+
+    // WorkspaceDeleteModal warns about unrecoverable unsynced local changes on Trash
+    const trashModalHtml = renderToStaticMarkup(
+      createElement(WorkspaceDeleteModal, {
+        workspace: googleWs,
+        mode: 'trash',
+        onClose: () => {},
+      }),
+    );
+    expect(trashModalHtml).toContain('data-trash-unsynced-warning="true"');
+    expect(trashModalHtml).toContain('3 unsynced local changes');
+
+    // AccountSyncPanel renders clean account profile, sync queue breakdown, and cache toggle
+    const accountHtml = renderToStaticMarkup(createElement(AccountSyncPanel));
+    expect(accountHtml).toContain('ding@gmail.com');
+    expect(accountHtml).toContain('3 local changes pending push');
+    expect(accountHtml).toContain('data-account-stay-signed-switch="true"');
+    expect(hasNestedNativeButton(accountHtml)).toBe(false);
+
+    // Re-tapping active 'settings' tab resets sub-page session state back to 'main'
+    setSettingsViewSessionState('ws_google_1', { subPage: 'cards' });
+    expect(getSettingsViewSessionState('ws_google_1')?.subPage).toBe('cards');
+    const prevNonce = useAppStore.getState().settingsResetNonce;
+    useAppStore.getState().setActiveTab('settings');
+    expect(useAppStore.getState().settingsResetNonce).toBe(prevNonce + 1);
+    expect(getSettingsViewSessionState('ws_google_1')).toBeUndefined();
   });
 });
 
@@ -1536,9 +1712,14 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
     });
 
     expect(summary.orderCount).toBe(4);
+    expect(summary.settledOrderCount).toBe(2);
+    expect(summary.activeOrderCount).toBe(2);
     expect(summary.grossSpend).toBe(400);
     expect(summary.refundedTotal).toBe(75);
+    expect(summary.finalSpend).toBe(165);
+    expect(summary.pendingSpend).toBe(160);
     expect(summary.netSpend).toBe(325);
+    expect(summary.netSpend).toBe(summary.finalSpend + summary.pendingSpend);
 
     expect(summary.merchants).toHaveLength(2);
     expect(summary.merchants[0]).toMatchObject({
@@ -1546,13 +1727,20 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
       merchant: 'Nike Official',
       orders: 2,
       spend: 300,
+      netSpend: 225,
+      finalSpend: 125,
+      pendingSpend: 100,
       units: 4,
       returnedUnits: 2,
+      returnRatePct: 50,
     });
     expect(summary.merchants[1]).toMatchObject({
       groupKey: 'unlinked:target',
       orders: 2,
       spend: 100,
+      netSpend: 100,
+      finalSpend: 40,
+      pendingSpend: 60,
       units: 1,
     });
 
@@ -1563,6 +1751,9 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
       orders: 2,
       spend: 300,
       refunded: 75,
+      netSpend: 225,
+      finalSpend: 125,
+      pendingSpend: 100,
       pendingReturns: 1,
     });
     expect(summary.cards[1]).toMatchObject({
@@ -1570,24 +1761,125 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
       card: 'Deleted Card 9999',
       orders: 1,
       spend: 60,
+      netSpend: 60,
     });
     expect(summary.cards[2]).toMatchObject({
       groupKey: 'entity:ent_crd_amex_2',
       card: 'Chase Freedom',
       orders: 1,
       spend: 40,
+      netSpend: 40,
     });
 
     seedStore(snap);
-    const html = renderToStaticMarkup(createElement(StatsPanel));
+    const html = renderToStaticMarkup(
+      createElement(StatsPanel, { referenceDate: '2026-12-15', initialPeriod: 'year' }),
+    );
     expect(html).toContain('data-stats-card-key="entity:ent_crd_amex_1"');
     expect(html).toContain('data-stats-card-key="entity:ent_crd_amex_2"');
     expect(html).toContain('data-stats-card-key="missing:ent_crd_missing"');
     expect(html).toContain('data-stats-merchant-key="entity:ent_mer_nike"');
+    expect(html).toContain('50% returned');
     expect(html).not.toContain('Legacy Label 1');
     expect(hasNestedNativeButton(html)).toBe(false);
     expect(EMOJI_RE.test(html)).toBe(false);
     expect(html).not.toContain('Kept');
+  });
+
+  it('enforces month/year/all time slicing by order_date, excludes derived all-items-cancelled orders, includes archived orders in finalSpend, and flags blank settled refunds', () => {
+    const orders: OrderRecord[] = [
+      makeOrder({
+        order_id: 'ord_nov_archived',
+        order_date: '2026-11-20',
+        total_amount: 150,
+        status_override: 'archived',
+      }),
+      makeOrder({
+        order_id: 'ord_dec_active',
+        order_date: '2026-12-08',
+        total_amount: 200,
+      }),
+      makeOrder({
+        order_id: 'ord_dec_all_items_cancelled',
+        order_date: '2026-12-09',
+        total_amount: 500,
+      }),
+      makeOrder({
+        order_id: 'ord_undated',
+        order_date: '',
+        total_amount: 80,
+      }),
+    ];
+    const items: ItemRecord[] = [
+      makeItem({ item_id: 'it_dec_1', order_id: 'ord_dec_active', quantity: 2, decision: 'undecided' }),
+      makeItem({
+        item_id: 'it_canc_1',
+        order_id: 'ord_dec_all_items_cancelled',
+        quantity: 3,
+        decision: 'cancelled',
+      }),
+      makeItem({ item_id: 'it_und_1', order_id: 'ord_undated', quantity: 1, decision: 'keep' }),
+    ];
+    const returns: ReturnRecord[] = [
+      makeReturn({
+        return_id: 'ret_blank_settled',
+        order_id: 'ord_nov_archived',
+        status: 'refunded',
+        refund_amount: null,
+      }),
+    ];
+    const snap = buildRichSnapshot({ orders, items, returns, shipments: [] });
+
+    const monthStats = computeWorkspaceStats(snap, {
+      unknownCard: 'Unknown Card',
+      unknownMerchant: 'Unknown Merchant',
+      period: 'month',
+      referenceDate: '2026-12-19',
+    });
+    // Only ord_dec_active matches 2026-12 (ord_dec_all_items_cancelled is derived cancelled and excluded!)
+    expect(monthStats.orderCount).toBe(1);
+    expect(monthStats.grossSpend).toBe(200);
+    expect(monthStats.finalSpend).toBe(0);
+    expect(monthStats.pendingSpend).toBe(200);
+    expect(monthStats.netSpend).toBe(200);
+
+    const yearStats = computeWorkspaceStats(snap, {
+      unknownCard: 'Unknown Card',
+      unknownMerchant: 'Unknown Merchant',
+      period: 'year',
+      referenceDate: '2026-12-19',
+    });
+    // Includes ord_nov_archived (150 final) + ord_dec_active (200 pending); excludes undated & derived cancelled
+    expect(yearStats.orderCount).toBe(2);
+    expect(yearStats.settledOrderCount).toBe(1);
+    expect(yearStats.activeOrderCount).toBe(1);
+    expect(yearStats.finalSpend).toBe(150);
+    expect(yearStats.pendingSpend).toBe(200);
+    expect(yearStats.netSpend).toBe(350);
+    expect(yearStats.blankSettledRefundCount).toBe(1);
+
+    const allStats = computeWorkspaceStats(snap, {
+      unknownCard: 'Unknown Card',
+      unknownMerchant: 'Unknown Merchant',
+      period: 'all',
+      referenceDate: '2026-12-19',
+    });
+    // Also includes ord_undated (80 final)
+    expect(allStats.orderCount).toBe(3);
+    expect(allStats.finalSpend).toBe(230);
+    expect(allStats.pendingSpend).toBe(200);
+    expect(allStats.netSpend).toBe(430);
+
+    seedStore(snap);
+    const yearHtml = renderToStaticMarkup(
+      createElement(StatsPanel, { initialPeriod: 'year', referenceDate: '2026-12-19' }),
+    );
+    expect(yearHtml).toContain('data-stats-blank-refund-notice="true"');
+
+    const emptyMonthHtml = renderToStaticMarkup(
+      createElement(StatsPanel, { initialPeriod: 'month', referenceDate: '2026-05-01' }),
+    );
+    expect(emptyMonthHtml).toContain('data-stats-empty-period="true"');
   });
 });
 
@@ -1600,13 +1892,23 @@ describe('UI Source-Level Guardrails', () => {
     'src/components/forms/ShipmentFormSheet.tsx',
     'src/components/views/EntitiesManagerPanel.tsx',
     'src/components/views/entities/EntityCatalogSections.tsx',
+    'src/components/views/entities/EntityDirectoryControls.tsx',
     'src/components/views/entities/EntityMetadataBadges.tsx',
     'src/components/views/entities/EntityFormModal.tsx',
     'src/components/views/entities/EntityActionModals.tsx',
     'src/components/views/entities/EntityMergeAndMobileSheets.tsx',
     'src/components/views/SettingsView.tsx',
+    'src/components/views/settings/SettingsHomeSections.tsx',
+    'src/components/views/settings/SwitchDatabaseSheet.tsx',
+    'src/components/views/settings/SwitchDatabaseSheetParts.tsx',
+    'src/components/views/settings/DatabaseManagePanel.tsx',
+    'src/components/views/settings/AccountSyncPanel.tsx',
+    'src/components/views/settings/AboutStatusPanel.tsx',
     'src/components/views/StatsPanel.tsx',
     'src/components/workspace/ConnectScreen.tsx',
+    'src/components/workspace/ShareWorkspaceModal.tsx',
+    'src/components/workspace/WorkspaceActionModals.tsx',
+    'src/components/workspace/WorkspaceInfoModal.tsx',
     'src/components/workspace/connect/ConnectAuthSection.tsx',
   ];
 

@@ -38,7 +38,14 @@ export function EntityMetadataBadges({ entity }: { entity: EntityRecord }) {
         </span>
       );
     }
-    return null;
+    return (
+      <span
+        data-entity-policy-badge="unset"
+        className="inline-flex shrink-0 items-center rounded-full bg-[#F2F3F6] px-2 py-0.5 text-[11px] font-medium text-[#6E6E73]"
+      >
+        {pDict.badgeUnset}
+      </span>
+    );
   }
 
   if (entity.entity_type === 'payment_card') {

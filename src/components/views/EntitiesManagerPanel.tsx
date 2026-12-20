@@ -8,9 +8,12 @@ import {
 import {
   ActiveEntitiesCatalogSection,
   ArchivedEntitiesSection,
+} from './entities/EntityCatalogSections';
+import {
   EntitiesProtectionBanner,
   EntityCategoryTabs,
-} from './entities/EntityCatalogSections';
+  EntityDirectoryControls,
+} from './entities/EntityDirectoryControls';
 import { EntityActionModals } from './entities/EntityActionModals';
 import {
   useEntitiesManagerController,
@@ -33,11 +36,14 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
     eDict,
     store,
     snapshot,
+    fixedCategory,
     state,
     canManageEntities,
     isHeaderValidationFailed,
     protectionNotice,
     refCounts,
+    totalActiveCount,
+    hasActiveFilter,
     activeRows,
     archivedRows,
     mergeTargets,
@@ -47,6 +53,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
     isBusy,
     mobileMenuEntity,
     mobileMenuRefCount,
+    canMergeMobileEntity,
     categoryTabLabels,
     categorySingularLabels,
     openAddModal,
@@ -61,14 +68,25 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
     handleArchiveEntity,
   } = ctrl;
 
-  const { activeCategory, modal, draft } = state;
+  const { activeCategory, searchQuery, merchantPolicyFilter, modal, draft } = state;
+
+  const headingTitle =
+    fixedCategory === 'payment_card'
+      ? eDict.cardsPageTitle
+      : fixedCategory === 'merchant'
+        ? eDict.merchantsPageTitle
+        : fixedCategory === 'carrier'
+          ? eDict.carriersPageTitle
+          : eDict.sectionTitle;
 
   return (
-    <div data-testid="entities-manager-panel" className="space-y-4">
+    <div
+      data-testid="entities-manager-panel"
+      data-fixed-category={fixedCategory ?? ''}
+      className="space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[20px] font-bold tracking-tight text-[#1C1C1E]">
-          {eDict.sectionTitle}
-        </h2>
+        <h2 className="text-[20px] font-bold tracking-tight text-[#1C1C1E]">{headingTitle}</h2>
         <QuickActionButtonB54
           label={eDict.addBtn}
           tone="blue"
@@ -84,16 +102,30 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         mismatches={snapshot.schemaMigrationStatus?.mismatches}
       />
 
-      <EntityCategoryTabs
+      {!fixedCategory && (
+        <EntityCategoryTabs
+          activeCategory={activeCategory}
+          categoryTabLabels={categoryTabLabels}
+          onSelectCategory={handleSelectCategory}
+        />
+      )}
+
+      <EntityDirectoryControls
         activeCategory={activeCategory}
-        categoryTabLabels={categoryTabLabels}
-        onSelectCategory={handleSelectCategory}
+        fixedCategory={fixedCategory}
+        totalActiveCount={totalActiveCount}
+        searchQuery={searchQuery}
+        onSearchQueryChange={state.setSearchQuery}
+        merchantPolicyFilter={merchantPolicyFilter}
+        onMerchantPolicyFilterChange={state.setMerchantPolicyFilter}
       />
 
       <ActiveEntitiesCatalogSection
         activeCategory={activeCategory}
         categoryTabLabel={categoryTabLabels[activeCategory]}
         activeRows={activeRows}
+        totalActiveCount={totalActiveCount}
+        hasActiveFilter={hasActiveFilter}
         canManageEntities={canManageEntities}
         isBusy={isBusy}
         onEdit={openEditModal}
@@ -106,6 +138,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
       <ArchivedEntitiesSection
         activeCategory={activeCategory}
         archivedRows={archivedRows}
+        totalActiveCount={totalActiveCount}
         isArchivedExpanded={isArchivedExpanded}
         canManageEntities={canManageEntities}
         isBusy={isBusy}
@@ -113,6 +146,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         onRestore={(entity) => {
           if (canManageEntities) void store.restoreEntity(entity.entity_id);
         }}
+        onMerge={openMergeModal}
         onDelete={openDeleteModal}
       />
 
@@ -127,6 +161,7 @@ export function EntitiesManagerPanel(props: EntitiesManagerPanelProps) {
         setSelectedMergeTargetId={state.setSelectedMergeTargetId}
         mobileMenuEntity={mobileMenuEntity}
         mobileMenuRefCount={mobileMenuRefCount}
+        canMergeMobileEntity={canMergeMobileEntity}
         categoryTabLabels={categoryTabLabels}
         categorySingularLabels={categorySingularLabels}
         canManageEntities={canManageEntities}

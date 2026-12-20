@@ -10,6 +10,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import type { WorkspaceDescriptor } from '../../types/domain';
+import { deriveWorkspaceAccessSummary } from '../../lib/workspaceAccessState';
 import {
   buildWorkspaceAppUrl,
   buildWorkspaceLinkParams,
@@ -61,8 +62,16 @@ export function WorkspaceInfoModal({
     sharedWithMeLabel: dict.connect.sharedWithMeLabel,
   });
 
-  const isAutoDiscovered = discoveredWorkspaces.some((w) => w.id === workspace.id);
-  const isDedicatedFolder = Boolean(workspace.isDedicatedRootFolder);
+  const access = deriveWorkspaceAccessSummary(
+    workspace,
+    isActive ? snapshot?.schemaMigrationStatus : null,
+    {
+      isActiveWorkspace: isActive,
+      discoveredWorkspaces,
+    },
+  );
+  const isAutoDiscovered = access.isCloudVerified;
+  const isDedicatedFolder = access.isDedicatedFolder;
   const dedicatedFolderId = isDedicatedFolder
     ? workspace.rootFolderId || activeMeta?.root_folder_id || ''
     : '';
@@ -76,22 +85,19 @@ export function WorkspaceInfoModal({
   const imagesUrl = imagesFolderId ? getDriveFolderUrl(imagesFolderId) : null;
   const attachmentsUrl = attachmentsFolderId ? getDriveFolderUrl(attachmentsFolderId) : null;
 
-  const canRename = workspace.canRename ?? workspace.canEdit;
-  const canMove = Boolean(isDedicatedFolder && (workspace.canMove ?? workspace.isOwner === true));
-  const canShare = workspace.canShare ?? workspace.canEdit;
-  const canTrash = workspace.canTrash ?? workspace.isOwner === true;
+  const { canRename, canMove, canShare, canTrash } = access;
 
   const accessText =
-    workspace.isOwner !== false && !workspace.isShared
-      ? dict.dbInfoModal.accessOwnerRw
-      : workspace.isOwner === true
+    access.accessMode === 'schema_locked_ro'
+      ? dict.dbInfoModal.accessSchemaRo
+      : access.accessMode === 'owner_rw'
         ? dict.dbInfoModal.accessOwnerRw
-        : workspace.canEdit
+        : access.accessMode === 'shared_rw'
           ? dict.dbInfoModal.accessSharedRw
           : dict.dbInfoModal.accessSharedRo;
 
   const capabilities = [
-    { label: dict.dbInfoModal.capEditOrders, allowed: workspace.canEdit },
+    { label: dict.dbInfoModal.capEditOrders, allowed: access.isEffectiveWritable },
     { label: dict.dbInfoModal.capRename, allowed: canRename },
     { label: dict.dbInfoModal.capMove, allowed: canMove },
     { label: dict.dbInfoModal.capShare, allowed: canShare },
@@ -308,9 +314,15 @@ export function WorkspaceInfoModal({
               >
                 <span className="text-[#3A3A3C]">{cap.label}</span>
                 <span
-                  className={`font-bold ${cap.allowed ? 'text-[#34C759]' : 'text-[#C7C7CC]'}`}
+                  className={`inline-flex items-center font-bold ${
+                    cap.allowed ? 'text-[#34C759]' : 'text-[#C7C7CC]'
+                  }`}
                 >
-                  {cap.allowed ? '✓' : '—'}
+                  {cap.allowed ? (
+                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
+                  ) : (
+                    '—'
+                  )}
                 </span>
               </div>
             ))}
