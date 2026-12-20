@@ -61,31 +61,54 @@ export async function grantWorkspaceAccessBatch(options: {
   const errorMessages: string[] = [];
   const companionFailedEmails: string[] = [];
 
-  for (const email of emails) {
-    try {
-      await createDrivePermission(sharePlan.primaryTargetId, {
-        emailAddress: email,
-        role,
-        sendNotificationEmail,
-        emailMessage,
-      });
-      if (sharePlan.targetType === 'sheet' && sharePlan.companionFolderIds.length > 0) {
-        const syncRes = await syncCompanionFolderPermissions({
-          action: 'grant',
-          companionFolderIds: sharePlan.companionFolderIds,
+  type PerEmailOutcome =
+    | { ok: true; email: string; companionFailed: boolean }
+    | { ok: false; email: string; errorMessage: string };
+
+  const outcomes: Array<PerEmailOutcome | undefined> = new Array(emails.length);
+  const concurrency = Math.min(3, Math.max(1, emails.length));
+  let cursor = 0;
+
+  const runWorker = async () => {
+    while (cursor < emails.length) {
+      const idx = cursor++;
+      const email = emails[idx];
+      try {
+        await createDrivePermission(sharePlan.primaryTargetId, {
           emailAddress: email,
           role,
-          expectedParentFolderId,
+          sendNotificationEmail,
+          emailMessage,
         });
-        if (syncRes.failedFolders.length > 0) {
-          companionFailedEmails.push(email);
+        let companionFailed = false;
+        if (sharePlan.targetType === 'sheet' && sharePlan.companionFolderIds.length > 0) {
+          const syncRes = await syncCompanionFolderPermissions({
+            action: 'grant',
+            companionFolderIds: sharePlan.companionFolderIds,
+            emailAddress: email,
+            role,
+            expectedParentFolderId,
+          });
+          companionFailed = syncRes.failedFolders.length > 0;
         }
+        outcomes[idx] = { ok: true, email, companionFailed };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        outcomes[idx] = { ok: false, email, errorMessage: `${email}: ${msg}` };
       }
-      succeeded.push(email);
-    } catch (err) {
-      failedEmails.push(email);
-      const msg = err instanceof Error ? err.message : String(err);
-      errorMessages.push(`${email}: ${msg}`);
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+  for (const res of outcomes) {
+    if (!res) continue;
+    if (res.ok) {
+      succeeded.push(res.email);
+      if (res.companionFailed) companionFailedEmails.push(res.email);
+    } else {
+      failedEmails.push(res.email);
+      errorMessages.push(res.errorMessage);
     }
   }
 

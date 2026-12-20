@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, FolderInput, FolderOpen, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FolderInput, FolderOpen, Trash2 } from 'lucide-react';
 import type { WorkspaceDescriptor } from '../../types/domain';
 import { getWorkspaceDisplayName, getWorkspaceLocationText } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
@@ -25,7 +25,7 @@ export function WorkspaceRenameModal({
   useEffect(() => {
     if (!workspace) return;
     setNameInput(getWorkspaceDisplayName(workspace));
-  }, [workspace?.id, workspace?.name, workspace?.rootFolderName, workspace?.isDedicatedRootFolder]);
+  }, [workspace]);
 
   if (!workspace || workspace.mode !== 'google') return null;
 
@@ -217,13 +217,16 @@ export function WorkspaceDeleteModal({
   onClose: () => void;
 }) {
   const { dict, fmt } = useI18n();
-  const { busyMessage, trashWorkspace, removeRecentWorkspaceById } = useAppStore();
+  const { activeWorkspace, unsyncedCount, busyMessage, trashWorkspace, removeRecentWorkspaceById } =
+    useAppStore();
 
   if (!workspace || workspace.mode !== 'google') return null;
 
   const isBusy = Boolean(busyMessage);
   const displayName = getWorkspaceDisplayName(workspace);
   const isTrash = mode === 'trash';
+  const activeUnsyncedCount =
+    isTrash && activeWorkspace?.id === workspace.id ? unsyncedCount : 0;
 
   const handleConfirm = async () => {
     if (isBusy) return;
@@ -269,15 +272,26 @@ export function WorkspaceDeleteModal({
         </div>
       }
     >
-      <div className="ios-card p-4 text-[13px] leading-relaxed text-[#3A3A3C]">
-        {isTrash
-          ? fmt(
-              workspace.isDedicatedRootFolder
-                ? dict.manageModal.trashDbWarn
-                : dict.manageModal.trashFlatWarn,
-              { name: displayName },
-            )
-          : fmt(dict.manageModal.removeRecentDesc, { name: displayName })}
+      <div className="space-y-3">
+        {activeUnsyncedCount > 0 && (
+          <div
+            data-trash-unsynced-warning="true"
+            className="flex items-start gap-2.5 rounded-2xl bg-[#FF3B30]/10 px-3.5 py-3 text-[12.5px] leading-relaxed text-[#B91C1C]"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FF3B30]" aria-hidden="true" />
+            <span>{fmt(dict.manageModal.trashUnsyncedWarn, { count: activeUnsyncedCount })}</span>
+          </div>
+        )}
+        <div className="ios-card p-4 text-[13px] leading-relaxed text-[#3A3A3C]">
+          {isTrash
+            ? fmt(
+                workspace.isDedicatedRootFolder
+                  ? dict.manageModal.trashDbWarn
+                  : dict.manageModal.trashFlatWarn,
+                { name: displayName },
+              )
+            : fmt(dict.manageModal.removeRecentDesc, { name: displayName })}
+        </div>
       </div>
     </SheetModal>
   );

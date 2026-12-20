@@ -11,6 +11,10 @@ import {
 } from '../../lib/snapshotCache';
 import { mintRestoredRecordsWithFreshIds } from '../../lib/syncMerge';
 import {
+  resetAllViewSessionStates,
+  resetSettingsViewSessionState,
+} from '../../lib/viewSessionState';
+import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
   getLastWorkspaceLink,
@@ -135,6 +139,17 @@ export function createWorkspaceLifecycleSlice(
       try {
         const picked = await pickDriveFolder();
         if (!picked) return false;
+        if (ws.rootFolderId && picked.id === ws.rootFolderId) {
+          set({ errorMessage: getDict().manageModal.moveCircularError });
+          return false;
+        }
+        if (ws.parentFolderId && picked.id === ws.parentFolderId) {
+          set({
+            toastMessage: fmt(getDict().manageModal.moveSameFolderNotice, { name: picked.name }),
+            toastAction: null,
+          });
+          return true;
+        }
         set({ busyMessage: getDict().messages.movingDb });
         const target = { id: picked.id, name: picked.name };
         const updated = await moveGoogleWorkspace(ws, target);
@@ -170,6 +185,7 @@ export function createWorkspaceLifecycleSlice(
         const email = get().userProfile?.email || get().rememberedAccount?.email;
         const isCurrent = get().activeWorkspace?.id === ws.id;
         await purgeWorkspaceCache(email, ws.id);
+        resetAllViewSessionStates(ws.id);
         if (isCurrent) {
           bumpSyncEpoch();
           revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
@@ -249,6 +265,7 @@ export function createWorkspaceLifecycleSlice(
       revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
       clearAllAttachmentPreviewCaches();
       clearWorkspaceFolderCaches(wsId);
+      if (wsId) resetSettingsViewSessionState(wsId);
       clearActiveBootCache();
       saveLastWorkspaceLink(null, get().userProfile?.email);
       setBrowserHash('');

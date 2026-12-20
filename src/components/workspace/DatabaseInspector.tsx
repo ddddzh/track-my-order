@@ -5,7 +5,6 @@ import {
   ExternalLink,
   FolderOpen,
   Lock,
-  Plus,
   ShieldCheck,
   Table2,
 } from 'lucide-react';
@@ -26,7 +25,7 @@ import { useAppStore } from '../../store/useAppStore';
 
 export function DatabaseInspector() {
   const { dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, busyMessage, addOrder } = useAppStore();
+  const { activeWorkspace, snapshot } = useAppStore();
   const [selectedTab, setSelectedTab] = useState<SheetTabName>('Orders');
 
   if (!activeWorkspace || !snapshot) return null;
@@ -39,31 +38,6 @@ export function DatabaseInspector() {
     Returns: snapshot.returns.length,
     Attachments: snapshot.attachments.length,
     Entities: (snapshot.entities ?? []).length,
-  };
-
-  const handleCreateSmokeTestOrder = async () => {
-    const firstActiveCard = (snapshot.entities ?? []).find(
-      (e) => e.entity_type === 'payment_card' && e.status === 'active',
-    );
-    await addOrder({
-      merchant: 'test-merchant.com',
-      order_number: '0042918273',
-      order_date: '2026-12-03',
-      total_amount: 199.95,
-      card: firstActiveCard?.name ?? '',
-      payment_card_id: firstActiveCard?.entity_id ?? '',
-      notes: 'RAW write smoke test (verifying leading zeros 0042918273 are preserved)',
-      items: [
-        {
-          category: 'Test',
-          name: 'Smoke Test Sneaker',
-          variant: 'Cloud White',
-          sku: '001-TEST',
-          size: '10',
-          quantity: 2,
-        },
-      ],
-    });
   };
 
   const renderTablePreview = () => {
@@ -232,18 +206,6 @@ export function DatabaseInspector() {
                   </a>
                 )}
               </>
-            )}
-
-            {activeWorkspace.canEdit && (
-              <button
-                type="button"
-                disabled={Boolean(busyMessage)}
-                onClick={handleCreateSmokeTestOrder}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                {dict.inspector.writeSmokeTest}
-              </button>
             )}
           </div>
         </div>

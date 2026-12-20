@@ -50,6 +50,7 @@ export function useShareWorkspaceController() {
     snapshot,
     userProfile,
     closeShareModal,
+    markWorkspaceShared,
   } = useAppStore();
 
   const targetWs = shareTargetWorkspace ?? activeWorkspace;
@@ -219,20 +220,6 @@ export function useShareWorkspaceController() {
     }
   };
 
-  const handleSystemShareMessage = async () => {
-    if (!canSystemShare) return;
-    try {
-      const includesUrl = inviteMessage.includes(appUrl);
-      await navigator.share(
-        includesUrl
-          ? { title: dbName || dict.app.name, text: inviteMessage }
-          : { title: dbName || dict.app.name, text: inviteMessage, url: appUrl },
-      );
-    } catch {
-      // User dismissed share sheet or share unavailable
-    }
-  };
-
   const handleGrantAccess = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetWs || !sharePlan || !shareTargetId || !canManageSharing || submittingInvite) return;
@@ -271,6 +258,7 @@ export function useShareWorkspaceController() {
     );
 
     if (succeeded.length > 0) {
+      markWorkspaceShared(targetWs.id);
       const roleLabel =
         role === 'writer' ? dict.shareModal.roleWriter : dict.shareModal.roleReader;
       setInviteSuccess(
@@ -402,7 +390,6 @@ export function useShareWorkspaceController() {
     fetchPermissions,
     triggerCopy,
     handleSystemShareLink,
-    handleSystemShareMessage,
     handleGrantAccess,
     handleRoleUpdate,
     handleRemovePermission,

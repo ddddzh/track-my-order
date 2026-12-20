@@ -227,8 +227,9 @@ export function countEntityReferences(
 export function getEntityCandidates(
   snapshot: DatabaseSnapshot,
   entityType: EntityType,
+  precomputedCounts?: Readonly<Record<string, EntityReferenceBreakdown>>,
 ): EntityCandidate[] {
-  const counts = getEntityReferenceCounts(snapshot);
+  const counts = precomputedCounts ?? getEntityReferenceCounts(snapshot);
   const candidates: EntityCandidate[] = (snapshot.entities ?? [])
     .filter((e) => e.entity_type === entityType)
     .map((e) => ({

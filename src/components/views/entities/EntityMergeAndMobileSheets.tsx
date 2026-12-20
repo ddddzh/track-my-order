@@ -13,6 +13,7 @@ import type { EntityModalState } from './entitiesManagerHelpers';
 export function EntityMobileActionSheet({
   mobileMenuEntity,
   mobileMenuRefCount,
+  canMergeEntity = true,
   categorySingularLabels,
   canManageEntities,
   isBusy,
@@ -24,6 +25,7 @@ export function EntityMobileActionSheet({
 }: {
   mobileMenuEntity: EntityRecord | null;
   mobileMenuRefCount: number;
+  canMergeEntity?: boolean;
   categorySingularLabels: Record<EntityType, string>;
   canManageEntities: boolean;
   isBusy: boolean;
@@ -36,6 +38,7 @@ export function EntityMobileActionSheet({
   const { dict, fmt } = useI18n();
   const eDict = dict.entities;
   const disabled = !canManageEntities || isBusy;
+  const mergeDisabled = disabled || !canMergeEntity;
   const deleteDisabled = disabled || mobileMenuRefCount > 0;
 
   return (
@@ -68,7 +71,7 @@ export function EntityMobileActionSheet({
           </button>
           <button
             type="button"
-            disabled={disabled}
+            disabled={mergeDisabled}
             data-emm1-sheet-action="merge"
             onClick={() => onMerge(mobileMenuEntity)}
             className="flex min-h-[48px] w-full items-center gap-3 px-4 py-3 text-left text-[15px] font-medium text-[#1C1C1E] hover:bg-black/[0.02] disabled:opacity-40"

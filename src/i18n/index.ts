@@ -11,6 +11,13 @@ const DICTIONARIES: Record<Locale, TranslationDict> = {
   'zh-CN': zh,
 };
 
+function detectBrowserDefaultLocale(): Locale {
+  const isTestEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
+  if (isTestEnv || typeof navigator === 'undefined') return 'en';
+  const lang = navigator.language || '';
+  return /^zh\b/i.test(lang) ? 'zh-CN' : 'en';
+}
+
 function readStoredLocale(): Locale {
   try {
     if (typeof localStorage === 'undefined') return 'en';
@@ -19,13 +26,21 @@ function readStoredLocale(): Locale {
   } catch {
     // ignore
   }
-  return 'en';
+  return detectBrowserDefaultLocale();
 }
 
 function applyDocumentLocale(locale: Locale): void {
   if (typeof document === 'undefined') return;
   document.documentElement.lang = locale;
-  document.title = DICTIONARIES[locale].app.pageTitle;
+  const curTitle = (document.title || '').trim();
+  const isGenericTitle =
+    !curTitle ||
+    curTitle === DICTIONARIES.en.app.pageTitle ||
+    curTitle === DICTIONARIES['zh-CN'].app.pageTitle ||
+    curTitle === DICTIONARIES.en.app.name;
+  if (isGenericTitle) {
+    document.title = DICTIONARIES[locale].app.pageTitle;
+  }
 }
 
 interface I18nState {

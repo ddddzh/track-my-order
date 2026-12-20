@@ -48,9 +48,9 @@ function MerchantDefaultPolicyFields({
   const fOrder = dict.forms.order;
 
   const modes: ReadonlyArray<{ id: MerchantPolicyMode; label: string }> = [
+    { id: 'default', label: pDict.modeDefault },
     { id: 'custom', label: pDict.modeCustom },
     { id: 'none', label: pDict.modeNone },
-    { id: 'default', label: pDict.modeDefault },
   ];
 
   return (
@@ -143,6 +143,9 @@ function MerchantDefaultPolicyFields({
           </div>
         )}
       </div>
+      <p className="px-1 text-[11.5px] leading-relaxed text-[#8E8E93]">
+        {pDict.futureOrdersFootnote}
+      </p>
     </div>
   );
 }

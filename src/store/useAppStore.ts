@@ -3,8 +3,9 @@ import {
   getEntityCandidates,
   getEntityReferenceCounts,
 } from '../lib/google/schema';
+import { resetSettingsViewSessionState } from '../lib/viewSessionState';
 import { savePendingWorkspaceLink } from '../lib/workspaceUrl';
-import { loadRecentWorkspaces } from '../services/workspaceService';
+import { loadRecentWorkspaces, rememberWorkspace } from '../services/workspaceService';
 import { createPersistCurrentBundleToCache, createRunFlushLocked } from './flushEngine';
 import {
   createCatalogMutationHelpers,
@@ -67,6 +68,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
   return {
     activeTab: initialBoot.activeTab,
+    settingsResetNonce: 0,
     selectedOrderId: null,
     orderFocusTarget: null,
     activeShipmentId: null,
@@ -105,6 +107,12 @@ export const useAppStore = create<AppState>((rawSet, get) => {
 
     setActiveTab: (tab) => {
       const normalized: ActiveTab = tab === 'refunds' ? 'inbox' : tab;
+      if (normalized === 'settings' && get().activeTab === 'settings') {
+        const wsId = get().activeWorkspace?.id;
+        if (wsId) resetSettingsViewSessionState(wsId);
+        set({ settingsResetNonce: get().settingsResetNonce + 1 });
+        return;
+      }
       set({ activeTab: normalized });
       void persistCurrentBundleToCache({ activeTab: normalized });
     },
@@ -150,6 +158,29 @@ export const useAppStore = create<AppState>((rawSet, get) => {
         shareModalOpen: false,
         shareTargetWorkspace: null,
       }),
+    markWorkspaceShared: (workspaceId) => {
+      if (!workspaceId) return;
+      const curActive = get().activeWorkspace;
+      const nextActive =
+        curActive?.id === workspaceId ? { ...curActive, isShared: true } : curActive;
+      const curShare = get().shareTargetWorkspace;
+      const nextShare =
+        curShare?.id === workspaceId ? { ...curShare, isShared: true } : curShare;
+      if (nextActive && nextActive.id === workspaceId && nextActive.mode === 'google') {
+        rememberWorkspace(nextActive);
+      }
+      set({
+        activeWorkspace: nextActive,
+        shareTargetWorkspace: nextShare,
+        discoveredWorkspaces: get().discoveredWorkspaces.map((item) =>
+          item.id === workspaceId ? { ...item, isShared: true } : item,
+        ),
+        recentWorkspaces: loadRecentWorkspaces(),
+      });
+      if (curActive?.id === workspaceId && nextActive) {
+        void persistCurrentBundleToCache({ workspace: nextActive });
+      }
+    },
     clearPendingLink: () => {
       savePendingWorkspaceLink(null);
       setBrowserHash('');
