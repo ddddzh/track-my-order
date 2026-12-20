@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   CloudUpload,
   Inbox,
@@ -15,6 +14,7 @@ import { buildActionInbox } from '../../lib/statusEngine';
 import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { SyncPermissionBanners } from './SyncPermissionBanners';
 
 type ShellNavTab = 'inbox' | 'orders' | 'settings';
 
@@ -48,14 +48,15 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
     activeWorkspace,
     snapshot,
     sessionExpired,
+    missingDriveScope,
     syncState,
     unsyncedCount,
     lastSyncedAt,
     busyMessage,
     setActiveTab,
     setNewOrderSheetOpen,
+    grantDrivePermission,
     syncActiveWorkspace,
-    discardLocalChangesAndLoadRemote,
     closeWorkspace,
     openShareModal,
   } = useAppStore();
@@ -234,6 +235,15 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
                   <span className="h-2 w-2 shrink-0 rounded-full bg-[#007AFF]" />
                   <span className="truncate">{dict.sync.syncingStatus}</span>
                 </div>
+              ) : missingDriveScope ? (
+                <button
+                  type="button"
+                  onClick={() => void grantDrivePermission()}
+                  className="flex max-w-full items-center gap-1.5 text-left text-[12px] font-medium text-[#EA580C] hover:underline"
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-[#FF9500]" />
+                  <span className="truncate">{dict.sync.missingDriveScopeStatus}</span>
+                </button>
               ) : syncState === 'error' ? (
                 <button
                   type="button"
@@ -291,31 +301,7 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col lg:pl-[252px]">
-        {/* Collaborator Read-Only Demotion Protection Bar (only shown when local edits cannot push due to 403/Viewer demotion) */}
-        {syncState === 'permission_denied' && unsyncedCount > 0 && (
-          <div className="pt-safe sticky top-0 z-40 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#FF9500]/25 bg-[#FFF7ED] px-4 py-2.5 text-[12.5px] font-medium text-[#9A3412]">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-[#EA580C]" />
-              <span>{fmt(dict.sync.permissionDeniedTitle, { count: unsyncedCount })}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void syncActiveWorkspace()}
-                className="rounded-full bg-[#EA580C] px-3 py-1 text-[12px] font-semibold text-white shadow-sm"
-              >
-                {dict.sync.permissionDeniedRetry}
-              </button>
-              <button
-                type="button"
-                onClick={() => void discardLocalChangesAndLoadRemote()}
-                className="rounded-full bg-black/[0.06] px-3 py-1 text-[12px] font-semibold text-[#7C2D12]"
-              >
-                {dict.sync.permissionDeniedDiscard}
-              </button>
-            </div>
-          </div>
-        )}
+        <SyncPermissionBanners />
 
         <header className="ios-glass pt-safe sticky top-0 z-30 border-b border-black/[0.07] lg:hidden">
           <div className="flex h-12 items-center justify-between px-4">
@@ -359,9 +345,11 @@ export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: num
                 className={`flex h-9 w-9 items-center justify-center rounded-full active:bg-black/[0.06] disabled:opacity-40 ${
                   syncState === 'error'
                     ? 'text-[#FF3B30]'
-                    : isCachedTokenExpired
-                      ? 'text-[#8E8E93]'
-                      : 'text-[#007AFF]'
+                    : missingDriveScope
+                      ? 'text-[#EA580C]'
+                      : isCachedTokenExpired
+                        ? 'text-[#8E8E93]'
+                        : 'text-[#007AFF]'
                 }`}
               >
                 <RefreshCw className={`h-[18px] w-[18px] ${isSyncSpinning ? 'animate-spin' : ''}`} />

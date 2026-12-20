@@ -12,6 +12,7 @@ import {
 } from '../lib/attachmentPreview';
 import {
   getRememberedAccount,
+  getScopeInsufficientSession,
   isPendingAccountSwitchRedirect,
   isStaySignedInEnabled,
   syncCachedSessionFromStorage,
@@ -279,6 +280,8 @@ interface InitialBootHydration {
   rememberedAccount: GoogleUserProfile | null;
   staySignedIn: boolean;
   sessionExpired: boolean;
+  missingDriveScope: boolean;
+  driveScopeRetryNotice: boolean;
   activeWorkspace: WorkspaceDescriptor | null;
   snapshot: DatabaseSnapshot | null;
   baseSnapshot: DatabaseSnapshot | null;
@@ -296,6 +299,7 @@ interface InitialBootHydration {
 function buildFullBootHydration(
   bundle: CachedWorkspaceBundle,
   cachedSession: StoredToken | null,
+  scopeInsufficientSession: StoredToken | null,
   remembered: GoogleUserProfile | null,
   staySignedIn: boolean,
   email: string | null,
@@ -314,14 +318,17 @@ function buildFullBootHydration(
     bundle.activeTab === 'orders' || bundle.activeTab === 'settings' ? bundle.activeTab : 'inbox';
   const linkParams = buildWorkspaceLinkParams(bundle.workspace, bundle.localSnapshot.meta);
   syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(bundle.workspace));
+  const missingDriveScope = Boolean(scopeInsufficientSession);
 
   return {
     activeTab: tab,
     isAuthenticated: true,
-    userProfile: cachedSession?.profile ?? remembered,
+    userProfile: cachedSession?.profile ?? scopeInsufficientSession?.profile ?? remembered,
     rememberedAccount: remembered,
     staySignedIn,
-    sessionExpired: !cachedSession,
+    sessionExpired: !cachedSession && !missingDriveScope,
+    missingDriveScope,
+    driveScopeRetryNotice: false,
     activeWorkspace: bundle.workspace,
     ...patch,
     baseSnapshot: bundle.baseSnapshot,
@@ -339,6 +346,7 @@ function buildFullBootHydration(
 function buildPointerBootHydration(
   pointer: ActiveBootPointer,
   cachedSession: StoredToken | null,
+  scopeInsufficientSession: StoredToken | null,
   remembered: GoogleUserProfile | null,
   staySignedIn: boolean,
   email: string | null,
@@ -353,14 +361,17 @@ function buildPointerBootHydration(
       : 'inbox';
   const linkParams = buildWorkspaceLinkParams(pointer.workspace);
   syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(pointer.workspace));
+  const missingDriveScope = Boolean(scopeInsufficientSession);
 
   return {
     activeTab: tab,
     isAuthenticated: true,
-    userProfile: cachedSession?.profile ?? remembered,
+    userProfile: cachedSession?.profile ?? scopeInsufficientSession?.profile ?? remembered,
     rememberedAccount: remembered,
     staySignedIn,
-    sessionExpired: !cachedSession,
+    sessionExpired: !cachedSession && !missingDriveScope,
+    missingDriveScope,
+    driveScopeRetryNotice: false,
     activeWorkspace: pointer.workspace,
     ...buildSnapshotStatePatch(null),
     baseSnapshot: null,
@@ -379,12 +390,61 @@ function buildPointerBootHydration(
   };
 }
 
+function buildNoWorkspaceBootHydration(params: {
+  isAuthenticated: boolean;
+  userProfile: GoogleUserProfile | null;
+  remembered: GoogleUserProfile | null;
+  staySignedIn: boolean;
+  missingDriveScope: boolean;
+  email: string | null;
+  urlLink: WorkspaceLinkParams | null;
+  busyMessage: string | null;
+}): InitialBootHydration {
+  return {
+    activeTab: 'inbox',
+    isAuthenticated: params.isAuthenticated,
+    userProfile: params.userProfile,
+    rememberedAccount: params.remembered,
+    staySignedIn: params.staySignedIn,
+    sessionExpired: false,
+    missingDriveScope: params.missingDriveScope,
+    driveScopeRetryNotice: false,
+    activeWorkspace: null,
+    ...buildSnapshotStatePatch(null),
+    baseSnapshot: null,
+    syncMeta: createEmptySyncMeta(),
+    unsyncedCount: 0,
+    syncState: 'idle',
+    lastSyncedAt: null,
+    isHydratingCache: false,
+    applicationsFolder: getSavedApplicationsFolder(params.email),
+    pendingLink: params.urlLink,
+    busyMessage: params.busyMessage,
+  };
+}
+
+function resolveBootAccountContext() {
+  const cachedSession = syncCachedSessionFromStorage();
+  const scopeInsufficientSession = cachedSession ? null : getScopeInsufficientSession();
+  const remembered =
+    getRememberedAccount() ??
+    cachedSession?.profile ??
+    scopeInsufficientSession?.profile ??
+    null;
+  const email =
+    cachedSession?.profile?.email ??
+    scopeInsufficientSession?.profile?.email ??
+    remembered?.email ??
+    null;
+  return { cachedSession, scopeInsufficientSession, remembered, email };
+}
+
 export function computeFrame0BootState(): InitialBootHydration {
   clearLegacySavedGoogleCredentials();
   const staySignedIn = isStaySignedInEnabled();
-  const cachedSession = syncCachedSessionFromStorage();
-  const remembered = getRememberedAccount() ?? cachedSession?.profile ?? null;
-  const email = cachedSession?.profile?.email ?? remembered?.email ?? null;
+  const { cachedSession, scopeInsufficientSession, remembered, email } =
+    resolveBootAccountContext();
+  const missingDriveScope = Boolean(scopeInsufficientSession);
   const pendingSwitch = isPendingAccountSwitchRedirect();
   const urlLink =
     typeof window !== 'undefined' && window.location
@@ -399,12 +459,20 @@ export function computeFrame0BootState(): InitialBootHydration {
   });
 
   if (candidate?.kind === 'full') {
-    return buildFullBootHydration(candidate.bundle, cachedSession, remembered, staySignedIn, email);
+    return buildFullBootHydration(
+      candidate.bundle,
+      cachedSession,
+      scopeInsufficientSession,
+      remembered,
+      staySignedIn,
+      email,
+    );
   }
   if (candidate?.kind === 'pointer_only') {
     return buildPointerBootHydration(
       candidate.pointer,
       cachedSession,
+      scopeInsufficientSession,
       remembered,
       staySignedIn,
       email,
@@ -415,26 +483,30 @@ export function computeFrame0BootState(): InitialBootHydration {
     syncDynamicWebAppManifest(urlLink, urlLink.name);
   }
 
+  if (missingDriveScope && !pendingSwitch) {
+    return buildNoWorkspaceBootHydration({
+      isAuthenticated: true,
+      userProfile: scopeInsufficientSession?.profile ?? remembered,
+      remembered,
+      staySignedIn,
+      missingDriveScope: true,
+      email,
+      urlLink,
+      busyMessage: null,
+    });
+  }
+
   const isSignedInDeepLink = Boolean(cachedSession && urlLink && !pendingSwitch);
-  return {
-    activeTab: 'inbox',
+  return buildNoWorkspaceBootHydration({
     isAuthenticated: isSignedInDeepLink,
     userProfile: isSignedInDeepLink ? cachedSession!.profile : null,
-    rememberedAccount: remembered,
+    remembered,
     staySignedIn,
-    sessionExpired: false,
-    activeWorkspace: null,
-    ...buildSnapshotStatePatch(null),
-    baseSnapshot: null,
-    syncMeta: createEmptySyncMeta(),
-    unsyncedCount: 0,
-    syncState: 'idle',
-    lastSyncedAt: null,
-    isHydratingCache: false,
-    applicationsFolder: getSavedApplicationsFolder(email),
-    pendingLink: urlLink,
+    missingDriveScope: false,
+    email,
+    urlLink,
     busyMessage: isSignedInDeepLink ? getDict().messages.syncingDb : null,
-  };
+  });
 }
 
 export function formatMergeNoticesForToast(

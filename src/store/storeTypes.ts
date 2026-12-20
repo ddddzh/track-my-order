@@ -16,7 +16,11 @@ import type {
 } from '../types/domain';
 import { getCachedSession, type StoredToken } from '../lib/google/auth';
 import type { SavedApplicationsFolder } from '../lib/google/config';
-import { isForbiddenGoogleApiError } from '../lib/google/networkError';
+import {
+  isForbiddenGoogleApiError,
+  isMissingDriveScopeError,
+} from '../lib/google/networkError';
+import { getDict } from '../i18n';
 import type { PendingDriveOp, WorkspaceSyncMeta } from '../lib/snapshotCache';
 import type { RestoreDeletedPayload } from '../lib/syncMerge';
 import type { WorkspaceLinkParams } from '../lib/workspaceUrl';
@@ -90,6 +94,8 @@ export interface AppState {
   rememberedAccount: GoogleUserProfile | null;
   staySignedIn: boolean;
   sessionExpired: boolean;
+  missingDriveScope: boolean;
+  driveScopeRetryNotice: boolean;
 
   // Workspaces, Cache & Background Sync State
   discoveredWorkspaces: WorkspaceDescriptor[];
@@ -143,6 +149,7 @@ export interface AppState {
   signInWithGoogle: (
     options?: boolean | { preferRedirect?: boolean; switchAccount?: boolean },
   ) => Promise<void>;
+  grantDrivePermission: () => Promise<void>;
   reconnectGoogle: () => Promise<void>;
   setStaySignedIn: (enabled: boolean) => void;
   checkSessionStatus: () => void;
@@ -385,12 +392,24 @@ export function setBrowserHash(hash: string): void {
   window.history.replaceState(null, '', hash ? `${base}${hash}` : base);
 }
 
-export function handleErrorMessage(err: unknown): { message: string; isSessionExpired: boolean } {
+export function handleErrorMessage(err: unknown): {
+  message: string;
+  isSessionExpired: boolean;
+  isMissingDriveScope: boolean;
+} {
+  if (isMissingDriveScopeError(err)) {
+    return {
+      message: getDict().messages.missingDriveScopeError,
+      isSessionExpired: false,
+      isMissingDriveScope: true,
+    };
+  }
   const msg = err instanceof Error ? err.message : String(err);
   const isSessionExpired = msg.startsWith('SESSION_EXPIRED:');
   return {
     message: isSessionExpired ? msg.replace('SESSION_EXPIRED:', '').trim() : msg,
     isSessionExpired,
+    isMissingDriveScope: false,
   };
 }
 

@@ -342,8 +342,12 @@ export function createOrdersItemsCrudSlice(
         });
       } catch (err) {
         if (get().activeWorkspace?.id !== wsId) return null;
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: message,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
         return null;
       } finally {
         set({ busyMessage: null });

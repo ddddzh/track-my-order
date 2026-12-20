@@ -1,5 +1,10 @@
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../types/domain';
-import { isOfflineOrAuthDeferrableError } from '../lib/google/networkError';
+import { getScopeInsufficientSession } from '../lib/google/auth';
+import {
+  isMissingDriveScopeError,
+  isOfflineOrAuthDeferrableError,
+  MISSING_DRIVE_SCOPE_ERROR_PREFIX,
+} from '../lib/google/networkError';
 import { nowIso } from '../lib/id';
 import { syncDynamicWebAppManifest } from '../lib/pwaManifest';
 import {
@@ -88,6 +93,8 @@ export async function commitFastNoDiffFlush(params: {
     unsyncedCount: 0,
     lastSyncedAt: syncedAt,
     sessionExpired: false,
+    missingDriveScope: false,
+    driveScopeRetryNotice: false,
     permissionDeniedRemoteSnapshot: null,
     recentWorkspaces: loadRecentWorkspaces(),
     ...(params.silent ? {} : { toastMessage: getDict().messages.refreshed, toastAction: null }),
@@ -358,9 +365,12 @@ export async function finalizeFlushStateAndNotices(params: {
     void get().restoreDeletedRecords(payload);
   });
 
-  const hadAuthFailure = params.allUploadFailures.some((f) =>
-    /SESSION_EXPIRED:|\b401\b/i.test(f.reason),
-  );
+  const hadMissingScopeFailure =
+    Boolean(getScopeInsufficientSession()) ||
+    params.allUploadFailures.some((f) => f.reason.startsWith(MISSING_DRIVE_SCOPE_ERROR_PREFIX));
+  const hadAuthFailure =
+    !hadMissingScopeFailure &&
+    params.allUploadFailures.some((f) => /SESSION_EXPIRED:|\b401\b/i.test(f.reason));
   const hadHardAttachmentFailure = params.allUploadFailures.some((f) => !f.deferrable);
 
   let nextToastMessage = get().toastMessage;
@@ -408,6 +418,8 @@ export async function finalizeFlushStateAndNotices(params: {
         : 'idle',
     lastSyncedAt: syncedAt,
     sessionExpired: hadAuthFailure,
+    missingDriveScope: hadMissingScopeFailure,
+    ...(hadMissingScopeFailure ? {} : { driveScopeRetryNotice: false }),
     permissionDeniedRemoteSnapshot: null,
     recentWorkspaces: loadRecentWorkspaces(),
     selectedOrderId:
@@ -465,6 +477,16 @@ export async function handleFlushError(params: {
   silent: boolean;
 }): Promise<void> {
   const { err, set, get, persistCurrentBundleToCache, liveWs, wsId, email, silent } = params;
+
+  if (isMissingDriveScopeError(err)) {
+    set({
+      missingDriveScope: true,
+      sessionExpired: false,
+      syncState: get().unsyncedCount > 0 ? 'pending_push' : 'cached_offline',
+      ...(silent ? {} : { errorMessage: getDict().messages.missingDriveScopeError }),
+    });
+    return;
+  }
 
   if (isOfflineOrAuthDeferrableError(err)) {
     const isExpired = err instanceof Error && err.message.startsWith('SESSION_EXPIRED:');

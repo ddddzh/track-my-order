@@ -34,26 +34,58 @@ function formatLastSyncedRelative(
 function AccountSyncHealthCard({
   syncState,
   sessionExpired,
+  missingDriveScope,
   unsyncedCount,
   pendingFiles,
   lastSyncedAt,
   isBusy,
   onSync,
   onReconnect,
+  onGrantDrive,
 }: {
   syncState: WorkspaceSyncState;
   sessionExpired: boolean;
+  missingDriveScope: boolean;
   unsyncedCount: number;
   pendingFiles: number;
   lastSyncedAt: string | null;
   isBusy: boolean;
   onSync: () => void;
   onReconnect: () => void;
+  onGrantDrive: () => void;
 }) {
   const { dict, fmt } = useI18n();
   const aDict = dict.settings.account;
   const pendingRows = Math.max(0, unsyncedCount - pendingFiles);
   const relSync = formatLastSyncedRelative(lastSyncedAt, dict.sync, fmt);
+
+  if (missingDriveScope) {
+    return (
+      <div
+        data-account-missing-drive-scope="true"
+        className="ios-card flex items-center justify-between gap-3 border border-[#FF9500]/30 bg-[#FFF7ED]/80 px-4 py-3.5"
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA580C]" aria-hidden="true" />
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-[#1C1C1E]">
+              {aDict.missingScopeTitle}
+            </div>
+            <div className="mt-0.5 text-[12px] text-[#9A3412]">{aDict.missingScopeSub}</div>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={isBusy}
+          data-account-grant-drive-btn="true"
+          onClick={onGrantDrive}
+          className="shrink-0 rounded-full bg-[#007AFF] px-3.5 py-1.5 text-[12.5px] font-semibold text-white shadow-xs disabled:opacity-50"
+        >
+          {aDict.grantDriveBtn}
+        </button>
+      </div>
+    );
+  }
 
   if (syncState === 'error') {
     return (
@@ -240,6 +272,7 @@ export function AccountSyncPanel() {
     userProfile,
     staySignedIn,
     sessionExpired,
+    missingDriveScope,
     syncState,
     unsyncedCount,
     syncMeta,
@@ -247,6 +280,7 @@ export function AccountSyncPanel() {
     busyMessage,
     setStaySignedIn,
     syncActiveWorkspace,
+    grantDrivePermission,
     reconnectGoogle,
     signInWithGoogle,
     signOut,
@@ -339,12 +373,14 @@ export function AccountSyncPanel() {
         <AccountSyncHealthCard
           syncState={syncState}
           sessionExpired={sessionExpired}
+          missingDriveScope={missingDriveScope}
           unsyncedCount={unsyncedCount}
           pendingFiles={syncMeta.pendingAttachmentCount ?? 0}
           lastSyncedAt={lastSyncedAt}
           isBusy={isBusy}
           onSync={() => void syncActiveWorkspace()}
           onReconnect={() => void reconnectGoogle()}
+          onGrantDrive={() => void grantDrivePermission()}
         />
       </section>
 

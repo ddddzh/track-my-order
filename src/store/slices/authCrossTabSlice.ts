@@ -1,7 +1,12 @@
-import { clearAllAttachmentPreviewCaches } from '../../lib/attachmentPreview';
+import {
+  clearAllAttachmentPreviewCaches,
+  clearNegativeAttachmentPreviewCache,
+} from '../../lib/attachmentPreview';
 import {
   getCachedSession,
   getRememberedAccount,
+  getScopeInsufficientSession,
+  isDriveScopeMissing,
   isIosStandalonePwa,
   setStaySignedInEnabled,
   signOutGoogle,
@@ -25,7 +30,10 @@ import {
   mergeSnapshots3Way,
   snapshotsEqual,
 } from '../../lib/syncMerge';
-import { clearItemThumbnailMemoryCache } from '../../lib/thumbnailCache';
+import {
+  clearItemThumbnailMemoryCache,
+  clearNegativeItemThumbnailCache,
+} from '../../lib/thumbnailCache';
 import { resetAllViewSessionStates } from '../../lib/viewSessionState';
 import {
   buildWorkspaceLinkParams,
@@ -56,6 +64,8 @@ function buildSignedOutStatePatch(): Partial<AppState> {
     userProfile: null,
     rememberedAccount: null,
     sessionExpired: false,
+    missingDriveScope: false,
+    driveScopeRetryNotice: false,
     discoveredWorkspaces: [],
     activeWorkspace: null,
     ...buildSnapshotStatePatch(null),
@@ -82,9 +92,210 @@ function buildSignedOutStatePatch(): Partial<AppState> {
 function shouldAutoRevalidateOnResume(state: AppState): boolean {
   const wsId = state.activeWorkspace?.id;
   if (!wsId || state.activeWorkspace?.mode !== 'google') return false;
+  if (state.missingDriveScope) return false;
   if (state.syncState === 'syncing' || state.syncState === 'permission_denied') return false;
   if (storeRuntime.activeSilentFlushPromises.has(wsId)) return false;
   return state.unsyncedCount > 0 || Date.now() - storeRuntime.lastAutoSyncCompletedAtMs > 60_000;
+}
+
+function computeOfflineOrPendingSyncState(state: AppState): WorkspaceSyncState {
+  if (!state.activeWorkspace) return 'idle';
+  if (state.syncState === 'permission_denied') return 'permission_denied';
+  return state.unsyncedCount > 0 ? 'pending_push' : 'cached_offline';
+}
+
+function resumeConnectScreenAfterScopeRecovery(state: AppState, get: StoreGet): void {
+  if (state.pendingLink) {
+    const pending = state.pendingLink;
+    savePendingWorkspaceLink(null);
+    void get().openGoogleWorkspaceByLink(pending);
+  }
+  void get()
+    .refreshApplicationsFolder()
+    .then((f) => get().refreshDiscoveredWorkspaces(f));
+}
+
+function handleCrossTabAccountSwitch(
+  state: AppState,
+  set: StoreSet,
+  token: NonNullable<ReturnType<typeof getCachedSession>>,
+  tokenMissingScope: boolean,
+): void {
+  bumpSyncEpoch();
+  revokeAllPendingAttachmentRecordUrls(state.pendingAttachmentRecords);
+  clearAllAttachmentPreviewCaches();
+  clearItemThumbnailMemoryCache();
+  clearWorkspaceFolderCaches();
+  clearActiveBootCache();
+  resetAllViewSessionStates();
+  savePendingWorkspaceLink(null);
+  setBrowserHash('');
+  syncDynamicWebAppManifest(null);
+  set({
+    ...buildSignedOutStatePatch(),
+    isAuthenticated: true,
+    missingDriveScope: tokenMissingScope,
+    driveScopeRetryNotice: false,
+    userProfile: token.profile,
+    rememberedAccount: getRememberedAccount() ?? token.profile,
+    applicationsFolder: getSavedApplicationsFolder(token.profile?.email),
+  });
+}
+
+function reconcileValidSessionOnCheck(
+  state: AppState,
+  valid: NonNullable<ReturnType<typeof getCachedSession>>,
+  set: StoreSet,
+  get: StoreGet,
+): void {
+  const validEmail = normalizeCacheAccountEmail(valid.profile?.email);
+  const curEmail = normalizeCacheAccountEmail(
+    state.userProfile?.email || state.rememberedAccount?.email,
+  );
+  if (curEmail && validEmail && curEmail !== validEmail) {
+    get().syncAuthFromOtherTab({ kind: 'refreshed', token: valid });
+    return;
+  }
+
+  const recoveredFromMissingScope = state.missingDriveScope;
+  if (state.sessionExpired || recoveredFromMissingScope || state.syncState === 'cached_offline') {
+    if (recoveredFromMissingScope) {
+      clearNegativeAttachmentPreviewCache();
+      clearNegativeItemThumbnailCache();
+    }
+    const nextSyncState: WorkspaceSyncState =
+      state.activeWorkspace && state.syncState === 'permission_denied'
+        ? 'permission_denied'
+        : state.activeWorkspace && state.unsyncedCount > 0
+          ? 'pending_push'
+          : 'idle';
+    set({
+      sessionExpired: false,
+      missingDriveScope: false,
+      driveScopeRetryNotice: false,
+      errorMessage: null,
+      userProfile: valid.profile ?? state.userProfile,
+      rememberedAccount: getRememberedAccount() ?? valid.profile ?? state.rememberedAccount,
+      syncState: nextSyncState,
+    });
+    if (recoveredFromMissingScope && !state.activeWorkspace) {
+      resumeConnectScreenAfterScopeRecovery(state, get);
+      return;
+    }
+  }
+  if (shouldAutoRevalidateOnResume(get())) {
+    void get().flushAndRevalidateWorkspace({ silent: true });
+  }
+}
+
+function executeCheckSessionStatus(set: StoreSet, get: StoreGet): void {
+  const state = get();
+  if (!state.isAuthenticated) return;
+  const valid = syncCachedSessionFromStorage();
+  if (valid) {
+    reconcileValidSessionOnCheck(state, valid, set, get);
+    return;
+  }
+
+  if (getScopeInsufficientSession()) {
+    if (!state.missingDriveScope || state.sessionExpired) {
+      set({
+        missingDriveScope: true,
+        sessionExpired: false,
+        syncState: computeOfflineOrPendingSyncState(state),
+      });
+    }
+    return;
+  }
+
+  if (!state.sessionExpired || state.missingDriveScope) {
+    set({
+      sessionExpired: true,
+      missingDriveScope: false,
+      syncState: computeOfflineOrPendingSyncState(state),
+    });
+  }
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isIosStandalonePwa() && isOnline && shouldAutoRevalidateOnResume(get())) {
+    void get().flushAndRevalidateWorkspace({ silent: true });
+  }
+}
+
+function applyCrossTabSignOut(state: AppState, set: StoreSet): void {
+  if (!state.isAuthenticated && !state.rememberedAccount) return;
+  bumpSyncEpoch();
+  revokeAllPendingAttachmentRecordUrls(state.pendingAttachmentRecords);
+  clearAllAttachmentPreviewCaches();
+  clearItemThumbnailMemoryCache();
+  clearWorkspaceFolderCaches();
+  resetAllViewSessionStates();
+  void purgeAllPersistedCaches();
+  savePendingWorkspaceLink(null);
+  setBrowserHash('');
+  syncDynamicWebAppManifest(null);
+  set(buildSignedOutStatePatch());
+}
+
+function executeSyncAuthFromOtherTab(
+  set: StoreSet,
+  get: StoreGet,
+  event: Parameters<AppState['syncAuthFromOtherTab']>[0],
+): void {
+  const state = get();
+  if (event.kind === 'signed_out') {
+    applyCrossTabSignOut(state, set);
+    return;
+  }
+
+  if (!state.isAuthenticated) return;
+  const prevEmail = normalizeCacheAccountEmail(
+    state.userProfile?.email || state.rememberedAccount?.email,
+  );
+  const nextEmail = normalizeCacheAccountEmail(event.token.profile?.email);
+  const tokenMissingScope = isDriveScopeMissing(event.token.grantedScopes);
+
+  if (prevEmail && nextEmail && prevEmail !== nextEmail) {
+    handleCrossTabAccountSwitch(state, set, event.token, tokenMissingScope);
+    return;
+  }
+
+  if (tokenMissingScope) {
+    set({
+      sessionExpired: false,
+      missingDriveScope: true,
+      userProfile: event.token.profile ?? state.userProfile,
+      rememberedAccount: getRememberedAccount() ?? event.token.profile ?? state.rememberedAccount,
+      syncState: computeOfflineOrPendingSyncState(state),
+    });
+    return;
+  }
+
+  const recoveredFromMissingScope = state.missingDriveScope;
+  if (recoveredFromMissingScope) {
+    clearNegativeAttachmentPreviewCache();
+    clearNegativeItemThumbnailCache();
+  }
+  set({
+    sessionExpired: false,
+    missingDriveScope: false,
+    driveScopeRetryNotice: false,
+    errorMessage: state.sessionExpired || recoveredFromMissingScope ? null : state.errorMessage,
+    userProfile: event.token.profile ?? state.userProfile,
+    rememberedAccount: getRememberedAccount() ?? event.token.profile ?? state.rememberedAccount,
+    syncState:
+      state.syncState === 'cached_offline'
+        ? state.unsyncedCount > 0
+          ? 'pending_push'
+          : 'idle'
+        : state.syncState,
+  });
+  if (state.activeWorkspace?.mode === 'google') {
+    if (state.unsyncedCount > 0 || recoveredFromMissingScope) {
+      void get().flushAndRevalidateWorkspace({ silent: true });
+    }
+  } else if (recoveredFromMissingScope) {
+    resumeConnectScreenAfterScopeRecovery(state, get);
+  }
 }
 
 export function createAuthCrossTabSlice(
@@ -152,114 +363,9 @@ export function createAuthCrossTabSlice(
       });
     },
 
-    checkSessionStatus: () => {
-      const state = get();
-      if (!state.isAuthenticated) return;
-      const valid = syncCachedSessionFromStorage();
-      if (valid) {
-        const validEmail = normalizeCacheAccountEmail(valid.profile?.email);
-        const curEmail = normalizeCacheAccountEmail(
-          state.userProfile?.email || state.rememberedAccount?.email,
-        );
-        if (curEmail && validEmail && curEmail !== validEmail) {
-          get().syncAuthFromOtherTab({ kind: 'refreshed', token: valid });
-          return;
-        }
+    checkSessionStatus: () => executeCheckSessionStatus(set, get),
 
-        if (state.sessionExpired || state.syncState === 'cached_offline') {
-          set({
-            sessionExpired: false,
-            errorMessage: null,
-            userProfile: valid.profile ?? state.userProfile,
-            rememberedAccount: getRememberedAccount() ?? valid.profile ?? state.rememberedAccount,
-            syncState: state.unsyncedCount > 0 ? 'pending_push' : 'idle',
-          });
-        }
-        if (shouldAutoRevalidateOnResume(state)) {
-          void get().flushAndRevalidateWorkspace({ silent: true });
-        }
-        return;
-      }
-
-      if (!state.sessionExpired) {
-        set({
-          sessionExpired: true,
-          syncState:
-            state.syncState === 'permission_denied'
-              ? 'permission_denied'
-              : state.unsyncedCount > 0
-                ? 'pending_push'
-                : 'cached_offline',
-        });
-      }
-      const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-      if (!isIosStandalonePwa() && isOnline && shouldAutoRevalidateOnResume(state)) {
-        void get().flushAndRevalidateWorkspace({ silent: true });
-      }
-    },
-
-    syncAuthFromOtherTab: (event) => {
-      const state = get();
-      if (event.kind === 'refreshed') {
-        if (!state.isAuthenticated) return;
-        const prevEmail = normalizeCacheAccountEmail(
-          state.userProfile?.email || state.rememberedAccount?.email,
-        );
-        const nextEmail = normalizeCacheAccountEmail(event.token.profile?.email);
-
-        if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-          bumpSyncEpoch();
-          revokeAllPendingAttachmentRecordUrls(state.pendingAttachmentRecords);
-          clearAllAttachmentPreviewCaches();
-          clearItemThumbnailMemoryCache();
-          clearWorkspaceFolderCaches();
-          clearActiveBootCache();
-          resetAllViewSessionStates();
-          savePendingWorkspaceLink(null);
-          setBrowserHash('');
-          syncDynamicWebAppManifest(null);
-          set({
-            ...buildSignedOutStatePatch(),
-            isAuthenticated: true,
-            userProfile: event.token.profile,
-            rememberedAccount: getRememberedAccount() ?? event.token.profile,
-            applicationsFolder: getSavedApplicationsFolder(event.token.profile?.email),
-          });
-          return;
-        }
-
-        set({
-          sessionExpired: false,
-          errorMessage: state.sessionExpired ? null : state.errorMessage,
-          userProfile: event.token.profile ?? state.userProfile,
-          rememberedAccount:
-            getRememberedAccount() ?? event.token.profile ?? state.rememberedAccount,
-          syncState:
-            state.syncState === 'cached_offline'
-              ? state.unsyncedCount > 0
-                ? 'pending_push'
-                : 'idle'
-              : state.syncState,
-        });
-        if (state.activeWorkspace?.mode === 'google' && state.unsyncedCount > 0) {
-          void get().flushAndRevalidateWorkspace({ silent: true });
-        }
-        return;
-      }
-
-      if (!state.isAuthenticated && !state.rememberedAccount) return;
-      bumpSyncEpoch();
-      revokeAllPendingAttachmentRecordUrls(state.pendingAttachmentRecords);
-      clearAllAttachmentPreviewCaches();
-      clearItemThumbnailMemoryCache();
-      clearWorkspaceFolderCaches();
-      resetAllViewSessionStates();
-      void purgeAllPersistedCaches();
-      savePendingWorkspaceLink(null);
-      setBrowserHash('');
-      syncDynamicWebAppManifest(null);
-      set(buildSignedOutStatePatch());
-    },
+    syncAuthFromOtherTab: (event) => executeSyncAuthFromOtherTab(set, get, event),
 
     applyCrossTabCacheUpdate: async (accountEmail, workspaceId, incomingRevision) => {
       const state = get();

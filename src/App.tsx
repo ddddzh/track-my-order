@@ -128,10 +128,12 @@ function useAppLifecycleEffects() {
             staySignedIn: state.staySignedIn,
           }),
         );
-        if (!state.sessionExpired || hasCachedTarget) {
+        if ((!state.sessionExpired && !state.missingDriveScope) || hasCachedTarget) {
           void state.openGoogleWorkspaceByLink(link);
         } else {
-          state.closeWorkspace();
+          if (state.activeWorkspace) {
+            state.closeWorkspace();
+          }
           useAppStore.setState({ pendingLink: link });
           syncDynamicWebAppManifest(link, link.name);
         }

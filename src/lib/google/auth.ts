@@ -7,6 +7,7 @@ import {
   getCachedSession,
   getCachedTokenInMemory,
   getRememberedAccount,
+  getScopeInsufficientSession,
   isStaySignedInEnabled,
   readSessionToken,
   resetAuthSessionStoreForTests,
@@ -20,7 +21,12 @@ import {
   type OAuthPrompt,
   type StoredToken,
 } from './authSessionStore';
-import { getGoogleCredentials, GOOGLE_SCOPES } from './config';
+import {
+  DRIVE_FILE_SCOPE,
+  DRIVE_FULL_SCOPE,
+  getGoogleCredentials,
+  GOOGLE_SCOPES,
+} from './config';
 import {
   canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
@@ -29,6 +35,13 @@ import {
   startOAuthRedirectFlow,
   startSilentOAuthReconnect,
 } from './oauthRedirect';
+import {
+  createMissingDriveScopeError,
+  hasRequiredDriveScope,
+  isDriveScopeMissing,
+  isMissingDriveScopeError,
+  parseGrantedScopes,
+} from './oauthScope';
 import type { GooglePickerNamespace } from './pickerTypes';
 
 export {
@@ -38,7 +51,11 @@ export {
   getAuthEpoch,
   getCachedSession,
   getRememberedAccount,
+  getScopeInsufficientSession,
+  hasRequiredDriveScope,
+  isDriveScopeMissing,
   isIosStandalonePwa,
+  isMissingDriveScopeError,
   isPendingAccountSwitchRedirect,
   isStaySignedInEnabled,
   setStaySignedInEnabled,
@@ -52,6 +69,7 @@ export {
 interface GisTokenResponse {
   access_token?: string;
   expires_in?: number;
+  scope?: string;
   error?: string;
   error_description?: string;
 }
@@ -77,6 +95,16 @@ declare global {
             error_callback?: (error: { type?: string; message?: string }) => void;
           }) => GisTokenClient;
           revoke: (token: string, callback?: () => void) => void;
+          hasGrantedAllScopes?: (
+            tokenResponse: GisTokenResponse,
+            firstScope: string,
+            ...restScopes: string[]
+          ) => boolean;
+          hasGrantedAnyScope?: (
+            tokenResponse: GisTokenResponse,
+            firstScope: string,
+            ...restScopes: string[]
+          ) => boolean;
         };
       };
       picker?: GooglePickerNamespace;
@@ -204,10 +232,31 @@ function resolveTokenRequestConfig(options?: {
     prompt = 'none';
   }
 
-  const isAccountSwitch = switchAccount || prompt === 'select_account' || prompt === 'consent';
-  const fallbackEmail = getCachedTokenInMemory()?.profile?.email || getRememberedAccount()?.email;
+  const isAccountSwitch = switchAccount || prompt === 'select_account';
+  const fallbackEmail =
+    getCachedTokenInMemory()?.profile?.email ||
+    readSessionToken()?.profile?.email ||
+    getRememberedAccount()?.email;
   const hint = isAccountSwitch ? undefined : options?.hint || fallbackEmail;
   return { prompt, isAccountSwitch, hint };
+}
+
+function resolveGisGrantedScopes(resp: GisTokenResponse): string[] | undefined {
+  let grantedScopes = parseGrantedScopes(resp.scope);
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (typeof oauth2?.hasGrantedAnyScope === 'function') {
+    const hasDrive = oauth2.hasGrantedAnyScope(resp, DRIVE_FILE_SCOPE, DRIVE_FULL_SCOPE);
+    if (!hasDrive) {
+      grantedScopes = (grantedScopes ?? []).filter(
+        (s) => s !== DRIVE_FILE_SCOPE && s !== DRIVE_FULL_SCOPE,
+      );
+    } else if (grantedScopes === undefined) {
+      grantedScopes = [DRIVE_FILE_SCOPE];
+    }
+  } else if (grantedScopes === undefined && typeof oauth2?.hasGrantedAllScopes === 'function') {
+    grantedScopes = oauth2.hasGrantedAllScopes(resp, DRIVE_FILE_SCOPE) ? [DRIVE_FILE_SCOPE] : [];
+  }
+  return grantedScopes;
 }
 
 function executeGisPopupTokenRequest(
@@ -215,8 +264,8 @@ function executeGisPopupTokenRequest(
   prompt: OAuthPrompt,
   hint: string | undefined,
   isAccountSwitch: boolean,
-): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
+): Promise<{ accessToken: string; grantedScopes?: string[] }> {
+  return new Promise<{ accessToken: string; grantedScopes?: string[] }>((resolve, reject) => {
     client.callback = (resp: GisTokenResponse) => {
       if (resp.error || !resp.access_token) {
         reject(
@@ -229,6 +278,7 @@ function executeGisPopupTokenRequest(
       clearSilentReconnectGuards();
       const expiresInSec = Number(resp.expires_in) || 3600;
       const expiresAt = Date.now() + expiresInSec * 1000;
+      const grantedScopes = resolveGisGrantedScopes(resp);
       const prevProfile = isAccountSwitch
         ? null
         : getCachedTokenInMemory()?.profile ??
@@ -238,8 +288,9 @@ function executeGisPopupTokenRequest(
         accessToken: resp.access_token,
         expiresAt,
         profile: prevProfile,
+        ...(grantedScopes !== undefined ? { grantedScopes } : {}),
       });
-      resolve(resp.access_token);
+      resolve({ accessToken: resp.access_token, grantedScopes });
     };
 
     client.error_callback = (err) => {
@@ -260,7 +311,12 @@ export async function requestGoogleAccessToken(options?: {
   hint?: string;
   preferRedirect?: boolean;
   switchAccount?: boolean;
-}): Promise<{ accessToken: string; profile: GoogleUserProfile | null }> {
+}): Promise<{
+  accessToken: string;
+  profile: GoogleUserProfile | null;
+  grantedScopes?: string[];
+  hasDriveScope: boolean;
+}> {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
     throw new Error('Google OAuth Client ID is not configured. Click "API Config" to set it up.');
@@ -284,24 +340,37 @@ export async function requestGoogleAccessToken(options?: {
     await loadGisScript();
   }
   const client = getOrInitTokenClient(clientId);
-  const token = await executeGisPopupTokenRequest(client, prompt, hint, isAccountSwitch);
+  const { accessToken: token, grantedScopes } = await executeGisPopupTokenRequest(
+    client,
+    prompt,
+    hint,
+    isAccountSwitch,
+  );
 
   const existingProfile = isAccountSwitch
     ? null
-    : getCachedTokenInMemory()?.profile ?? getRememberedAccount();
+    : getCachedTokenInMemory()?.profile ?? readSessionToken()?.profile ?? getRememberedAccount();
   const fetchedProfile = await fetchGoogleProfile(token);
   const profile = fetchedProfile ?? (hint ? existingProfile : null);
   const latestCached = getCachedTokenInMemory();
   if (latestCached) {
     writeSessionToken({ ...latestCached, profile });
   }
-  return { accessToken: token, profile };
+  return {
+    accessToken: token,
+    profile,
+    ...(grantedScopes !== undefined ? { grantedScopes } : {}),
+    hasDriveScope: hasRequiredDriveScope(grantedScopes),
+  };
 }
 
 export async function getValidAccessToken(options?: { passive?: boolean }): Promise<string> {
   const existing = syncCachedSessionFromStorage();
   if (existing && Date.now() < existing.expiresAt - 60_000) {
     return existing.accessToken;
+  }
+  if (getScopeInsufficientSession()) {
+    throw createMissingDriveScopeError();
   }
 
   // Passive background media fetches and iOS Standalone PWA never trigger GIS popups
@@ -321,13 +390,19 @@ export async function getValidAccessToken(options?: { passive?: boolean }): Prom
   pendingTokenPromise = (async () => {
     try {
       const hintEmail = existing?.profile?.email || getRememberedAccount()?.email;
-      const { accessToken } = await requestGoogleAccessToken({
+      const { accessToken, hasDriveScope } = await requestGoogleAccessToken({
         interactive: false,
         prompt: 'none',
         hint: hintEmail,
       });
+      if (!hasDriveScope) {
+        throw createMissingDriveScopeError();
+      }
       return accessToken;
-    } catch {
+    } catch (err) {
+      if (isMissingDriveScopeError(err)) {
+        throw err;
+      }
       // If token still has >10s remaining, allow this request instead of failing early
       const fallback = syncCachedSessionFromStorage();
       if (fallback && Date.now() < fallback.expiresAt - 10_000) {

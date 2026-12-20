@@ -5,6 +5,8 @@ import type {
   SheetRowIndexMap,
 } from '../../../types/domain';
 import { getValidAccessToken, invalidateCachedToken } from '../auth';
+import { markCachedSessionMissingDriveScope } from '../authSessionStore';
+import { isGoogleApiInsufficientScopeBody } from '../oauthScope';
 import {
   buildHeaderIndex,
   colIndexToLetter,
@@ -23,11 +25,15 @@ export type DataTabName = Exclude<AnySheetTabName, '_Meta'>;
 
 export class SheetsApiError extends Error {
   status: number;
+  isInsufficientScope?: boolean;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, options?: { isInsufficientScope?: boolean }) {
     super(message);
     this.name = 'SheetsApiError';
     this.status = status;
+    if (options?.isInsufficientScope) {
+      this.isInsufficientScope = true;
+    }
   }
 }
 
@@ -79,15 +85,20 @@ export async function sheetsFetch<T>(
 
   if (!res.ok) {
     let message = `Sheets API error (${res.status})`;
+    let isInsufficientScope = false;
     try {
       const errBody = (await res.json()) as { error?: { message?: string } };
       if (errBody?.error?.message) {
         message = `Sheets API (${res.status}): ${errBody.error.message}`;
       }
+      if (res.status === 403 && isGoogleApiInsufficientScopeBody(errBody)) {
+        isInsufficientScope = true;
+        markCachedSessionMissingDriveScope();
+      }
     } catch {
       // ignore
     }
-    throw new SheetsApiError(message, res.status);
+    throw new SheetsApiError(message, res.status, { isInsufficientScope });
   }
 
   return (await res.json()) as T;

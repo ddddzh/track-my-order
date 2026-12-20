@@ -2,7 +2,7 @@ import {
   clearAllAttachmentPreviewCaches,
   clearNegativeAttachmentPreviewCache,
 } from '../../lib/attachmentPreview';
-import { isIosStandalonePwa } from '../../lib/google/auth';
+import { isIosStandalonePwa, isMissingDriveScopeError } from '../../lib/google/auth';
 import {
   DEFAULT_DB_FOLDER_NAME,
   getSavedApplicationsFolder,
@@ -138,7 +138,7 @@ async function trySwitchWorkspaceFromWarmCache(params: {
     syncMeta: mergedMeta,
     lastSyncedAt: cachedBundle.lastSyncedAt,
   });
-  if (isOnlineWithValidToken() || !isIosStandalonePwa()) {
+  if (!get().missingDriveScope && (isOnlineWithValidToken() || !isIosStandalonePwa())) {
     void get().flushAndRevalidateWorkspace({ silent: true });
   }
   return true;
@@ -165,8 +165,14 @@ export function createWorkspaceDiscoverySlice(
         const discovered = await listGoogleAppWorkspaces(email, knownAppsFolder);
         set({ discoveredWorkspaces: discovered, recentWorkspaces: loadRecentWorkspaces() });
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        if (!get().activeWorkspace) {
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        if (isMissingDriveScope) {
+          set({
+            missingDriveScope: true,
+            sessionExpired: false,
+            ...(get().activeWorkspace ? {} : { errorMessage: null }),
+          });
+        } else if (!get().activeWorkspace) {
           set({ errorMessage: message, sessionExpired: isSessionExpired });
         } else if (isSessionExpired) {
           set({ sessionExpired: true });
@@ -181,7 +187,14 @@ export function createWorkspaceDiscoverySlice(
         const next = found ? { id: found.id, name: found.name } : null;
         set({ applicationsFolder: next });
         return next;
-      } catch {
+      } catch (err) {
+        if (isMissingDriveScopeError(err)) {
+          set({
+            missingDriveScope: true,
+            sessionExpired: false,
+            ...(get().activeWorkspace ? {} : { errorMessage: null }),
+          });
+        }
         const cached = getSavedApplicationsFolder(email);
         set({ applicationsFolder: cached });
         return cached;
@@ -204,8 +217,12 @@ export function createWorkspaceDiscoverySlice(
           toastAction: null,
         });
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
       } finally {
         set({ busyMessage: null });
       }
@@ -268,8 +285,12 @@ export function createWorkspaceDiscoverySlice(
         });
         void get().refreshDiscoveredWorkspaces(nextApps);
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
       } finally {
         set({ busyMessage: null });
       }
@@ -291,8 +312,13 @@ export function createWorkspaceDiscoverySlice(
           known ? buildWorkspaceLinkParams(known) : { sheetId: file.id, name: file.name },
         );
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired, busyMessage: null });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+          busyMessage: null,
+        });
       }
     },
 
@@ -411,8 +437,12 @@ export function createWorkspaceDiscoverySlice(
           });
           return;
         }
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
       } finally {
         set({ busyMessage: null });
       }
@@ -448,8 +478,12 @@ export function createWorkspaceDiscoverySlice(
           set({ accessBlocked: { ...blocked, unlockAttempt: 'empty_or_cancelled' } });
         }
       } catch (err) {
-        const { message, isSessionExpired } = handleErrorMessage(err);
-        set({ errorMessage: message, sessionExpired: isSessionExpired });
+        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+        set({
+          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+          sessionExpired: isSessionExpired,
+          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+        });
       } finally {
         set({ busyMessage: null });
       }

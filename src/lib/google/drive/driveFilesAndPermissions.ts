@@ -1,10 +1,12 @@
 import { getValidAccessToken, invalidateCachedToken } from '../auth';
+import { markCachedSessionMissingDriveScope } from '../authSessionStore';
 import {
   APP_PROPERTY_KEY,
   APP_PROPERTY_VALUE,
   APP_ROLE_KEY,
   APP_ROLE_README_FILE,
 } from '../config';
+import { isGoogleApiInsufficientScopeBody } from '../oauthScope';
 import { getDriveFileMetadata } from './driveFoldersAndDiscovery';
 import {
   DRIVE_API_BASE,
@@ -248,6 +250,21 @@ interface DriveThumbnailBytesResult {
   buffer: ArrayBuffer | null;
   mimeType: string;
   status?: number;
+  isInsufficientScope?: boolean;
+}
+
+async function checkInsufficientScope403Response(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  try {
+    const errBody = await res.json();
+    if (isGoogleApiInsufficientScopeBody(errBody)) {
+      markCachedSessionMissingDriveScope();
+      return true;
+    }
+  } catch {
+    // ignore non-json error body
+  }
+  return false;
 }
 
 /**
@@ -271,7 +288,13 @@ export async function fetchDriveThumbnailBytesPassively(
       return fetchDriveThumbnailBytesPassively(fileId, false);
     }
     if (!res.ok) {
-      return { buffer: null, mimeType: '', status: res.status };
+      const isInsufficientScope = await checkInsufficientScope403Response(res);
+      return {
+        buffer: null,
+        mimeType: '',
+        status: res.status,
+        ...(isInsufficientScope ? { isInsufficientScope: true } : {}),
+      };
     }
     const mimeType = res.headers.get('content-type') || 'image/jpeg';
     const buffer = await res.arrayBuffer();

@@ -1,9 +1,11 @@
 import type { GoogleUserProfile } from '../../types/domain';
+import { hasRequiredDriveScope, isDriveScopeMissing, parseGrantedScopes } from './oauthScope';
 
 export interface StoredToken {
   accessToken: string;
   expiresAt: number; // epoch ms
   profile: GoogleUserProfile | null;
+  grantedScopes?: string[];
 }
 
 export type OAuthPrompt = '' | 'none' | 'consent' | 'select_account';
@@ -96,10 +98,16 @@ function parseStoredToken(raw: string | null): StoredToken | null {
               picture: parsed.profile.picture,
             }
           : null;
+      const grantedScopes = Array.isArray(parsed.grantedScopes)
+        ? parseGrantedScopes(
+            parsed.grantedScopes.filter((item): item is string => typeof item === 'string'),
+          )
+        : undefined;
       return {
         accessToken: parsed.accessToken,
         expiresAt: parsed.expiresAt,
         profile,
+        ...(grantedScopes !== undefined ? { grantedScopes } : {}),
       };
     }
   } catch {
@@ -176,10 +184,19 @@ export function writeRememberedAccount(profile: GoogleUserProfile | null): void 
   }
 }
 
+function isTokenUnexpired(token: StoredToken | null, now = Date.now()): token is StoredToken {
+  return Boolean(token && now < token.expiresAt - 15_000);
+}
+
+function isTokenDriveReady(token: StoredToken | null, now = Date.now()): token is StoredToken {
+  return isTokenUnexpired(token, now) && hasRequiredDriveScope(token.grantedScopes);
+}
+
 export function writeSessionToken(token: StoredToken | null): void {
-  const hadValidPrev = Boolean(cachedToken && Date.now() < cachedToken.expiresAt - 15_000);
+  const now = Date.now();
+  const hadValidPrev = isTokenDriveReady(cachedToken, now);
   cachedToken = token;
-  const hasValidNext = Boolean(token && Date.now() < token.expiresAt - 15_000);
+  const hasValidNext = isTokenDriveReady(token, now);
   if (hasValidNext && !hadValidPrev) {
     bumpAuthEpoch();
   }
@@ -354,13 +371,17 @@ export function writeStoredOAuthState(payload: StoredOAuthState | null): void {
   }
 }
 
-/**
- * Re-reads session token from localStorage / sessionStorage (picking the freshest one)
- * so tokens renewed in another tab are immediately visible.
- */
-export function syncCachedSessionFromStorage(now = Date.now()): StoredToken | null {
+function syncRawCachedTokenFromStorage(): StoredToken | null {
   const stored = readSessionToken();
-  if (stored && (!cachedToken || stored.expiresAt > cachedToken.expiresAt)) {
+  const shouldAdoptStored =
+    stored &&
+    (!cachedToken ||
+      stored.expiresAt > cachedToken.expiresAt ||
+      (stored.expiresAt === cachedToken.expiresAt &&
+        isDriveScopeMissing(stored.grantedScopes) !==
+          isDriveScopeMissing(cachedToken.grantedScopes)));
+
+  if (shouldAdoptStored) {
     cachedToken = stored;
     if (typeof sessionStorage !== 'undefined') {
       try {
@@ -372,24 +393,66 @@ export function syncCachedSessionFromStorage(now = Date.now()): StoredToken | nu
   } else if (!stored && shouldPersistInLocalStorage()) {
     cachedToken = null;
   }
+  return cachedToken;
+}
 
-  if (cachedToken && now < cachedToken.expiresAt - 15_000) {
-    return cachedToken;
+/**
+ * Re-reads session token from localStorage / sessionStorage (picking the freshest one)
+ * so tokens renewed in another tab are immediately visible.
+ * Only returns tokens that are unexpired AND include required Google Drive scope.
+ */
+export function syncCachedSessionFromStorage(now = Date.now()): StoredToken | null {
+  const token = syncRawCachedTokenFromStorage();
+  if (isTokenDriveReady(token, now)) {
+    return token;
   }
   return null;
 }
 
 export function getCachedSession(now = Date.now()): StoredToken | null {
-  if (!cachedToken || now >= cachedToken.expiresAt - 15_000) {
+  if (!isTokenDriveReady(cachedToken, now)) {
     return syncCachedSessionFromStorage(now);
   }
   return cachedToken;
+}
+
+/**
+ * Returns the active session token when it is unexpired in OAuth terms but lacks the
+ * required `drive.file` / `drive` scope (e.g. user left Google Drive unchecked during consent).
+ */
+export function getScopeInsufficientSession(now = Date.now()): StoredToken | null {
+  const token =
+    cachedToken && isTokenUnexpired(cachedToken, now)
+      ? cachedToken
+      : syncRawCachedTokenFromStorage();
+  if (isTokenUnexpired(token, now) && isDriveScopeMissing(token.grantedScopes)) {
+    return token;
+  }
+  return null;
+}
+
+/**
+ * Marks the current cached session token as missing `drive.file` scope when a runtime Google API
+ * request receives HTTP 403 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`, preventing futile background retries.
+ */
+export function markCachedSessionMissingDriveScope(): void {
+  const current = cachedToken ?? readSessionToken();
+  if (!current) return;
+  if (Array.isArray(current.grantedScopes) && isDriveScopeMissing(current.grantedScopes)) {
+    return;
+  }
+  const filteredScopes = (current.grantedScopes ?? []).filter((s) => hasRequiredDriveScope([s]) === false);
+  writeSessionToken({
+    ...current,
+    grantedScopes: filteredScopes,
+  });
 }
 
 export function getActiveAccountEmailHint(): string | null {
   return (
     cachedToken?.profile?.email ??
     getCachedSession()?.profile?.email ??
+    getScopeInsufficientSession()?.profile?.email ??
     getRememberedAccount()?.email ??
     null
   );
@@ -416,7 +479,9 @@ export function subscribeAuthStorageChanges(handlers: {
         const parsed = parseStoredToken(event.newValue);
         if (parsed && Date.now() < parsed.expiresAt - 15_000) {
           cachedToken = parsed;
-          bumpAuthEpoch();
+          if (hasRequiredDriveScope(parsed.grantedScopes)) {
+            bumpAuthEpoch();
+          }
           try {
             sessionStorage.setItem(SESSION_TOKEN_KEY, event.newValue);
           } catch {

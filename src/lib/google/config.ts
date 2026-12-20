@@ -5,8 +5,11 @@ const LEGACY_APPLICATIONS_FOLDER_STORAGE_KEY = 'trackmyorder.applications_folder
 const APPLICATIONS_FOLDERS_BY_ACCOUNT_KEY = 'trackmyorder.applications_folders.v2';
 const DEFAULT_ACCOUNT_BUCKET = '__default__';
 
+export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const DRIVE_FULL_SCOPE = 'https://www.googleapis.com/auth/drive';
+
 export const GOOGLE_SCOPES = [
-  'https://www.googleapis.com/auth/drive.file',
+  DRIVE_FILE_SCOPE,
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/userinfo.profile',
 ].join(' ');

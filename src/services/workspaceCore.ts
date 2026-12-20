@@ -22,6 +22,7 @@ import {
   renameDriveFile,
   type DriveFileMeta,
 } from '../lib/google/driveClient';
+import { isMissingDriveScopeError } from '../lib/google/networkError';
 import {
   normalizeEntityName,
   normalizeEntityRecord,
@@ -53,7 +54,12 @@ export class WorkspaceAccessError extends Error {
   }
 }
 
+export { isMissingDriveScopeError };
+
 export function mapToWorkspaceAccessError(err: unknown, link: WorkspaceLinkParams): unknown {
+  if (isMissingDriveScopeError(err)) {
+    return err;
+  }
   if (err instanceof DriveApiError || err instanceof SheetsApiError) {
     if (err.status === 403) {
       return new WorkspaceAccessError('NO_ACCESS', 403, link, err.message);

@@ -47,6 +47,7 @@ import type { PendingDriveOp } from '../lib/snapshotCache';
 import { buildRemoteWritePlan, type RemoteWritePlan } from '../lib/syncMerge';
 import {
   getCachedImagesFolderForWorkspace,
+  isMissingDriveScopeError,
   isSessionExpiredError,
   mapToWorkspaceAccessError,
   resolveCanonicalMerchantForFolder,
@@ -224,7 +225,7 @@ export async function revalidateGoogleWorkspaceFast(
           snapshot,
         );
       } catch (err) {
-        if (isSessionExpiredError(err)) throw err;
+        if (isSessionExpiredError(err) || isMissingDriveScopeError(err)) throw err;
       }
     }
   }

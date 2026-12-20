@@ -23,7 +23,10 @@ import {
   uploadFileToFolder,
   type DriveFileMeta,
 } from '../lib/google/driveClient';
-import { isOfflineOrAuthDeferrableError } from '../lib/google/networkError';
+import {
+  isMissingDriveScopeError,
+  isOfflineOrAuthDeferrableError,
+} from '../lib/google/networkError';
 import { attachmentRecordToMap, type SheetCellValue } from '../lib/google/schema';
 import {
   appendRecordsRaw,
@@ -380,7 +383,7 @@ export async function persistUploadOrderAttachments(
         fileName: item.file.name,
         reason: err instanceof Error ? err.message : String(err),
         clientDraftId: item.clientDraftId,
-        deferrable: isOfflineOrAuthDeferrableError(err),
+        deferrable: isOfflineOrAuthDeferrableError(err) || isMissingDriveScopeError(err),
       });
     }
   }
