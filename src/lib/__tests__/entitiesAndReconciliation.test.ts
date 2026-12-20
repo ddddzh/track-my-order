@@ -64,6 +64,43 @@ interface RecordedCall {
   body?: unknown;
 }
 
+interface MockSheetsBatchRequest {
+  addSheet?: {
+    properties?: {
+      title?: string;
+      gridProperties?: { columnCount?: number; frozenRowCount?: number };
+    };
+  };
+  updateSheetProperties?: {
+    properties?: {
+      sheetId?: number;
+      title?: string;
+      gridProperties?: { columnCount?: number; frozenRowCount?: number };
+    };
+  };
+  deleteDimension?: {
+    range?: {
+      sheetId?: number;
+      startIndex?: number;
+      endIndex?: number;
+    };
+  };
+  repeatCell?: {
+    range?: {
+      sheetId?: number;
+      startRowIndex?: number;
+      startColumnIndex?: number;
+    };
+    cell?: {
+      userEnteredFormat?: {
+        numberFormat?: { type?: string };
+        backgroundColor?: unknown;
+        textFormat?: unknown;
+      };
+    };
+  };
+}
+
 function letterToColIndex(letters: string): number {
   let idx = 0;
   for (let i = 0; i < letters.length; i++) {
@@ -233,10 +270,10 @@ function createMockGoogleApi(options: {
     }
 
     if (url.includes(':batchUpdate')) {
-      const body = parsedBody as { requests: Array<Record<string, any>> };
+      const body = parsedBody as { requests: MockSheetsBatchRequest[] };
       for (const req of body.requests ?? []) {
-        if (req.addSheet) {
-          const title = req.addSheet.properties.title as string;
+        if (req.addSheet?.properties) {
+          const title = req.addSheet.properties.title ?? '';
           if (sheetMap.has(title)) {
             return jsonResponse(
               { error: { message: `A sheet with the name "${title}" already exists.` } },
@@ -249,7 +286,7 @@ function createMockGoogleApi(options: {
             columnCount: req.addSheet.properties.gridProperties?.columnCount ?? 14,
             rows: [],
           });
-        } else if (req.updateSheetProperties) {
+        } else if (req.updateSheetProperties?.properties) {
           const sid = req.updateSheetProperties.properties.sheetId;
           const nextTitle = req.updateSheetProperties.properties.title;
           const nextCols = req.updateSheetProperties.properties.gridProperties?.columnCount;
@@ -263,8 +300,8 @@ function createMockGoogleApi(options: {
               }
             }
           }
-        } else if (req.deleteDimension) {
-          const { sheetId, startIndex, endIndex } = req.deleteDimension.range;
+        } else if (req.deleteDimension?.range) {
+          const { sheetId, startIndex = 0, endIndex = 0 } = req.deleteDimension.range;
           for (const s of sheetMap.values()) {
             if (s.sheetId === sheetId) {
               s.rows.splice(startIndex, endIndex - startIndex);
@@ -453,7 +490,7 @@ describe('Schema v2.0 Google Sheets initialization, open safety, custom columns 
     const entitiesSheetId = api.sheetMap.get('Entities')!.sheetId;
     const allBatchRequests = api.calls
       .filter((c) => c.method === 'POST' && c.url.includes(':batchUpdate') && !c.url.includes('/values:'))
-      .flatMap((c) => (c.body as { requests: any[] })?.requests ?? []);
+      .flatMap((c) => (c.body as { requests?: MockSheetsBatchRequest[] })?.requests ?? []);
     const textFormatCols = allBatchRequests
       .filter(
         (req) =>
@@ -461,7 +498,7 @@ describe('Schema v2.0 Google Sheets initialization, open safety, custom columns 
           req.repeatCell?.range?.startRowIndex === 0 &&
           req.repeatCell?.cell?.userEnteredFormat?.numberFormat?.type === 'TEXT',
       )
-      .map((req) => req.repeatCell.range.startColumnIndex);
+      .map((req) => req.repeatCell?.range?.startColumnIndex);
     expect(textFormatCols).toEqual([0, 12]);
     expect(
       allBatchRequests.some(
@@ -518,7 +555,7 @@ describe('Schema v2.0 Google Sheets initialization, open safety, custom columns 
     expect(api.sheetMap.get('Entities')!.rows[0]).toEqual([...SHEET_HEADERS.Entities]);
     const migrationRequests = api.calls
       .filter((c) => c.method === 'POST' && c.url.includes(':batchUpdate') && !c.url.includes('/values:'))
-      .flatMap((c) => (c.body as { requests: any[] })?.requests ?? []);
+      .flatMap((c) => (c.body as { requests?: MockSheetsBatchRequest[] })?.requests ?? []);
     expect(
       migrationRequests.some(
         (req) =>

@@ -174,38 +174,43 @@ function checkEslintGate(touched, blocking, important) {
   console.log(totalErrors === 0 ? 'PASS (0 errors)' : `FAIL (${totalErrors} hard error(s))`);
 }
 
-function collectKnipIssues(data) {
-  const findings = [];
-  for (const f of data?.files ?? []) {
-    findings.push(`[Knip Unused File] ${f} is never imported anywhere.`);
+const KNIP_DEPENDENCY_CATEGORIES = [
+  ['dependencies', 'Knip Unused Dependency'],
+  ['devDependencies', 'Knip Unused devDependency'],
+  ['unlisted', 'Knip Unlisted Dependency'],
+  ['unresolved', 'Knip Unresolved Import'],
+  ['binaries', 'Knip Unlisted Binary'],
+];
+
+const KNIP_SYMBOL_CATEGORIES = [
+  ['exports', 'Knip Unused Export', 'export'],
+  ['types', 'Knip Unused Type', 'type'],
+];
+
+function collectKnipFileItemIssues(item) {
+  const out = [];
+  const rel = item.file;
+  for (const [field, label] of KNIP_DEPENDENCY_CATEGORIES) {
+    for (const entry of item[field] ?? []) {
+      out.push(`[${label}] ${entry.name ?? String(entry)} in ${rel}`);
+    }
   }
+  for (const [field, label, kind] of KNIP_SYMBOL_CATEGORIES) {
+    for (const sym of item[field] ?? []) {
+      out.push(`[${label}] ${rel}:${sym.line ?? '?'} ${kind} "${sym.name}"`);
+    }
+  }
+  for (const dup of item.duplicates ?? []) {
+    const names = Array.isArray(dup) ? dup.map((d) => d.name ?? String(d)).join('|') : String(dup);
+    out.push(`[Knip Duplicate Export] ${rel} (${names})`);
+  }
+  return out;
+}
+
+function collectKnipIssues(data) {
+  const findings = (data?.files ?? []).map((f) => `[Knip Unused File] ${f} is never imported anywhere.`);
   for (const item of data?.issues ?? []) {
-    const rel = item.file;
-    for (const dep of item.dependencies ?? []) {
-      findings.push(`[Knip Unused Dependency] ${dep.name} in ${rel}`);
-    }
-    for (const devDep of item.devDependencies ?? []) {
-      findings.push(`[Knip Unused devDependency] ${devDep.name} in ${rel}`);
-    }
-    for (const unl of item.unlisted ?? []) {
-      findings.push(`[Knip Unlisted Dependency] ${unl.name ?? String(unl)} in ${rel}`);
-    }
-    for (const unr of item.unresolved ?? []) {
-      findings.push(`[Knip Unresolved Import] ${unr.name ?? String(unr)} in ${rel}`);
-    }
-    for (const bin of item.binaries ?? []) {
-      findings.push(`[Knip Unlisted Binary] ${bin.name ?? String(bin)} in ${rel}`);
-    }
-    for (const exp of item.exports ?? []) {
-      findings.push(`[Knip Unused Export] ${rel}:${exp.line ?? '?'} export "${exp.name}"`);
-    }
-    for (const typ of item.types ?? []) {
-      findings.push(`[Knip Unused Type] ${rel}:${typ.line ?? '?'} type "${typ.name}"`);
-    }
-    for (const dup of item.duplicates ?? []) {
-      const names = Array.isArray(dup) ? dup.map((d) => d.name ?? String(d)).join('|') : String(dup);
-      findings.push(`[Knip Duplicate Export] ${rel} (${names})`);
-    }
+    findings.push(...collectKnipFileItemIssues(item));
   }
   return findings;
 }

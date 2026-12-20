@@ -58,12 +58,29 @@ function createMemoryStorage(): Storage {
   };
 }
 
+interface MockGisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface MockGisTokenError {
+  type?: string;
+  message?: string;
+}
+
 interface MockWindowEnv {
   assignedUrls: string[];
   replacedUrls: string[];
   storageListeners: Set<(e: StorageEvent) => void>;
   tokenClientRequests: Array<{ prompt?: string; hint?: string }>;
-  triggerTokenResponse?: (req: { prompt?: string; hint?: string }, cb: (r: any) => void, errCb?: (e: any) => void) => void;
+  triggerTokenResponse?: (
+    req: { prompt?: string; hint?: string },
+    cb: (r: MockGisTokenResponse) => void,
+    errCb?: (e: MockGisTokenError) => void,
+  ) => void;
   setHash: (hash: string) => void;
 }
 
@@ -104,8 +121,8 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
   };
 
   const tokenClientMock = {
-    callback: (_resp: any) => {},
-    error_callback: undefined as ((e: any) => void) | undefined,
+    callback: (_resp: MockGisTokenResponse) => {},
+    error_callback: undefined as ((e: MockGisTokenError) => void) | undefined,
     requestAccessToken: (cfg?: { prompt?: string; hint?: string }) => {
       tokenClientRequests.push(cfg ?? {});
       if (env.triggerTokenResponse) {
@@ -120,10 +137,10 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
     location: locationObj,
     history: historyObj,
     matchMedia: () => ({ matches: Boolean(options?.iosPwa) }),
-    addEventListener: (type: string, fn: any) => {
+    addEventListener: (type: string, fn: (e: StorageEvent) => void) => {
       if (type === 'storage') storageListeners.add(fn);
     },
-    removeEventListener: (type: string, fn: any) => {
+    removeEventListener: (type: string, fn: (e: StorageEvent) => void) => {
       if (type === 'storage') storageListeners.delete(fn);
     },
     google: {
