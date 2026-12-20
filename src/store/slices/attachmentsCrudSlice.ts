@@ -26,12 +26,14 @@ import {
 import { fmt, getDict } from '../../i18n';
 import {
   isPendingQueuedAttachment,
+  isWorkspaceWriteLocked,
   runWorkspaceSharedUpload,
   storeRuntime,
 } from '../storeRuntime';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
+  isOnlineWithValidToken,
   setBrowserHash,
   type AppState,
   type ExecuteOptimisticMutationFn,
@@ -278,7 +280,16 @@ export function createAttachmentsCrudSlice(
         activeWorkspace.mode === 'google' &&
         (!canAttemptOnlineUpload() || !areTargetsConfirmedInBase(orderId, get().baseSnapshot, items))
       ) {
-        return toQueuedReturn(items);
+        const queuedOut = await toQueuedReturn(items);
+        if (
+          queuedOut.queuedCount > 0 &&
+          canAttemptOnlineUpload() &&
+          isOnlineWithValidToken() &&
+          !isWorkspaceWriteLocked(activeWorkspace.id)
+        ) {
+          void get().flushAndRevalidateWorkspace({ silent: true });
+        }
+        return queuedOut;
       }
 
       const wsId = activeWorkspace.id;
@@ -397,7 +408,9 @@ export function createAttachmentsCrudSlice(
           };
         });
       } catch (err) {
-        if (get().activeWorkspace?.id !== wsId) return emptyOut;
+        if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) {
+          return emptyOut;
+        }
         if (activeWorkspace.mode === 'google' && isMissingDriveScopeError(err)) {
           set({ missingDriveScope: true, sessionExpired: false });
           return toQueuedReturn(items);
@@ -426,7 +439,9 @@ export function createAttachmentsCrudSlice(
           })),
         };
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
+          set({ busyMessage: null });
+        }
       }
     },
 

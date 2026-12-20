@@ -341,7 +341,9 @@ export function createOrdersItemsCrudSlice(
           return imageUrl;
         });
       } catch (err) {
-        if (get().activeWorkspace?.id !== wsId) return null;
+        if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) {
+          return null;
+        }
         const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
         set({
           errorMessage: message,
@@ -350,7 +352,9 @@ export function createOrdersItemsCrudSlice(
         });
         return null;
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
+          set({ busyMessage: null });
+        }
       }
     },
 

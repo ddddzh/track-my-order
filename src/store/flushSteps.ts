@@ -469,7 +469,7 @@ export async function finalizeFlushStateAndNotices(params: {
     finalWs.canEdit &&
     isOnlineWithValidToken()
   ) {
-    void get().flushAndRevalidateWorkspace({ silent: true });
+    storeRuntime.pendingFollowUpSilentFlushWsIds.add(finalWs.id);
   }
 }
 

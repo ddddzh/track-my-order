@@ -23,6 +23,7 @@ import {
 } from '../lib/syncMerge';
 import { getDict } from '../i18n';
 import {
+  hasPendingWorkspaceWriteWaiters,
   materializePendingAttachmentRecords,
   runWorkspaceExclusive,
   storeRuntime,
@@ -247,6 +248,14 @@ async function runDirectOptimisticRemoteWrite<T>(params: {
       syncMeta: clearedMeta,
       lastSyncedAt: syncedAt,
     });
+    if (
+      remainingUnsynced > 0 &&
+      !hasPendingWorkspaceWriteWaiters(wsId) &&
+      confirmedWs.canEdit &&
+      isOnlineWithValidToken()
+    ) {
+      void get().flushAndRevalidateWorkspace({ silent: true });
+    }
   } catch (err) {
     if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) return;
     await handleDirectOptimisticRemoteError({
@@ -277,16 +286,25 @@ export function createOptimisticMutationExecutor(
     const prevSyncMeta = cloneSyncMeta(get().syncMeta);
     const hadPriorBacklog = hasUnsyncedChanges(effectiveBase, snapshot, prevSyncMeta);
 
+    const startEpoch = storeRuntime.syncEpoch;
     const memoryWs: WorkspaceDescriptor = { ...activeWorkspace, mode: 'memory' };
     let computed: Awaited<ReturnType<typeof params.computeLocal>>;
     try {
       computed = await params.computeLocal(memoryWs, snapshot);
     } catch (err) {
-      const { message } = handleErrorMessage(err);
-      set({ errorMessage: message, busyMessage: null });
+      if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === activeWorkspace.id) {
+        const { message } = handleErrorMessage(err);
+        set({ errorMessage: message, busyMessage: null });
+      }
       return null;
     }
-    if (get().activeWorkspace?.id !== activeWorkspace.id) return null;
+    if (
+      storeRuntime.syncEpoch !== startEpoch ||
+      get().activeWorkspace?.id !== activeWorkspace.id ||
+      !get().activeWorkspace?.canEdit
+    ) {
+      return null;
+    }
 
     if (activeWorkspace.mode !== 'google') {
       set({
@@ -373,7 +391,6 @@ export function createOptimisticMutationExecutor(
       return computed.result;
     }
 
-    const startEpoch = storeRuntime.syncEpoch;
     const wsId = nextWs.id;
     const remotePromise = runWorkspaceExclusive(wsId, () =>
       runDirectOptimisticRemoteWrite({
@@ -517,7 +534,7 @@ export function createCatalogMutationHelpers(
         return result;
       });
     } catch (err) {
-      if (get().activeWorkspace?.id === wsId) {
+      if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
         const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
         set({
           errorMessage: message,
@@ -527,7 +544,9 @@ export function createCatalogMutationHelpers(
       }
       return params.fallbackResult;
     } finally {
-      set({ busyMessage: null });
+      if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
+        set({ busyMessage: null });
+      }
     }
   };
 

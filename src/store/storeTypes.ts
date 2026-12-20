@@ -162,6 +162,7 @@ export interface AppState {
     workspaceId?: string,
     incomingRevision?: number,
   ) => Promise<void>;
+  applyCrossTabCacheCleared: () => void;
   signOut: () => void;
   refreshDiscoveredWorkspaces: (knownAppsFolder?: SavedApplicationsFolder | null) => Promise<void>;
   refreshApplicationsFolder: () => Promise<SavedApplicationsFolder | null>;

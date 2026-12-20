@@ -16,24 +16,17 @@ import {
   requestGoogleAccessToken,
 } from '../../lib/google/auth';
 import { getSavedApplicationsFolder } from '../../lib/google/config';
-import { createId, nowIso } from '../../lib/id';
+import { nowIso } from '../../lib/id';
 import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import {
   clearActiveBootCache,
   cloneSnapshot,
-  cloneSyncMeta,
   createEmptySyncMeta,
-  enqueuePendingAttachments,
   flushPendingCacheWrites,
-  listPendingAttachments,
   normalizeCacheAccountEmail,
   purgeWorkspaceCache,
   reconcilePendingAttachmentsForSnapshot,
-  removePendingAttachmentById,
-  type QueuedPendingAttachment,
-  type WorkspaceSyncMeta,
 } from '../../lib/snapshotCache';
-import { countUnsyncedChanges } from '../../lib/syncMerge';
 import {
   clearItemThumbnailMemoryCache,
   clearNegativeItemThumbnailCache,
@@ -53,10 +46,7 @@ import { revalidateGoogleWorkspaceFast } from '../../services/workspaceSyncServi
 import { fmt, getDict } from '../../i18n';
 import {
   bumpSyncEpoch,
-  extractPendingQueueId,
-  materializePendingAttachmentRecords,
   revokeAllPendingAttachmentRecordUrls,
-  revokePendingAttachmentBlobUrl,
   runWorkspaceExclusive,
   storeRuntime,
 } from '../storeRuntime';
@@ -70,6 +60,7 @@ import {
   type StoreGet,
   type StoreSet,
 } from '../storeTypes';
+import { createOfflineAttachmentQueueActions } from './offlineAttachmentQueueActions';
 
 function isolateWorkspaceOnAccountMismatch(
   set: StoreSet,
@@ -332,6 +323,16 @@ export function createWorkspaceSyncSlice(
       } else {
         await execPromise;
       }
+
+      if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
+        if (storeRuntime.pendingCrossTabCacheCheckWsIds.delete(wsId)) {
+          const emailHint = get().userProfile?.email || get().rememberedAccount?.email || '';
+          void get().applyCrossTabCacheUpdate(emailHint, wsId);
+        }
+        if (storeRuntime.pendingFollowUpSilentFlushWsIds.delete(wsId)) {
+          void get().flushAndRevalidateWorkspace({ silent: true });
+        }
+      }
     },
 
     discardLocalChangesAndLoadRemote: async () => {
@@ -488,111 +489,6 @@ export function createWorkspaceSyncSlice(
       });
     },
 
-    queueOfflineAttachments: async (orderId, items) => {
-      const { activeWorkspace, snapshot } = get();
-      if (!activeWorkspace || !snapshot || items.length === 0) return true;
-      const email = get().userProfile?.email || get().rememberedAccount?.email || 'offline@local';
-      const createdAt = nowIso();
-
-      try {
-        const queuedRecords: QueuedPendingAttachment[] = await Promise.all(
-          items.map(async (item) => {
-            const wasPrecompressed = Boolean(item.precompressedFile);
-            const sourceFile = item.precompressedFile ?? item.file;
-            const buffer = await sourceFile.arrayBuffer();
-            return {
-              queueId: item.clientDraftId || createId('att'),
-              accountEmail: email,
-              workspaceId: activeWorkspace.id,
-              orderId,
-              targetType: item.targetType,
-              targetId: item.targetId,
-              category: item.category,
-              notes: item.notes,
-              dateStr: item.dateStr,
-              fileName: sourceFile.name || 'attachment.webp',
-              mimeType: sourceFile.type || 'image/webp',
-              fileSize: buffer.byteLength,
-              buffer,
-              wasPrecompressed,
-              createdAt,
-            };
-          }),
-        );
-
-        const { totalForWorkspace } = await enqueuePendingAttachments(queuedRecords);
-        const allQueued = await listPendingAttachments(email, activeWorkspace.id);
-        const nextPendingRecords = materializePendingAttachmentRecords(
-          allQueued,
-          get().pendingAttachmentRecords,
-        );
-        const nextMeta: WorkspaceSyncMeta = {
-          ...cloneSyncMeta(get().syncMeta),
-          pendingAttachmentCount: totalForWorkspace,
-        };
-        const unsynced = countUnsyncedChanges(get().baseSnapshot, get().snapshot, nextMeta);
-        const missingScopeNow =
-          get().missingDriveScope || Boolean(getScopeInsufficientSession());
-        set({
-          pendingAttachmentRecords: nextPendingRecords,
-          syncMeta: nextMeta,
-          unsyncedCount: unsynced,
-          syncState:
-            get().syncState === 'permission_denied' ? 'permission_denied' : 'pending_push',
-          missingDriveScope: missingScopeNow,
-          sessionExpired:
-            !getCachedSession() && !missingScopeNow ? true : get().sessionExpired,
-          toastMessage: fmt(getDict().sync.queuedOfflineAttachments, { count: items.length }),
-          toastAction: null,
-        });
-        await persistCurrentBundleToCache({ syncMeta: nextMeta });
-        return true;
-      } catch (err) {
-        const { message } = handleErrorMessage(err);
-        set({ errorMessage: message });
-        return false;
-      }
-    },
-
-    deletePendingAttachment: async (queueIdOrAttachmentId) => {
-      const ws = get().activeWorkspace;
-      if (!ws) return false;
-      const rawQueueId = extractPendingQueueId(queueIdOrAttachmentId);
-      if (!rawQueueId) return false;
-
-      const email = get().userProfile?.email || get().rememberedAccount?.email || 'offline@local';
-      await removePendingAttachmentById(rawQueueId);
-      revokePendingAttachmentBlobUrl(rawQueueId);
-
-      const remaining = await listPendingAttachments(email, ws.id);
-      const nextPendingRecords = materializePendingAttachmentRecords(
-        remaining,
-        get().pendingAttachmentRecords,
-      );
-      const nextMeta: WorkspaceSyncMeta = {
-        ...cloneSyncMeta(get().syncMeta),
-        pendingAttachmentCount: remaining.length,
-      };
-      const unsynced = countUnsyncedChanges(get().baseSnapshot, get().snapshot, nextMeta);
-      const hasToken = Boolean(getCachedSession());
-
-      set({
-        pendingAttachmentRecords: nextPendingRecords,
-        syncMeta: nextMeta,
-        unsyncedCount: unsynced,
-        syncState:
-          get().syncState === 'permission_denied'
-            ? 'permission_denied'
-            : unsynced > 0
-              ? 'pending_push'
-              : hasToken
-                ? 'idle'
-                : 'cached_offline',
-        toastMessage: getDict().messages.deletedAttachment,
-        toastAction: null,
-      });
-      await persistCurrentBundleToCache({ syncMeta: nextMeta });
-      return true;
-    },
+    ...createOfflineAttachmentQueueActions(set, get, persistCurrentBundleToCache),
   };
 }

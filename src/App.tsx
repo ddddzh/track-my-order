@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
-import { isStaySignedInEnabled, subscribeAuthStorageChanges } from './lib/google/auth';
+import { subscribeAuthStorageChanges } from './lib/google/auth';
 import { syncDynamicWebAppManifest } from './lib/pwaManifest';
 import { readFrame0HydrationCandidate, subscribeCrossTabCacheChanges } from './lib/snapshotCache';
 import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
@@ -49,6 +49,7 @@ function useAppLifecycleEffects() {
     checkSessionStatus,
     syncAuthFromOtherTab,
     applyCrossTabCacheUpdate,
+    applyCrossTabCacheCleared,
   } = useAppStore();
 
   useEffect(() => {
@@ -67,16 +68,10 @@ function useAppLifecycleEffects() {
       if (event.kind === 'updated') {
         void applyCrossTabCacheUpdate(event.accountEmail, event.workspaceId, event.revision);
       } else if (event.kind === 'cleared') {
-        const nextStay = isStaySignedInEnabled();
-        if (useAppStore.getState().staySignedIn !== nextStay) {
-          useAppStore.setState({
-            staySignedIn: nextStay,
-            ...(nextStay ? {} : { rememberedAccount: null }),
-          });
-        }
+        applyCrossTabCacheCleared();
       }
     });
-  }, [applyCrossTabCacheUpdate]);
+  }, [applyCrossTabCacheCleared, applyCrossTabCacheUpdate]);
 
   useEffect(() => {
     let lastResumeCheckMs = 0;

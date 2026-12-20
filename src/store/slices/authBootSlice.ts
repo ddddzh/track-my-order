@@ -28,7 +28,6 @@ import {
 import { countUnsyncedChanges } from '../../lib/syncMerge';
 import { clearItemThumbnailMemoryCache } from '../../lib/thumbnailCache';
 import { resetAllViewSessionStates } from '../../lib/viewSessionState';
-import { loadRecentWorkspaces } from '../../services/workspaceService';
 import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
@@ -41,7 +40,7 @@ import {
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
-import { clearWorkspaceFolderCaches } from '../../services/workspaceService';
+import { clearWorkspaceFolderCaches, loadRecentWorkspaces } from '../../services/workspaceService';
 import { fmt, getDict } from '../../i18n';
 import {
   bumpSyncEpoch,
@@ -82,24 +81,16 @@ function createHydrateFromCacheHelper(
 ): HydrateFromCacheFn {
   return async (email, targetSheetId) => {
     if (!email || !targetSheetId) return false;
+    const startEpoch = storeRuntime.syncEpoch;
     const current = get();
-    if (
-      current.activeWorkspace?.id === targetSheetId &&
-      current.snapshot &&
-      !current.isHydratingCache
-    ) {
+    if (current.activeWorkspace?.id === targetSheetId && current.snapshot && !current.isHydratingCache) {
       const pendingAtts = await listPendingAttachments(email, targetSheetId);
       const live = get();
-      if (live.activeWorkspace?.id !== targetSheetId || !live.snapshot) return false;
-
-      const nextPendingRecords = materializePendingAttachmentRecords(
-        pendingAtts,
-        live.pendingAttachmentRecords,
-      );
-      const mergedMeta: WorkspaceSyncMeta = {
-        ...cloneSyncMeta(live.syncMeta),
-        pendingAttachmentCount: pendingAtts.length,
-      };
+      if (storeRuntime.syncEpoch !== startEpoch || live.activeWorkspace?.id !== targetSheetId || !live.snapshot) {
+        return false;
+      }
+      const nextPendingRecords = materializePendingAttachmentRecords(pendingAtts, live.pendingAttachmentRecords);
+      const mergedMeta: WorkspaceSyncMeta = { ...cloneSyncMeta(live.syncMeta), pendingAttachmentCount: pendingAtts.length };
       const unsynced = countUnsyncedChanges(live.baseSnapshot, live.snapshot, mergedMeta);
       const hasToken = Boolean(syncCachedSessionFromStorage());
       const nextSyncState: WorkspaceSyncState =
@@ -126,32 +117,17 @@ function createHydrateFromCacheHelper(
     }
 
     const cachedBundle = await loadWorkspaceCacheBundle(email, targetSheetId);
-    if (!cachedBundle) return false;
+    if (!cachedBundle || storeRuntime.syncEpoch !== startEpoch) return false;
     if (!get().staySignedIn && !cachedBundle.temporaryRedirectOnly) return false;
 
-    storeRuntime.lastAppliedCacheRevision = Math.max(
-      storeRuntime.lastAppliedCacheRevision,
-      cachedBundle.revision,
-    );
+    storeRuntime.lastAppliedCacheRevision = Math.max(storeRuntime.lastAppliedCacheRevision, cachedBundle.revision);
     const pendingAtts = await listPendingAttachments(email, targetSheetId);
-    const nextPendingRecords = materializePendingAttachmentRecords(
-      pendingAtts,
-      get().pendingAttachmentRecords,
-    );
-    const mergedMeta: WorkspaceSyncMeta = {
-      ...cachedBundle.syncMeta,
-      pendingAttachmentCount: pendingAtts.length,
-    };
-    const unsynced = countUnsyncedChanges(
-      cachedBundle.baseSnapshot,
-      cachedBundle.localSnapshot,
-      mergedMeta,
-    );
+    if (storeRuntime.syncEpoch !== startEpoch) return false;
+    const nextPendingRecords = materializePendingAttachmentRecords(pendingAtts, get().pendingAttachmentRecords);
+    const mergedMeta: WorkspaceSyncMeta = { ...cachedBundle.syncMeta, pendingAttachmentCount: pendingAtts.length };
+    const unsynced = countUnsyncedChanges(cachedBundle.baseSnapshot, cachedBundle.localSnapshot, mergedMeta);
     const hasToken = Boolean(syncCachedSessionFromStorage());
-    const linkParams = buildWorkspaceLinkParams(
-      cachedBundle.workspace,
-      cachedBundle.localSnapshot.meta,
-    );
+    const linkParams = buildWorkspaceLinkParams(cachedBundle.workspace, cachedBundle.localSnapshot.meta);
     if (get().staySignedIn) saveLastWorkspaceLink(linkParams, email);
     setBrowserHash(buildWorkspaceHash(linkParams));
     syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(cachedBundle.workspace));

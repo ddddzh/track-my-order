@@ -8,6 +8,7 @@ import {
   getScopeInsufficientSession,
   isDriveScopeMissing,
   isIosStandalonePwa,
+  isStaySignedInEnabled,
   setStaySignedInEnabled,
   signOutGoogle,
   syncCachedSessionFromStorage,
@@ -87,6 +88,8 @@ function buildSignedOutStatePatch(): Partial<AppState> {
     orderFocusTarget: null,
     activeShipmentId: null,
     activeReturnId: null,
+    busyMessage: null,
+    errorMessage: null,
   };
 }
 
@@ -310,6 +313,7 @@ export function createAuthCrossTabSlice(
   | 'checkSessionStatus'
   | 'syncAuthFromOtherTab'
   | 'applyCrossTabCacheUpdate'
+  | 'applyCrossTabCacheCleared'
   | 'signOut'
 > {
   return {
@@ -371,9 +375,13 @@ export function createAuthCrossTabSlice(
 
     applyCrossTabCacheUpdate: async (accountEmail, workspaceId, incomingRevision) => {
       const state = get();
-      if (!state.activeWorkspace || state.syncState === 'syncing') return;
+      if (!state.activeWorkspace) return;
       const targetWsId = state.activeWorkspace.id;
       if (workspaceId && targetWsId !== workspaceId) return;
+      if (state.syncState === 'syncing') {
+        storeRuntime.pendingCrossTabCacheCheckWsIds.add(targetWsId);
+        return;
+      }
       if (
         typeof incomingRevision === 'number' &&
         incomingRevision > 0 &&
@@ -399,9 +407,12 @@ export function createAuthCrossTabSlice(
       if (
         storeRuntime.syncEpoch !== startEpoch ||
         storeRuntime.localMutationSeq !== startMutSeq ||
-        get().activeWorkspace?.id !== targetWsId ||
-        get().syncState === 'syncing'
+        get().activeWorkspace?.id !== targetWsId
       ) {
+        return;
+      }
+      if (get().syncState === 'syncing') {
+        storeRuntime.pendingCrossTabCacheCheckWsIds.add(targetWsId);
         return;
       }
       storeRuntime.lastAppliedCacheRevision = bundle.revision;
@@ -414,6 +425,7 @@ export function createAuthCrossTabSlice(
       const nextBase = bundle.baseSnapshot;
       let nextSplitLineage = bundle.syncMeta.splitLineage;
       let nextPendingDriveOps = bundle.syncMeta.pendingDriveOps;
+      let didMergeLocalEdits = false;
 
       if (
         curLocal &&
@@ -425,6 +437,7 @@ export function createAuthCrossTabSlice(
           .mergedSnapshot;
         nextSplitLineage = { ...bundle.syncMeta.splitLineage, ...curMeta.splitLineage };
         nextPendingDriveOps = [...bundle.syncMeta.pendingDriveOps, ...curMeta.pendingDriveOps];
+        didMergeLocalEdits = !snapshotsEqual(nextLocal, bundle.localSnapshot);
       }
 
       const nextPendingRecords = materializePendingAttachmentRecords(
@@ -444,10 +457,22 @@ export function createAuthCrossTabSlice(
         snapshotsEqual(curBase, nextBase) &&
         pendingAtts.length === curMeta.pendingAttachmentCount
       ) {
+        if (didMergeLocalEdits) {
+          void persistCurrentBundleToCache({
+            workspace: bundle.workspace,
+            localSnapshot: nextLocal,
+            baseSnapshot: nextBase,
+            syncMeta: nextMeta,
+            lastSyncedAt: bundle.lastSyncedAt || get().lastSyncedAt,
+          });
+        }
         return;
       }
 
       const unsynced = countUnsyncedChanges(nextBase, nextLocal, nextMeta);
+      const isReadOnlyBlocked =
+        unsynced > 0 && (!bundle.workspace.canEdit || get().syncState === 'permission_denied');
+      const nextSyncedAt = bundle.lastSyncedAt || get().lastSyncedAt;
       set({
         activeWorkspace: bundle.workspace,
         ...buildSnapshotStatePatch(nextLocal),
@@ -455,9 +480,57 @@ export function createAuthCrossTabSlice(
         pendingAttachmentRecords: nextPendingRecords,
         syncMeta: nextMeta,
         unsyncedCount: unsynced,
-        lastSyncedAt: bundle.lastSyncedAt || get().lastSyncedAt,
-        syncState:
-          unsynced > 0 ? 'pending_push' : getCachedSession() ? 'idle' : 'cached_offline',
+        lastSyncedAt: nextSyncedAt,
+        syncState: isReadOnlyBlocked
+          ? 'permission_denied'
+          : unsynced > 0
+            ? 'pending_push'
+            : getCachedSession()
+              ? 'idle'
+              : 'cached_offline',
+      });
+      if (didMergeLocalEdits) {
+        void persistCurrentBundleToCache({
+          workspace: bundle.workspace,
+          localSnapshot: nextLocal,
+          baseSnapshot: nextBase,
+          syncMeta: nextMeta,
+          lastSyncedAt: nextSyncedAt,
+        });
+      }
+    },
+
+    applyCrossTabCacheCleared: () => {
+      const nextStay = isStaySignedInEnabled();
+      const state = get();
+      revokeAllPendingAttachmentRecordUrls(state.pendingAttachmentRecords);
+      const clearedMeta: WorkspaceSyncMeta = {
+        ...cloneSyncMeta(state.syncMeta),
+        pendingAttachmentCount: 0,
+      };
+      const nextUnsynced = state.activeWorkspace
+        ? countUnsyncedChanges(state.baseSnapshot, state.snapshot, clearedMeta)
+        : 0;
+      const curSyncState = state.syncState;
+      const nextSyncState: WorkspaceSyncState = !state.activeWorkspace
+        ? 'idle'
+        : curSyncState === 'permission_denied' || curSyncState === 'syncing'
+          ? curSyncState
+          : nextUnsynced > 0
+            ? 'pending_push'
+            : getCachedSession()
+              ? 'idle'
+              : 'cached_offline';
+      set({
+        staySignedIn: nextStay,
+        ...(nextStay ? {} : { rememberedAccount: null }),
+        pendingAttachmentRecords: [],
+        syncMeta: clearedMeta,
+        unsyncedCount: nextUnsynced,
+        syncState: nextSyncState,
+        recentWorkspaces: nextStay
+          ? state.recentWorkspaces
+          : [],
       });
     },
 

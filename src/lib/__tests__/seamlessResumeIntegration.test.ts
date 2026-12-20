@@ -1586,4 +1586,288 @@ describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way backgro
       useAppStore.getState().snapshot?.orders.find((o) => o.order_id === ord0.order_id)?.notes,
     ).toBe('CleanFinalNote');
   });
+
+  it('automatically chains a follow-up silent flush when attachments are queued during an in-flight optimistic addOrder or mid-flush', async () => {
+    const seed = createSeedDemoDatabase();
+    localStorage.setItem(
+      'ordervault.google.token.v1',
+      JSON.stringify({
+        accessToken: 'tok_chain_1',
+        expiresAt: Date.now() + 3_600_000,
+        profile: { email: 'alice@gmail.com', name: 'Alice' },
+      }),
+    );
+
+    const remotePayload = snapshotToBatchGetPayload(seed);
+    const tabIndex = new Map<string, number>(ALL_SHEET_TABS.map((t, idx) => [t, idx]));
+    let releaseOrderAppend!: () => void;
+    const orderAppendGate = new Promise<void>((r) => {
+      releaseOrderAppend = r;
+    });
+    let multipartUploads = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = String(input);
+      const url = decodeURIComponent(rawUrl);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/drive/v3/files/sheet_pwa_1') && method === 'GET') {
+        return jsonResponse({
+          id: 'sheet_pwa_1',
+          name: 'Personal Tracker (DB)',
+          mimeType: 'application/vnd.google-apps.spreadsheet',
+          trashed: false,
+          parents: ['fld_ded_root'],
+          ownedByMe: true,
+          capabilities: { canEdit: true, canRename: true, canTrash: true, canShare: true },
+        });
+      }
+      if (url.includes('/drive/v3/files/fld_') && method === 'GET') {
+        return jsonResponse({
+          id: 'fld_ded_root',
+          name: 'Personal Tracker',
+          mimeType: 'application/vnd.google-apps.folder',
+          trashed: false,
+        });
+      }
+      if (method === 'GET' && url.includes('!1:1')) {
+        const match = url.match(/\/values\/([^!]+)/);
+        const tab = (match?.[1] ?? 'Orders') as keyof typeof SHEET_HEADERS;
+        return jsonResponse({ values: [[...(SHEET_HEADERS[tab] ?? SHEET_HEADERS.Orders)]] });
+      }
+      if (method === 'GET' && url.includes('!A:A')) {
+        return jsonResponse({
+          valueRanges: [
+            { values: [[...SHEET_HEADERS.Orders]] },
+            { values: remotePayload.valueRanges[tabIndex.get('Orders')!].values.map((r) => [r[0]]) },
+          ],
+        });
+      }
+      if (method === 'GET' && url.includes('/values:batchGet')) {
+        return jsonResponse(remotePayload);
+      }
+      if (method === 'GET' && url.includes('/drive/v3/files?')) {
+        return jsonResponse({ files: [] });
+      }
+      if (method === 'POST' && url.includes('/upload/drive/v3/files')) {
+        multipartUploads += 1;
+        return jsonResponse({
+          id: `drv_chained_${multipartUploads}`,
+          name: `01_order-screenshot.webp`,
+          mimeType: 'image/webp',
+          size: '4',
+          webViewLink: 'https://drive.google.com/file/d/drv_chained/view',
+        });
+      }
+      if (method === 'POST' && url.includes('/drive/v3/files?')) {
+        return jsonResponse({ id: 'fld_chained_order', name: '2026-12-20_nike_NK-999' });
+      }
+      if (method === 'POST' && rawUrl.includes(':append')) {
+        const match = url.match(/\/values\/([^!:]+)/);
+        const tabName = match?.[1] ?? 'unknown';
+        if (tabName === 'Orders') {
+          await orderAppendGate;
+        }
+        const idx = tabIndex.get(tabName);
+        if (idx !== undefined && init?.body) {
+          const parsedBody = JSON.parse(String(init.body)) as { values?: unknown[][] };
+          if (parsedBody.values) {
+            remotePayload.valueRanges[idx].values.push(...parsedBody.values);
+          }
+        }
+        return jsonResponse({ updates: { updatedRows: 1 } });
+      }
+      if (method === 'POST' && url.includes('/values:batchUpdate')) {
+        return jsonResponse({ totalUpdatedCells: 2 });
+      }
+      return jsonResponse({});
+    }) as unknown as typeof fetch;
+
+    useAppStore.setState({
+      isAuthenticated: true,
+      sessionExpired: false,
+      userProfile: { email: 'alice@gmail.com', name: 'Alice' },
+      activeWorkspace: GOOGLE_WS,
+      baseSnapshot: seed,
+      snapshot: seed,
+      syncMeta: createEmptySyncMeta(),
+      unsyncedCount: 0,
+      syncState: 'idle',
+    });
+
+    // 1) Optimistic addOrder fires (remote Sheets append is paused on orderAppendGate)
+    const createdOrderId = await useAppStore.getState().addOrder(
+      {
+        merchant: 'Nike',
+        order_number: 'NK-999',
+        order_date: '2026-12-20',
+        total_amount: 160,
+        card: 'Chase Sapphire',
+        items: [{ name: 'Pegasus 41', quantity: 1, unit_price: 160 }],
+      },
+      { awaitRemotePersist: false },
+    );
+    expect(createdOrderId).toBeTruthy();
+
+    // 2) While addOrder remote write is still in-flight (not yet in baseSnapshot), queue an attachment for it
+    const screenshot = makeFakeFile('nike.webp', 'image/webp', new Uint8Array([9, 8, 7, 6]));
+    const queued = await useAppStore.getState().queueOfflineAttachments(createdOrderId!, [
+      {
+        clientDraftId: 'draft_nike_1',
+        file: screenshot,
+        precompressedFile: screenshot,
+        targetType: 'order',
+        targetId: createdOrderId!,
+        category: 'order_screenshot',
+      },
+    ]);
+    expect(queued).toBe(true);
+    expect(useAppStore.getState().pendingAttachmentRecords).toHaveLength(1);
+
+    // 3) Release orderAppendGate -> direct write finishes and MUST automatically trigger follow-up silent flush!
+    releaseOrderAppend();
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (useAppStore.getState().unsyncedCount === 0 && useAppStore.getState().syncState === 'idle') {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    expect(multipartUploads).toBe(1);
+    expect(useAppStore.getState().pendingAttachmentRecords).toHaveLength(0);
+    expect(useAppStore.getState().unsyncedCount).toBe(0);
+    expect(useAppStore.getState().syncState).toBe('idle');
+  });
+
+  it('persists 3-way merged cross-tab cache updates, clears in-memory pending attachments on cross-tab cache clear, and cancels mid-flight actions on signOut', async () => {
+    const seed = createSeedDemoDatabase();
+    const localDirty: DatabaseSnapshot = {
+      ...seed,
+      orders: seed.orders.map((o, idx) => (idx === 0 ? { ...o, notes: 'Tab A local edit' } : o)),
+    };
+    const tabBRemote: DatabaseSnapshot = {
+      ...seed,
+      orders: [
+        {
+          ...seed.orders[0],
+          order_id: 'ord_from_tab_b',
+          merchant: 'Apple',
+          order_number: 'APL-100',
+          notes: 'Synced in Tab B',
+        },
+        ...seed.orders,
+      ],
+    };
+
+    useAppStore.setState({
+      isAuthenticated: true,
+      staySignedIn: true,
+      userProfile: { email: 'alice@gmail.com', name: 'Alice' },
+      activeWorkspace: GOOGLE_WS,
+      baseSnapshot: seed,
+      snapshot: localDirty,
+      pendingAttachmentRecords: [
+        {
+          attachment_id: 'pending:q_cross_1',
+          order_id: seed.orders[0].order_id,
+          target_type: 'order',
+          target_id: seed.orders[0].order_id,
+          category: 'return_qr',
+          file_name: 'qr.webp',
+          mime_type: 'image/webp',
+          file_size: 4,
+          drive_file_id: 'pending_blob:q_cross_1',
+          web_view_link: '',
+          uploaded_by: 'alice@gmail.com',
+          created_at: '2026-12-20T00:00:00.000Z',
+          notes: '',
+        },
+      ],
+      syncMeta: { ...createEmptySyncMeta(), pendingAttachmentCount: 1 },
+      unsyncedCount: 2,
+      syncState: 'pending_push',
+    });
+
+    // Tab B writes revision 50 containing ord_from_tab_b
+    await saveWorkspaceCacheBundle(
+      {
+        version: 1,
+        accountEmail: 'alice@gmail.com',
+        workspace: GOOGLE_WS,
+        baseSnapshot: tabBRemote,
+        localSnapshot: tabBRemote,
+        syncMeta: createEmptySyncMeta(),
+        lastSyncedAt: '2026-12-20T02:00:00.000Z',
+        revision: 50,
+      },
+      { isClean: true, hasUnsyncedChanges: false, staySignedIn: true },
+    );
+
+    await useAppStore.getState().applyCrossTabCacheUpdate('alice@gmail.com', GOOGLE_WS.id, 50);
+    await flushPendingCacheWrites();
+
+    // Both Tab A's local edit AND Tab B's remote order are present in memory AND persisted back to L2 cache!
+    const persistedAfterMerge = await loadWorkspaceCacheBundle('alice@gmail.com', GOOGLE_WS.id);
+    expect(
+      persistedAfterMerge?.localSnapshot.orders.some((o) => o.order_id === 'ord_from_tab_b'),
+    ).toBe(true);
+    expect(
+      persistedAfterMerge?.localSnapshot.orders.find((o) => o.order_id === seed.orders[0].order_id)
+        ?.notes,
+    ).toBe('Tab A local edit');
+
+    // Cross-tab cache cleared event revokes pendingAttachmentRecords in memory
+    useAppStore.setState({
+      pendingAttachmentRecords: [
+        {
+          attachment_id: 'pending:q_cross_2',
+          order_id: seed.orders[0].order_id,
+          target_type: 'order',
+          target_id: seed.orders[0].order_id,
+          category: 'return_qr',
+          file_name: 'qr2.webp',
+          mime_type: 'image/webp',
+          file_size: 4,
+          drive_file_id: 'pending_blob:q_cross_2',
+          web_view_link: '',
+          uploaded_by: 'alice@gmail.com',
+          created_at: '2026-12-20T00:00:00.000Z',
+          notes: '',
+        },
+      ],
+      syncMeta: { ...createEmptySyncMeta(), pendingAttachmentCount: 1 },
+    });
+    useAppStore.getState().applyCrossTabCacheCleared();
+    expect(useAppStore.getState().pendingAttachmentRecords).toEqual([]);
+    expect(useAppStore.getState().syncMeta.pendingAttachmentCount).toBe(0);
+
+    // Mid-flight workspace lifecycle action cancelled when signOut bumps syncEpoch
+    localStorage.setItem(
+      'ordervault.google.token.v1',
+      JSON.stringify({
+        accessToken: 'tok_rename',
+        expiresAt: Date.now() + 3_600_000,
+        profile: { email: 'alice@gmail.com', name: 'Alice' },
+      }),
+    );
+    let releaseRenameFetch!: () => void;
+    const renameFetchGate = new Promise<void>((r) => {
+      releaseRenameFetch = r;
+    });
+    globalThis.fetch = vi.fn(async () => {
+      await renameFetchGate;
+      return jsonResponse({ id: 'fld_ded_root', name: 'Renamed After SignOut' });
+    }) as unknown as typeof fetch;
+
+    const renamePromise = useAppStore.getState().renameWorkspace(GOOGLE_WS, 'Renamed After SignOut');
+    await Promise.resolve();
+    useAppStore.getState().signOut();
+    releaseRenameFetch();
+    const renameResult = await renamePromise;
+
+    expect(renameResult).toBe(false);
+    expect(useAppStore.getState().isAuthenticated).toBe(false);
+    expect(useAppStore.getState().activeWorkspace).toBeNull();
+    expect(useAppStore.getState().busyMessage).toBeNull();
+  });
 });

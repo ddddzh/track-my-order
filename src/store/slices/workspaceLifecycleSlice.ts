@@ -35,7 +35,11 @@ import {
   type CellPatchById,
 } from '../../services/workspaceSyncService';
 import { fmt, getDict } from '../../i18n';
-import { bumpSyncEpoch, revokeAllPendingAttachmentRecordUrls } from '../storeRuntime';
+import {
+  bumpSyncEpoch,
+  revokeAllPendingAttachmentRecordUrls,
+  storeRuntime,
+} from '../storeRuntime';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
@@ -67,9 +71,11 @@ export function createWorkspaceLifecycleSlice(
     renameWorkspace: async (ws, newName) => {
       const clean = newName.trim();
       if (!clean) return false;
+      const startEpoch = storeRuntime.syncEpoch;
       set({ busyMessage: getDict().messages.renamingDb, errorMessage: null });
       try {
         const updated = await renameGoogleWorkspace(ws, clean);
+        if (storeRuntime.syncEpoch !== startEpoch) return false;
         const isCurrent = get().activeWorkspace?.id === ws.id;
         if (isCurrent) {
           const nextLink = buildWorkspaceLinkParams(updated, get().snapshot?.meta);
@@ -93,25 +99,32 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+          set({
+            errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+            sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+          });
+        }
         return false;
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          set({ busyMessage: null });
+        }
       }
     },
 
     moveWorkspaceToApplications: async (ws) => {
+      const startEpoch = storeRuntime.syncEpoch;
       set({ busyMessage: getDict().messages.movingDb, errorMessage: null });
       try {
         const email = get().userProfile?.email;
         const apps = await ensureGoogleApplicationsFolder(email);
+        if (storeRuntime.syncEpoch !== startEpoch) return false;
         const target = { id: apps.id, name: apps.name };
         const updated = await moveGoogleWorkspace(ws, target);
+        if (storeRuntime.syncEpoch !== startEpoch) return false;
         const isCurrent = get().activeWorkspace?.id === ws.id;
         set({
           applicationsFolder: target,
@@ -130,23 +143,28 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+          set({
+            errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+            sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+          });
+        }
         return false;
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          set({ busyMessage: null });
+        }
       }
     },
 
     moveWorkspaceToPickedFolder: async (ws) => {
+      const startEpoch = storeRuntime.syncEpoch;
       set({ busyMessage: getDict().messages.pickingFolder, errorMessage: null });
       try {
         const picked = await pickDriveFolder();
-        if (!picked) return false;
+        if (!picked || storeRuntime.syncEpoch !== startEpoch) return false;
         if (ws.rootFolderId && picked.id === ws.rootFolderId) {
           set({ errorMessage: getDict().manageModal.moveCircularError });
           return false;
@@ -161,6 +179,7 @@ export function createWorkspaceLifecycleSlice(
         set({ busyMessage: getDict().messages.movingDb });
         const target = { id: picked.id, name: picked.name };
         const updated = await moveGoogleWorkspace(ws, target);
+        if (storeRuntime.syncEpoch !== startEpoch) return false;
         const isCurrent = get().activeWorkspace?.id === ws.id;
         set({
           activeWorkspace: isCurrent ? updated : get().activeWorkspace,
@@ -178,28 +197,36 @@ export function createWorkspaceLifecycleSlice(
         }
         return true;
       } catch (err) {
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+          set({
+            errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+            sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+          });
+        }
         return false;
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === startEpoch) {
+          set({ busyMessage: null });
+        }
       }
     },
 
     trashWorkspace: async (ws) => {
+      let activeEpoch = storeRuntime.syncEpoch;
       set({ busyMessage: getDict().messages.trashingDb, errorMessage: null });
       try {
         await trashGoogleWorkspace(ws);
+        if (storeRuntime.syncEpoch !== activeEpoch) return false;
         const email = get().userProfile?.email || get().rememberedAccount?.email;
         const isCurrent = get().activeWorkspace?.id === ws.id;
         await purgeWorkspaceCache(email, ws.id);
+        if (storeRuntime.syncEpoch !== activeEpoch) return false;
         resetAllViewSessionStates(ws.id);
         if (isCurrent) {
           bumpSyncEpoch();
+          activeEpoch = storeRuntime.syncEpoch;
           revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
           clearAllAttachmentPreviewCaches();
           clearWorkspaceFolderCaches(ws.id);
@@ -237,15 +264,19 @@ export function createWorkspaceLifecycleSlice(
         });
         return true;
       } catch (err) {
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
+        if (storeRuntime.syncEpoch === activeEpoch) {
+          const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+          set({
+            errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+            sessionExpired: isSessionExpired,
+            ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+          });
+        }
         return false;
       } finally {
-        set({ busyMessage: null });
+        if (storeRuntime.syncEpoch === activeEpoch) {
+          set({ busyMessage: null });
+        }
       }
     },
 
