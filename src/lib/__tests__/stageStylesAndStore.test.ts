@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resetAppStoreForTests } from './testCleanupHelpers';
 import type { DatabaseSnapshot } from '../../types/domain';
 import { createSeedDemoDatabase } from '../demoData';
 import { createMemoryWorkspaceDescriptor } from '../../services/workspaceService';
@@ -94,6 +95,10 @@ describe('stageStyles.ts unified Groups 1–5 palette (single source of truth)',
 describe('useAppStore Schema 2.0 Entities CRUD, Delete Guard, *WithEntities sync & tab redirect', () => {
   beforeEach(() => {
     setupMemoryStore();
+  });
+
+  afterEach(() => {
+    resetAppStoreForTests();
   });
 
   it('safely redirects legacy "refunds" tab to "inbox" while keeping other tabs intact', () => {

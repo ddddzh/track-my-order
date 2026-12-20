@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
+import {
   canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
   getActiveAccountEmailHint,
@@ -190,10 +194,7 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
 }
 
 describe('Google OAuth Option A persistence & silent reconnect', () => {
-  const origLocal = globalThis.localStorage;
-  const origSession = globalThis.sessionStorage;
-  const origWindow = globalThis.window;
-  const origNavigator = globalThis.navigator;
+  const savedGlobals = saveGlobalDescriptors(['localStorage', 'sessionStorage', 'window', 'navigator']);
   const origFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -211,10 +212,7 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     resetAuthStateForTests();
-    Object.defineProperty(globalThis, 'localStorage', { value: origLocal, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'sessionStorage', { value: origSession, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true, writable: true });
+    restoreGlobalDescriptors(savedGlobals);
     globalThis.fetch = origFetch;
   });
 

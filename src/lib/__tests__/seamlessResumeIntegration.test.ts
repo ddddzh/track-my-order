@@ -1,6 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
 
 vi.mock('zustand', async () => {
   const actual = await vi.importActual<typeof import('zustand')>('zustand');
@@ -18,6 +22,7 @@ vi.mock('zustand', async () => {
 });
 
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../../types/domain';
+import { resetAppStoreForTests } from './testCleanupHelpers';
 import App from '../../App';
 import { createSeedDemoDatabase } from '../demoData';
 import { getValidAccessToken, invalidateCachedToken, resetAuthStateForTests } from '../google/auth';
@@ -122,10 +127,7 @@ const GOOGLE_WS: WorkspaceDescriptor = {
 };
 
 describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way background flush', () => {
-  const origLocal = globalThis.localStorage;
-  const origSession = globalThis.sessionStorage;
-  const origWindow = globalThis.window;
-  const origNavigator = globalThis.navigator;
+  const savedGlobals = saveGlobalDescriptors(['localStorage', 'sessionStorage', 'window', 'navigator']);
   const origFetch = globalThis.fetch;
 
   let assignedUrls: string[] = [];
@@ -218,13 +220,11 @@ describe('Seamless PWA resume, 1-RTT revalidation, offline queue & 3-way backgro
   });
 
   afterEach(() => {
+    resetAppStoreForTests();
     vi.unstubAllEnvs();
     resetAuthStateForTests();
     resetSnapshotCacheForTests();
-    Object.defineProperty(globalThis, 'localStorage', { value: origLocal, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'sessionStorage', { value: origSession, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true, writable: true });
+    restoreGlobalDescriptors(savedGlobals);
     globalThis.fetch = origFetch;
   });
 

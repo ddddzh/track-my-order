@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../../types/domain';
 import { createSeedDemoDatabase } from '../demoData';
 import { isPendingAccountSwitchRedirect, resetAuthStateForTests } from '../google/auth';
@@ -70,9 +74,7 @@ const TEST_WS: WorkspaceDescriptor = {
 };
 
 describe('snapshotCache dual-tier L1/L2 persistence, quota safety, and pending attachments', () => {
-  const origLocalStorage = globalThis.localStorage;
-  const origWindow = globalThis.window;
-  const origDocument = globalThis.document;
+  const savedGlobals = saveGlobalDescriptors(['localStorage', 'window', 'document']);
 
   beforeEach(() => {
     Object.defineProperty(globalThis, 'localStorage', {
@@ -87,21 +89,7 @@ describe('snapshotCache dual-tier L1/L2 persistence, quota safety, and pending a
   afterEach(() => {
     resetSnapshotCacheForTests();
     resetAuthStateForTests();
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: origLocalStorage,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'window', {
-      value: origWindow,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'document', {
-      value: origDocument,
-      configurable: true,
-      writable: true,
-    });
+    restoreGlobalDescriptors(savedGlobals);
   });
 
   it('hydrates L1 synchronously at Frame 0, deduplicates clean JSON to single snapshot copy, and isolates accounts', async () => {

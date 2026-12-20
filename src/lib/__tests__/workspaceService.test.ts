@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
+import {
   createMemoryWorkspaceDescriptor,
   loadRecentWorkspaces,
   persistCreateEntity,
@@ -285,14 +289,10 @@ describe('workspaceService Split-on-Demand & metadata persistence', () => {
 });
 
 describe('workspaceService recent workspaces, access errors & memory descriptor', () => {
-  const originalLocalStorage = globalThis.localStorage;
+  const savedStorageGlobals = saveGlobalDescriptors(['localStorage']);
 
   afterEach(() => {
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: originalLocalStorage,
-      configurable: true,
-      writable: true,
-    });
+    restoreGlobalDescriptors(savedStorageGlobals);
   });
 
   it('includes imagesFolderId in createMemoryWorkspaceDescriptor', () => {

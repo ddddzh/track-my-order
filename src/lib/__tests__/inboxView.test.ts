@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -796,12 +796,20 @@ describe('InboxView: Top Bar, 6 C3 Sections (A3 Headers), Empty 0 Skeletons & R3
     // Zero nested native <button> across the entire rendered Inbox
     expect(hasNestedNativeButton(html)).toBe(false);
 
-    // Source-level sanity: InboxView uses InteractiveRow and does NOT import legacy formatUsd/ReturnStatusBadge/ReturnWindowBadge
-    const source = readFileSync(resolve(REPO_ROOT, 'src/components/views/InboxView.tsx'), 'utf8');
-    expect(source).not.toContain('ReturnStatusBadge');
-    expect(source).not.toContain('ReturnWindowBadge');
-    expect(source).not.toContain('summarizeScopedItems');
-    expect(source).not.toContain('formatUsd');
+    // Source-level sanity across InboxView and all extracted inbox/* child modules
+    const inboxFiles = [
+      resolve(REPO_ROOT, 'src/components/views/InboxView.tsx'),
+      ...readdirSync(resolve(REPO_ROOT, 'src/components/views/inbox'))
+        .filter((f) => /\.(ts|tsx)$/.test(f))
+        .map((f) => resolve(REPO_ROOT, 'src/components/views/inbox', f)),
+    ];
+    for (const filePath of inboxFiles) {
+      const source = readFileSync(filePath, 'utf8');
+      expect(source).not.toContain('ReturnStatusBadge');
+      expect(source).not.toContain('ReturnWindowBadge');
+      expect(source).not.toContain('summarizeScopedItems');
+      expect(source).not.toContain('formatUsd');
+    }
 
     // Canonical merchant titles (auto-generated) & custom title preserved verbatim
     expect(html).toContain('Nike Official');

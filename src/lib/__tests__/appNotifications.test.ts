@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetAppStoreForTests } from './testCleanupHelpers';
 import { createSeedDemoDatabase } from '../demoData';
 import { createEmptySyncMeta } from '../snapshotCache';
 import { createMemoryWorkspaceDescriptor } from '../../services/workspaceService';
@@ -347,6 +348,10 @@ describe('useNotificationMotion pure countdown, swipe gesture, and presence stat
 describe('useAppStore toastSeq increment & silent background sync non-retrigger guarantees', () => {
   beforeEach(() => {
     setupMemoryStore();
+  });
+
+  afterEach(() => {
+    resetAppStoreForTests();
   });
 
   it('increments toastSeq on every consecutive write of identical toastMessage and never on clearToast or unrelated updates', async () => {

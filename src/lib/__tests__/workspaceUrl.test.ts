@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
+import {
   buildPermissionRequestMessage,
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
@@ -329,20 +333,10 @@ describe('H1 safe sharing & deep-link scope (dedicated folder vs flat legacy She
 });
 
 describe('pending workspace link storage across OAuth (TTL & storage scoping)', () => {
-  const originalSessionStorage = globalThis.sessionStorage;
-  const originalLocalStorage = globalThis.localStorage;
+  const savedStorageGlobals = saveGlobalDescriptors(['sessionStorage', 'localStorage']);
 
   afterEach(() => {
-    Object.defineProperty(globalThis, 'sessionStorage', {
-      value: originalSessionStorage,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: originalLocalStorage,
-      configurable: true,
-      writable: true,
-    });
+    restoreGlobalDescriptors(savedStorageGlobals);
   });
 
   it('writes only to sessionStorage by default, mirrors to localStorage for redirects, and enforces TTL', () => {
@@ -595,27 +589,28 @@ describe('share, permission request, and README message builders', () => {
       'https://docs.google.com/spreadsheets/d/sht_456/edit',
     );
 
-    const origWindow = globalThis.window;
-    const origNavigator = globalThis.navigator;
+    const savedIosGlobals = saveGlobalDescriptors(['window', 'navigator']);
     try {
       Object.defineProperty(globalThis, 'window', {
         value: { matchMedia: () => ({ matches: true }) },
         configurable: true,
+        writable: true,
       });
       Object.defineProperty(globalThis, 'navigator', {
         value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5 },
         configurable: true,
+        writable: true,
       });
       expect(isIosStandalonePwa()).toBe(true);
 
       Object.defineProperty(globalThis, 'window', {
         value: { matchMedia: () => ({ matches: false }) },
         configurable: true,
+        writable: true,
       });
       expect(isIosStandalonePwa()).toBe(false);
     } finally {
-      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
-      Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
+      restoreGlobalDescriptors(savedIosGlobals);
     }
   });
 });
