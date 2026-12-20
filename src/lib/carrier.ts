@@ -15,36 +15,84 @@ export function cleanPlaceholder(value: string | null | undefined): string {
   return trimmed;
 }
 
+function parseHttpUrl(candidate: string): URL | null {
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hostMatchesDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+/**
+ * Strips dangerous explicit URI schemes (`javascript:`, `data:`, `vbscript:`, `file:`, etc.)
+ * from raw Google Sheet `tracking_url` cells while preserving valid `http(s)://` URLs and
+ * bare carrier hostnames (`fedex.com/...`).
+ */
+export function sanitizeTrackingUrlCell(rawUrl: string | null | undefined): string {
+  const trimmed = (rawUrl ?? '').trim();
+  if (!trimmed) return '';
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return '';
+    }
+    return parseHttpUrl(trimmed) ? trimmed : '';
+  }
+  return trimmed;
+}
+
 /**
  * Normalizes a tracking URL so bare hostnames like "fedex.com/fedextrack/..."
- * never resolve as broken relative links on GitHub Pages.
+ * resolve cleanly over `https://` while strictly rejecting `javascript:`, `data:`,
+ * or any non-`http(s)` URI scheme.
  */
 export function normalizeTrackingUrl(rawUrl: string | null | undefined): string {
   const cleaned = cleanPlaceholder(rawUrl);
   if (!cleaned) return '';
   if (/^https?:\/\//i.test(cleaned)) {
-    return cleaned;
+    return parseHttpUrl(cleaned) ? cleaned : '';
   }
   if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(cleaned)) {
-    return `https://${cleaned}`;
+    const withHttps = `https://${cleaned}`;
+    return parseHttpUrl(withHttps) ? withHttps : '';
   }
-  return cleaned;
+  return '';
 }
+
+const CARRIER_DOMAINS: ReadonlyArray<readonly [string, string]> = [
+  ['dhlglobalmail.com', 'DHL'],
+  ['dhl.com', 'DHL'],
+  ['usps.com', 'USPS'],
+  ['fedex.com', 'FedEx'],
+  ['ups.com', 'UPS'],
+  ['ontrac.com', 'OnTrac'],
+  ['lasership.com', 'LaserShip'],
+];
 
 /**
  * Offline client-side carrier detection (zero network requests to carrier sites).
  */
 export function detectCarrier(trackingNumber: string, trackingUrl?: string): string {
-  const normalizedUrl = normalizeTrackingUrl(trackingUrl).toLowerCase();
+  const normalizedUrl = normalizeTrackingUrl(trackingUrl);
   if (normalizedUrl) {
-    if (normalizedUrl.includes('dhlglobalmail.com') || normalizedUrl.includes('dhl.com')) {
-      return 'DHL';
+    const parsed = parseHttpUrl(normalizedUrl);
+    if (parsed) {
+      const host = parsed.hostname.toLowerCase();
+      for (const [domain, carrierName] of CARRIER_DOMAINS) {
+        if (hostMatchesDomain(host, domain)) {
+          return carrierName;
+        }
+      }
     }
-    if (normalizedUrl.includes('usps.com')) return 'USPS';
-    if (normalizedUrl.includes('fedex.com')) return 'FedEx';
-    if (normalizedUrl.includes('ups.com')) return 'UPS';
-    if (normalizedUrl.includes('ontrac.com')) return 'OnTrac';
-    if (normalizedUrl.includes('lasership.com')) return 'LaserShip';
   }
 
   const num = cleanPlaceholder(trackingNumber).replace(/\s+/g, '');

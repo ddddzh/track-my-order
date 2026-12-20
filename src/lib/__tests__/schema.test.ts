@@ -403,4 +403,25 @@ describe('Google Sheets Schema v2.0 & RAW serialization', () => {
     const candidates = getEntityCandidates(seed, 'merchant');
     expect(candidates.find((c) => c.entity_id === 'ent_mer_demo_nike')?.usageCount).toBe(1);
   });
+
+  it('strips malicious javascript: and data: tracking_url values from Shipments and Returns tabs', () => {
+    const seed = createSeedDemoDatabase();
+    const evilShipment = {
+      ...seed.shipments[0],
+      shipment_id: 'shp_xss_1',
+      tracking_url: 'javascript:alert(document.domain)',
+    };
+    const evilReturn = {
+      ...seed.returns[0],
+      return_id: 'ret_xss_1',
+      tracking_url: 'data:text/html,<script>alert(1)</script>',
+    };
+    const { snapshot } = parseFullDatabaseRanges({
+      _Meta: serializeMetaToRows(seed.meta),
+      Shipments: [[...SHEET_HEADERS.Shipments], serializeShipmentRow(evilShipment)],
+      Returns: [[...SHEET_HEADERS.Returns], serializeReturnRow(evilReturn)],
+    });
+    expect(snapshot.shipments[0].tracking_url).toBe('');
+    expect(snapshot.returns[0].tracking_url).toBe('');
+  });
 });

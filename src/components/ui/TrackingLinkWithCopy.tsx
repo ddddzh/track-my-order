@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
+import { sanitizeExternalHttpUrl } from '../../lib/attachmentPreview';
 import { resolveTracking } from '../../lib/carrier';
 import { useI18n } from '../../i18n';
 
@@ -159,13 +160,15 @@ export function TrackingLinkWithCopy({
     ? 'min-w-0 truncate leading-[1.3] font-mono tracking-tight'
     : 'min-w-0 break-all leading-[1.3] font-mono tracking-tight';
 
+  const safeResolvedUrl = resolved.url ? sanitizeExternalHttpUrl(resolved.url) : '';
+
   const trackingContent = !hasTracking ? (
     <span className={`font-mono leading-[1.3] text-[#8E8E93] ${textSizeClass}`}>
       {dict.app.noTracking}
     </span>
-  ) : resolved.url ? (
+  ) : safeResolvedUrl ? (
     <a
-      href={resolved.url}
+      href={safeResolvedUrl}
       target="_blank"
       rel="noopener noreferrer"
       onClick={stopTrackingLinkClick}

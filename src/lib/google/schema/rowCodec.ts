@@ -20,6 +20,7 @@ import type {
 } from '../../../types/domain';
 import { sanitizeExternalHttpUrl } from '../../attachmentPreview';
 import { ALL_ATTACHMENT_CATEGORIES } from '../../attachmentTags';
+import { sanitizeTrackingUrlCell } from '../../carrier';
 import { normalizeMerchantReturnPolicy } from '../../returnWindow';
 import {
   buildEntityMap,
@@ -331,7 +332,7 @@ function parseShipmentsTab(
       carrier: resolveCanonical('carrier', carrierId, rawCarrier),
       carrier_id: carrierId,
       tracking_number: str(readCol(row, header, 'tracking_number')).trim(),
-      tracking_url: str(readCol(row, header, 'tracking_url')).trim(),
+      tracking_url: sanitizeTrackingUrlCell(str(readCol(row, header, 'tracking_url'))),
       status: VALID_SHIPMENT_STATUS.has(rawStatus) ? rawStatus : 'pending',
       ship_date: str(readCol(row, header, 'ship_date')).trim(),
       deliver_date: str(readCol(row, header, 'deliver_date')).trim(),
@@ -367,7 +368,7 @@ function parseReturnsTab(
       carrier: resolveCanonical('carrier', carrierId, rawCarrier),
       carrier_id: carrierId,
       tracking_number: str(readCol(row, header, 'tracking_number')).trim(),
-      tracking_url: str(readCol(row, header, 'tracking_url')).trim(),
+      tracking_url: sanitizeTrackingUrlCell(str(readCol(row, header, 'tracking_url'))),
       status: VALID_RETURN_STATUS.has(rawStatus) ? rawStatus : 'pending',
       requested_date: str(readCol(row, header, 'requested_date')).trim(),
       packed_date: str(readCol(row, header, 'packed_date')).trim(),
