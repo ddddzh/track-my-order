@@ -38,10 +38,14 @@ import {
 import { buildActionInbox, INBOX_SECTION_ORDER } from '../statusEngine';
 import App from '../../App';
 import {
-  InboxView,
-  dispatchInboxActionEffect,
   getInboxViewSessionState,
   resetInboxViewSessionState,
+  toggleInboxInTransitExpanded,
+  toggleInboxSectionCollapsed,
+} from '../viewSessionState';
+import {
+  InboxView,
+  dispatchInboxActionEffect,
   resolveExpiringSoonQuickAction,
   resolveInTransitQuickAction,
   resolveInboxRowTracking,
@@ -52,8 +56,6 @@ import {
   resolveReturnProcessingQuickAction,
   resolveReturnScopedUnitChips,
   resolveUnshippedQuickAction,
-  toggleInboxInTransitExpanded,
-  toggleInboxSectionCollapsed,
   type InboxActionHandlers,
 } from '../../components/views/InboxView';
 

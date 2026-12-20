@@ -39,15 +39,17 @@ import { buildActionInbox, classifyOrdersForView, deriveOrderSummary } from '../
 import App from '../../App';
 import { AppShell } from '../../components/layout/AppShell';
 import {
+  getOrdersViewSessionState,
+  resetOrdersViewSessionState,
+  setOrdersViewSessionState,
+} from '../viewSessionState';
+import {
   OrdersView,
   buildCanonicalOrderTitle,
-  getOrdersViewSessionState,
   hasDisplayableOrderAmount,
   matchesOrderSearch,
-  resetOrdersViewSessionState,
   resolveSectionCollapsed,
   selectOrderRowTracking,
-  setOrdersViewSessionState,
 } from '../../components/views/OrdersView';
 import {
   OrderDetailSheet,

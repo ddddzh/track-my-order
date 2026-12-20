@@ -31,6 +31,7 @@ import {
   type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
 import { clearWorkspaceFolderCaches } from '../../services/workspaceService';
+import { loadRecentWorkspaces } from '../../services/workspaceService';
 import { fmt, getDict } from '../../i18n';
 import { bumpSyncEpoch, revokeAllPendingAttachmentRecordUrls } from '../storeRuntime';
 import {
@@ -55,6 +56,7 @@ function clearCachesOnAccountSwitch(get: StoreGet): void {
 function buildResetWorkspacePatch() {
   return {
     discoveredWorkspaces: [],
+    recentWorkspaces: [],
     activeWorkspace: null,
     ...buildSnapshotStatePatch(null),
     baseSnapshot: null,
@@ -63,6 +65,14 @@ function buildResetWorkspacePatch() {
     syncMeta: createEmptySyncMeta(),
     unsyncedCount: 0,
     syncState: 'idle' as const,
+    lastSyncedAt: null,
+    accessBlocked: null,
+    selectedOrderId: null,
+    orderFocusTarget: null,
+    activeShipmentId: null,
+    activeReturnId: null,
+    shareModalOpen: false,
+    shareTargetWorkspace: null,
   };
 }
 
@@ -229,6 +239,7 @@ async function executeSignInWithGoogle(
       accessBlocked: null,
       errorMessage: null,
       ...(accountChanged ? buildResetWorkspacePatch() : {}),
+      recentWorkspaces: email ? loadRecentWorkspaces(email) : [],
       applicationsFolder: getSavedApplicationsFolder(email),
       toastMessage: hasDriveScope ? buildSignedInToast(profile) : null,
       toastAction: null,

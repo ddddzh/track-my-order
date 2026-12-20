@@ -32,10 +32,9 @@ const ReturnFormSheet = lazyComponent(() =>
 );
 import {
   getInboxViewSessionState,
-  resetInboxViewSessionState,
   toggleInboxInTransitExpanded,
   toggleInboxSectionCollapsed,
-} from './inbox/inboxSessionState';
+} from '../../lib/viewSessionState';
 import {
   buildInboxLookups,
   dispatchInboxActionEffect,
@@ -56,8 +55,6 @@ import {
 
 export {
   dispatchInboxActionEffect,
-  getInboxViewSessionState,
-  resetInboxViewSessionState,
   resolveExpiringSoonQuickAction,
   resolveInboxRowTracking,
   resolveInTransitQuickAction,
@@ -68,8 +65,6 @@ export {
   resolveReturnProcessingQuickAction,
   resolveReturnScopedUnitChips,
   resolveUnshippedQuickAction,
-  toggleInboxInTransitExpanded,
-  toggleInboxSectionCollapsed,
   type InboxActionHandlers,
 };
 

@@ -27,6 +27,8 @@ import {
 } from '../../lib/snapshotCache';
 import { countUnsyncedChanges } from '../../lib/syncMerge';
 import { clearItemThumbnailMemoryCache } from '../../lib/thumbnailCache';
+import { resetAllViewSessionStates } from '../../lib/viewSessionState';
+import { loadRecentWorkspaces } from '../../services/workspaceService';
 import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
@@ -70,6 +72,7 @@ function resetInMemoryCachesForAccountChange(get: StoreGet): void {
   clearAllAttachmentPreviewCaches();
   clearItemThumbnailMemoryCache();
   clearWorkspaceFolderCaches();
+  resetAllViewSessionStates();
 }
 
 function createHydrateFromCacheHelper(
@@ -274,15 +277,26 @@ async function tryHandleOAuthRedirectBoot(params: {
         clearActiveBootCache();
       }
       set({
+        discoveredWorkspaces: [],
+        recentWorkspaces: email ? loadRecentWorkspaces(email) : [],
         activeWorkspace: null,
         ...buildSnapshotStatePatch(null),
         baseSnapshot: null,
         pendingAttachmentRecords: [],
+        permissionDeniedRemoteSnapshot: null,
         syncMeta: createEmptySyncMeta(),
         unsyncedCount: 0,
         syncState: 'idle',
+        lastSyncedAt: null,
         isHydratingCache: false,
         pendingLink: null,
+        accessBlocked: null,
+        selectedOrderId: null,
+        orderFocusTarget: null,
+        activeShipmentId: null,
+        activeReturnId: null,
+        shareModalOpen: false,
+        shareTargetWorkspace: null,
       });
     }
 

@@ -385,5 +385,10 @@ describe('workspaceService recent workspaces, access errors & memory descriptor'
     // Removing a non-existent id is a safe no-op
     const afterNoop = removeRecentWorkspace('sheet_nonexistent');
     expect(afterNoop.map((w) => w.id)).toEqual(['sheet_beta']);
+
+    // Cross-account isolation: Alice's recent workspaces never bleed into Bob's bucket
+    rememberWorkspace(ws1, 'Alice@gmail.com');
+    expect(loadRecentWorkspaces('alice@gmail.com').map((w) => w.id)).toEqual(['sheet_alpha']);
+    expect(loadRecentWorkspaces('bob@gmail.com')).toEqual([]);
   });
 });

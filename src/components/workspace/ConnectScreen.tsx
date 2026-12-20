@@ -146,6 +146,31 @@ export function ConnectScreen() {
   const [includeReadme, setIncludeReadme] = useState(true);
 
   const modals = useConnectWorkspaceModals();
+  const {
+    setInfoWorkspace,
+    setRenamingWorkspace,
+    setMovingWorkspace,
+    setDeletingState,
+  } = modals;
+  const activeAuthIdentity = isAuthenticated ? (userProfile?.email ?? '__auth__') : '__unauth__';
+
+  useEffect(() => {
+    setInfoWorkspace(null);
+    setRenamingWorkspace(null);
+    setMovingWorkspace(null);
+    setDeletingState(null);
+    setShowCreateView(false);
+    setGuidedStep(1);
+    setFolderDbName(DEFAULT_DB_FOLDER_NAME);
+    setLocationMode('applications');
+    setCustomParent(null);
+  }, [
+    activeAuthIdentity,
+    setDeletingState,
+    setInfoWorkspace,
+    setMovingWorkspace,
+    setRenamingWorkspace,
+  ]);
 
   const creds = getGoogleCredentials();
   const hasGoogleConfig = Boolean(creds.clientId && creds.apiKey);
@@ -275,7 +300,9 @@ export function ConnectScreen() {
         </div>
       )}
 
-      <ConnectWorkspaceModals modals={modals} onOpenWorkspace={handleOpenWorkspaceRow} />
+      {isAuthenticated && (
+        <ConnectWorkspaceModals modals={modals} onOpenWorkspace={handleOpenWorkspaceRow} />
+      )}
     </div>
   );
 }

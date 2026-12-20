@@ -550,6 +550,11 @@ export async function purgeAllPersistedCaches(): Promise<void> {
     bumpCachePurgeEpoch();
     writeCachedWorkspacesIndex([]);
     clearActiveBootCache();
+    try {
+      safeLocalStorage()?.removeItem('ordervault.recent.workspaces.v1');
+    } catch {
+      // ignore
+    }
     memoryWorkspaces.clear();
     memoryPendingAttachments.clear();
     memoryThumbnails.clear();

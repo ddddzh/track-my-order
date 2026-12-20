@@ -7,6 +7,12 @@ import {
   ORDERS_SECTION_ORDER,
   type OrdersSectionKey,
 } from '../../lib/statusEngine';
+import {
+  getOrdersViewSessionState,
+  setOrdersViewSessionState,
+  type OrdersSubView,
+  type OrdersViewSessionState,
+} from '../../lib/viewSessionState';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SectionHeaderA3 } from '../ui/SectionHeaderA3';
@@ -14,26 +20,18 @@ import { OrderListRow } from './orders/OrderListRow';
 import { OrdersArchiveSubView } from './orders/OrdersArchiveSubView';
 import {
   buildCanonicalOrderTitle,
-  getOrdersViewSessionState,
   hasDisplayableOrderAmount,
   matchesOrderSearch,
-  resetOrdersViewSessionState,
   resolveSectionCollapsed,
   selectOrderRowTracking,
-  setOrdersViewSessionState,
-  type OrdersSubView,
-  type OrdersViewSessionState,
 } from './orders/ordersViewHelpers';
 
 export {
   buildCanonicalOrderTitle,
-  getOrdersViewSessionState,
   hasDisplayableOrderAmount,
   matchesOrderSearch,
-  resetOrdersViewSessionState,
   resolveSectionCollapsed,
   selectOrderRowTracking,
-  setOrdersViewSessionState,
 };
 
 interface OrdersViewProps {

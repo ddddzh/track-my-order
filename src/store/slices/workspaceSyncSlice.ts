@@ -38,6 +38,7 @@ import {
   clearItemThumbnailMemoryCache,
   clearNegativeItemThumbnailCache,
 } from '../../lib/thumbnailCache';
+import { resetAllViewSessionStates } from '../../lib/viewSessionState';
 import {
   buildWorkspaceLinkParams,
   saveLastWorkspaceLink,
@@ -45,6 +46,7 @@ import {
 } from '../../lib/workspaceUrl';
 import {
   clearWorkspaceFolderCaches,
+  loadRecentWorkspaces,
   WorkspaceAccessError,
 } from '../../services/workspaceService';
 import { revalidateGoogleWorkspaceFast } from '../../services/workspaceSyncService';
@@ -82,6 +84,7 @@ function isolateWorkspaceOnAccountMismatch(
   clearItemThumbnailMemoryCache();
   clearWorkspaceFolderCaches();
   clearActiveBootCache();
+  resetAllViewSessionStates();
   savePendingWorkspaceLink(null);
   setBrowserHash('');
   syncDynamicWebAppManifest(null);
@@ -93,6 +96,7 @@ function isolateWorkspaceOnAccountMismatch(
     missingDriveScope,
     driveScopeRetryNotice: false,
     discoveredWorkspaces: [],
+    recentWorkspaces: profile?.email ? loadRecentWorkspaces(profile.email) : [],
     activeWorkspace: null,
     ...buildSnapshotStatePatch(null),
     baseSnapshot: null,
@@ -101,6 +105,14 @@ function isolateWorkspaceOnAccountMismatch(
     syncMeta: createEmptySyncMeta(),
     unsyncedCount: 0,
     syncState: 'idle',
+    lastSyncedAt: null,
+    accessBlocked: null,
+    selectedOrderId: null,
+    orderFocusTarget: null,
+    activeShipmentId: null,
+    activeReturnId: null,
+    shareModalOpen: false,
+    shareTargetWorkspace: null,
     applicationsFolder: getSavedApplicationsFolder(profile?.email),
     ...(includeToast && !missingDriveScope
       ? {

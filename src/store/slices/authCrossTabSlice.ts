@@ -40,7 +40,7 @@ import {
   saveLastWorkspaceLink,
   savePendingWorkspaceLink,
 } from '../../lib/workspaceUrl';
-import { clearWorkspaceFolderCaches } from '../../services/workspaceService';
+import { clearWorkspaceFolderCaches, loadRecentWorkspaces } from '../../services/workspaceService';
 import { getDict } from '../../i18n';
 import {
   bumpSyncEpoch,
@@ -67,6 +67,7 @@ function buildSignedOutStatePatch(): Partial<AppState> {
     missingDriveScope: false,
     driveScopeRetryNotice: false,
     discoveredWorkspaces: [],
+    recentWorkspaces: [],
     activeWorkspace: null,
     ...buildSnapshotStatePatch(null),
     baseSnapshot: null,
@@ -138,6 +139,7 @@ function handleCrossTabAccountSwitch(
     driveScopeRetryNotice: false,
     userProfile: token.profile,
     rememberedAccount: getRememberedAccount() ?? token.profile,
+    recentWorkspaces: token.profile?.email ? loadRecentWorkspaces(token.profile.email) : [],
     applicationsFolder: getSavedApplicationsFolder(token.profile?.email),
   });
 }

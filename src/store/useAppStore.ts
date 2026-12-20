@@ -96,7 +96,9 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     driveScopeRetryNotice: initialBoot.driveScopeRetryNotice,
 
     discoveredWorkspaces: [],
-    recentWorkspaces: loadRecentWorkspaces(),
+    recentWorkspaces: initialBoot.isAuthenticated
+      ? loadRecentWorkspaces(initialBoot.userProfile?.email ?? initialBoot.rememberedAccount?.email)
+      : [],
     activeWorkspace: initialBoot.activeWorkspace,
     snapshot: initialBoot.snapshot,
     baseSnapshot: initialBoot.baseSnapshot,

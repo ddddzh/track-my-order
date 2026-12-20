@@ -12,65 +12,14 @@ import {
   resolveShipmentCarrier,
   type ResolvedEntityGroup,
 } from '../../../lib/google/schema';
+import type {
+  ClassifiedOrderEntry,
+  OrdersSectionKey,
+} from '../../../lib/statusEngine';
 import {
   isProcessingReturnStatus,
   isReturnSettled,
-  type ClassifiedOrderEntry,
-  type OrdersSectionKey,
 } from '../../../lib/statusEngine';
-
-export type OrdersSubView = 'main' | 'archive';
-
-export interface OrdersViewSessionState {
-  subView: OrdersSubView;
-  query: string;
-  archiveQuery: string;
-  collapsedSections: Partial<Record<OrdersSectionKey, boolean>>;
-  searchCollapsedSections: Partial<Record<OrdersSectionKey, boolean>>;
-  collapsedArchiveMonths: Record<string, boolean>;
-  archiveSearchCollapsed: Record<string, boolean>;
-}
-
-function createDefaultSessionState(): OrdersViewSessionState {
-  return {
-    subView: 'main',
-    query: '',
-    archiveQuery: '',
-    collapsedSections: {},
-    searchCollapsedSections: {},
-    collapsedArchiveMonths: {},
-    archiveSearchCollapsed: {},
-  };
-}
-
-const ordersViewSessionByWorkspace = new Map<string, OrdersViewSessionState>();
-
-/** Reads persisted OrdersView UI state (sub-view, queries, collapsed sections) for a workspace across tab switches. */
-export function getOrdersViewSessionState(
-  workspaceId: string,
-): OrdersViewSessionState | undefined {
-  return ordersViewSessionByWorkspace.get(workspaceId);
-}
-
-/** Merges a partial patch into a workspace's persisted OrdersView session state. */
-export function setOrdersViewSessionState(
-  workspaceId: string,
-  patch: Partial<OrdersViewSessionState>,
-): OrdersViewSessionState {
-  const prev = ordersViewSessionByWorkspace.get(workspaceId) ?? createDefaultSessionState();
-  const next: OrdersViewSessionState = { ...prev, ...patch };
-  ordersViewSessionByWorkspace.set(workspaceId, next);
-  return next;
-}
-
-/** Clears persisted OrdersView session state for one workspace (or all workspaces when omitted). */
-export function resetOrdersViewSessionState(workspaceId?: string): void {
-  if (workspaceId) {
-    ordersViewSessionByWorkspace.delete(workspaceId);
-  } else {
-    ordersViewSessionByWorkspace.clear();
-  }
-}
 
 interface OrderRowTrackingInfo {
   carrier: string;
