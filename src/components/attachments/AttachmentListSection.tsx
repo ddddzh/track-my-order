@@ -39,6 +39,127 @@ interface AttachmentListSectionProps {
   onOpenUpload?: (presetTag?: CanonicalAttachmentTag) => void;
 }
 
+function AttachmentListRows({
+  filtered,
+  emptyText,
+  workspaceMode,
+  resolveScopeBadge,
+  onPreview,
+}: {
+  filtered: readonly AttachmentRecord[];
+  emptyText: string;
+  workspaceMode: 'google' | 'memory';
+  resolveScopeBadge: (att: AttachmentRecord) => string;
+  onPreview: (attachment: AttachmentRecord) => void;
+}) {
+  const { locale, dict } = useI18n();
+
+  if (filtered.length === 0) {
+    return (
+      <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">{emptyText}</div>
+    );
+  }
+
+  return (
+    <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+      {filtered.map((att) => {
+        const meta = getAttachmentTagMeta(att.category);
+        const tagLabel = getAttachmentTagLabel(att.category, locale);
+        const scopeBadge = resolveScopeBadge(att);
+        return (
+          <button
+            key={att.attachment_id}
+            type="button"
+            onClick={() => onPreview(att)}
+            className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition hover:bg-black/[0.025] active:bg-black/[0.04]"
+          >
+            <AttachmentThumb attachment={att} workspaceMode={workspaceMode} />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  style={{ backgroundColor: meta.pillBg, color: meta.pillText }}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                >
+                  {meta.isImportant && <Star className="h-2.5 w-2.5 fill-current" />}
+                  {tagLabel}
+                </span>
+                {scopeBadge && (
+                  <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-[#48484A]">
+                    {scopeBadge}
+                  </span>
+                )}
+                {isPendingQueuedAttachment(att) && (
+                  <span className="rounded-full bg-[#FF9500]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#C93400]">
+                    {dict.sync.pendingBadge}
+                  </span>
+                )}
+                <span className="text-[11px] tabular-nums text-[#8E8E93]">
+                  {formatFileSize(att.file_size)}
+                </span>
+              </div>
+              <div className="mt-1 truncate font-mono text-[11.5px] text-[#48484A]">
+                {att.file_name}
+              </div>
+              {att.notes && (
+                <div className="mt-0.5 truncate text-[11.5px] text-[#6E6E73]">{att.notes}</div>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function computeAttachmentFilterCounts(sorted: readonly AttachmentRecord[]) {
+  let important = 0;
+  let orderShipping = 0;
+  let retCount = 0;
+  for (const att of sorted) {
+    const meta = getAttachmentTagMeta(att.category);
+    if (meta.isImportant) important += 1;
+    if (meta.group === 'order' || meta.group === 'shipping') orderShipping += 1;
+    if (meta.group === 'return') retCount += 1;
+  }
+  return { all: sorted.length, important, order_shipping: orderShipping, returns: retCount };
+}
+
+function AttachmentQuickUploadTags({
+  quickUploadTags,
+  onOpenUpload,
+}: {
+  quickUploadTags: readonly CanonicalAttachmentTag[];
+  onOpenUpload: (presetTag?: CanonicalAttachmentTag) => void;
+}) {
+  const { locale, dict, fmt } = useI18n();
+  return (
+    <div className="flex flex-wrap gap-1.5 px-0.5">
+      {quickUploadTags.map((tag) => {
+        const meta = getAttachmentTagMeta(tag);
+        return (
+          <button
+            key={tag}
+            type="button"
+            onClick={() => onOpenUpload(tag)}
+            style={{
+              backgroundColor: meta.isImportant ? meta.pillBg : 'rgba(0, 122, 255, 0.08)',
+              color: meta.isImportant ? meta.pillText : '#007AFF',
+            }}
+            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition hover:opacity-85 active:scale-95"
+          >
+            {meta.isImportant ? (
+              <Star className="h-3 w-3 fill-current" />
+            ) : (
+              <Plus className="h-3 w-3" />
+            )}
+            {fmt(dict.attachments.quickAddTagBtn, { tag: getAttachmentTagLabel(tag, locale) })}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AttachmentListSection({
   title,
   emptyText,
@@ -54,29 +175,12 @@ export function AttachmentListSection({
   onPreview,
   onOpenUpload,
 }: AttachmentListSectionProps) {
-  const { locale, dict, fmt } = useI18n();
+  const { dict, fmt } = useI18n();
   const [filter, setFilter] = useState<FilterBucket>('all');
   const a = dict.attachments;
 
   const sorted = useMemo(() => sortAttachmentsByLifecycle(attachments), [attachments]);
-
-  const counts = useMemo(() => {
-    let important = 0;
-    let orderShipping = 0;
-    let retCount = 0;
-    for (const att of sorted) {
-      const meta = getAttachmentTagMeta(att.category);
-      if (meta.isImportant) important += 1;
-      if (meta.group === 'order' || meta.group === 'shipping') orderShipping += 1;
-      if (meta.group === 'return') retCount += 1;
-    }
-    return {
-      all: sorted.length,
-      important,
-      order_shipping: orderShipping,
-      returns: retCount,
-    };
-  }, [sorted]);
+  const counts = useMemo(() => computeAttachmentFilterCounts(sorted), [sorted]);
 
   const filtered = useMemo(() => {
     if (!showFilters || filter === 'all') return sorted;
@@ -88,23 +192,18 @@ export function AttachmentListSection({
     });
   }, [sorted, showFilters, filter]);
 
-  const shipmentSeqMap = useMemo(() => {
-    const m = new Map<string, number>();
-    shipments.forEach((s, idx) => m.set(s.shipment_id, idx + 1));
-    return m;
-  }, [shipments]);
-
-  const returnSeqMap = useMemo(() => {
-    const m = new Map<string, number>();
-    returns.forEach((r, idx) => m.set(r.return_id, idx + 1));
-    return m;
-  }, [returns]);
-
-  const itemNameMap = useMemo(() => {
-    const m = new Map<string, string>();
-    items.forEach((it) => m.set(it.item_id, it.name));
-    return m;
-  }, [items]);
+  const shipmentSeqMap = useMemo(
+    () => new Map(shipments.map((s, idx) => [s.shipment_id, idx + 1])),
+    [shipments],
+  );
+  const returnSeqMap = useMemo(
+    () => new Map(returns.map((r, idx) => [r.return_id, idx + 1])),
+    [returns],
+  );
+  const itemNameMap = useMemo(
+    () => new Map(items.map((it) => [it.item_id, it.name])),
+    [items],
+  );
 
   const resolveScopeBadge = (att: AttachmentRecord): string => {
     if (att.target_type === 'shipment') {
@@ -121,6 +220,27 @@ export function AttachmentListSection({
     }
     return '';
   };
+
+  const filterChips = (
+    [
+      { id: 'all', label: fmt(a.filters.all, { count: counts.all }), show: true },
+      {
+        id: 'important',
+        label: fmt(a.filters.important, { count: counts.important }),
+        show: counts.important > 0,
+      },
+      {
+        id: 'order_shipping',
+        label: fmt(a.filters.order_shipping, { count: counts.order_shipping }),
+        show: counts.order_shipping > 0,
+      },
+      {
+        id: 'returns',
+        label: fmt(a.filters.returns, { count: counts.returns }),
+        show: counts.returns > 0,
+      },
+    ] as const
+  ).filter((item) => item.show);
 
   return (
     <section className="space-y-2">
@@ -151,125 +271,38 @@ export function AttachmentListSection({
       </div>
 
       {canEdit && onOpenUpload && quickUploadTags && quickUploadTags.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 px-0.5">
-          {quickUploadTags.map((tag) => {
-            const meta = getAttachmentTagMeta(tag);
-            const label = getAttachmentTagLabel(tag, locale);
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => onOpenUpload(tag)}
-                style={{
-                  backgroundColor: meta.isImportant ? meta.pillBg : 'rgba(0, 122, 255, 0.08)',
-                  color: meta.isImportant ? meta.pillText : '#007AFF',
-                }}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition hover:opacity-85 active:scale-95"
-              >
-                {meta.isImportant ? (
-                  <Star className="h-3 w-3 fill-current" />
-                ) : (
-                  <Plus className="h-3 w-3" />
-                )}
-                {fmt(a.quickAddTagBtn, { tag: label })}
-              </button>
-            );
-          })}
-        </div>
+        <AttachmentQuickUploadTags
+          quickUploadTags={quickUploadTags}
+          onOpenUpload={onOpenUpload}
+        />
       )}
 
       {showFilters && sorted.length >= 2 && (
         <div className="flex flex-wrap gap-1.5 px-0.5">
-          {(
-            [
-              { id: 'all', label: fmt(a.filters.all, { count: counts.all }), show: true },
-              {
-                id: 'important',
-                label: fmt(a.filters.important, { count: counts.important }),
-                show: counts.important > 0,
-              },
-              {
-                id: 'order_shipping',
-                label: fmt(a.filters.order_shipping, { count: counts.order_shipping }),
-                show: counts.order_shipping > 0,
-              },
-              {
-                id: 'returns',
-                label: fmt(a.filters.returns, { count: counts.returns }),
-                show: counts.returns > 0,
-              },
-            ] as const
-          )
-            .filter((item) => item.show)
-            .map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFilter(item.id)}
-                className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition ${
-                  filter === item.id
-                    ? 'bg-[#1C1C1E] text-white'
-                    : 'bg-black/[0.05] text-[#6E6E73] hover:bg-black/[0.09]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          {filterChips.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setFilter(item.id)}
+              className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition ${
+                filter === item.id
+                  ? 'bg-[#1C1C1E] text-white'
+                  : 'bg-black/[0.05] text-[#6E6E73] hover:bg-black/[0.09]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       )}
 
-      {filtered.length === 0 ? (
-        <div className="ios-card px-4 py-5 text-center text-[13px] text-[#8E8E93]">{emptyText}</div>
-      ) : (
-        <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-          {filtered.map((att) => {
-            const meta = getAttachmentTagMeta(att.category);
-            const tagLabel = getAttachmentTagLabel(att.category, locale);
-            const scopeBadge = resolveScopeBadge(att);
-            return (
-              <button
-                key={att.attachment_id}
-                type="button"
-                onClick={() => onPreview(att)}
-                className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition hover:bg-black/[0.025] active:bg-black/[0.04]"
-              >
-                <AttachmentThumb attachment={att} workspaceMode={workspaceMode} />
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      style={{ backgroundColor: meta.pillBg, color: meta.pillText }}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
-                    >
-                      {meta.isImportant && <Star className="h-2.5 w-2.5 fill-current" />}
-                      {tagLabel}
-                    </span>
-                    {scopeBadge && (
-                      <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-[#48484A]">
-                        {scopeBadge}
-                      </span>
-                    )}
-                    {isPendingQueuedAttachment(att) && (
-                      <span className="rounded-full bg-[#FF9500]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#C93400]">
-                        {dict.sync.pendingBadge}
-                      </span>
-                    )}
-                    <span className="text-[11px] tabular-nums text-[#8E8E93]">
-                      {formatFileSize(att.file_size)}
-                    </span>
-                  </div>
-                  <div className="mt-1 truncate font-mono text-[11.5px] text-[#48484A]">
-                    {att.file_name}
-                  </div>
-                  {att.notes && (
-                    <div className="mt-0.5 truncate text-[11.5px] text-[#6E6E73]">{att.notes}</div>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <AttachmentListRows
+        filtered={filtered}
+        emptyText={emptyText}
+        workspaceMode={workspaceMode}
+        resolveScopeBadge={resolveScopeBadge}
+        onPreview={onPreview}
+      />
     </section>
   );
 }
