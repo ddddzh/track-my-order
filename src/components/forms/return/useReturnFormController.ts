@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  EntityCandidate,
+  EntityRecord,
   ItemRecord,
   OrderRecord,
   ReturnMethod,
@@ -17,7 +19,9 @@ import { useAppStore } from '../../../store/useAppStore';
 import {
   flushStagedAttachments,
   useStagedAttachments,
+  type StagedAttachmentsController,
 } from '../../attachments/useStagedAttachments';
+import { useAsyncModalGuard } from '../../ui/useAsyncModalGuard';
 import {
   applyTrackingCarrierAutoDetect,
   computeInitialCarrierState,
@@ -28,6 +32,315 @@ import {
   parseCurrencyAmount,
   type ReturnFormBaseline,
 } from '../formDirtyPatch';
+import { useItemQuantitySelection } from '../SelectableItemQtyList';
+
+const EMPTY_CARRIER_STATE: CarrierFieldState = {
+  carrier: '',
+  carrierId: '',
+  manuallyOverridden: false,
+};
+
+function buildInitialReturnSelectedQty(
+  eligibleItems: readonly ItemRecord[],
+  preselectedItemIds?: readonly string[],
+): Record<string, number> {
+  const initMap: Record<string, number> = {};
+  if (preselectedItemIds && preselectedItemIds.length > 0) {
+    const preSet = new Set(preselectedItemIds);
+    for (const it of eligibleItems) {
+      if (preSet.has(it.item_id)) initMap[it.item_id] = it.quantity;
+    }
+    return initMap;
+  }
+  for (const it of eligibleItems) {
+    if (it.decision === 'return') initMap[it.item_id] = it.quantity;
+  }
+  return initMap;
+}
+
+function computeReturnCarrierState(
+  editingReturn: ReturnRecord,
+  entities: readonly EntityRecord[],
+): CarrierFieldState {
+  const resolved = resolveReturnCarrier(editingReturn, entities);
+  return computeInitialCarrierState(
+    resolved.displayName || editingReturn.carrier,
+    resolved.entityId || editingReturn.carrier_id,
+    editingReturn.tracking_number,
+    editingReturn.tracking_url,
+  );
+}
+
+function captureReturnBaseline(
+  editingReturn: ReturnRecord,
+  carrierState: CarrierFieldState,
+): ReturnFormBaseline {
+  return {
+    returnMethod: editingReturn.return_method,
+    rmaNumber: editingReturn.rma_number,
+    carrier: editingReturn.return_method === 'mail' ? carrierState.carrier : '',
+    carrierId: editingReturn.return_method === 'mail' ? carrierState.carrierId : '',
+    trackingNumber: editingReturn.tracking_number,
+    trackingUrl: editingReturn.tracking_url,
+    status: editingReturn.status,
+    requestedDate: editingReturn.requested_date,
+    packedDate: editingReturn.packed_date,
+    shipDate: editingReturn.ship_date,
+    deliverDate: editingReturn.deliver_date,
+    completedDate: editingReturn.completed_date,
+    refundedDate: editingReturn.refunded_date,
+    refundAmount: editingReturn.refund_amount,
+    notes: editingReturn.notes,
+  };
+}
+
+function useReturnFormFields(params: {
+  open: boolean;
+  editingReturn?: ReturnRecord | null;
+  entities: readonly EntityRecord[];
+  eligibleItems: readonly ItemRecord[];
+  preselectedItemIds?: readonly string[];
+  carrierCandidates: readonly EntityCandidate[];
+  resetStaged: () => void;
+}) {
+  const {
+    open,
+    editingReturn,
+    entities,
+    eligibleItems,
+    preselectedItemIds,
+    carrierCandidates,
+    resetStaged,
+  } = params;
+
+  const [returnMethod, setReturnMethod] = useState<ReturnMethod>(
+    () => editingReturn?.return_method ?? 'mail',
+  );
+  const [status, setStatus] = useState<ReturnStatus>(() => editingReturn?.status ?? 'pending');
+  const [rmaNumber, setRmaNumber] = useState(() => editingReturn?.rma_number ?? '');
+  const [trackingNumber, setTrackingNumber] = useState(() => editingReturn?.tracking_number ?? '');
+  const [trackingUrl, setTrackingUrl] = useState(() => editingReturn?.tracking_url ?? '');
+  const [carrierState, setCarrierState] = useState<CarrierFieldState>(() =>
+    editingReturn ? computeReturnCarrierState(editingReturn, entities) : EMPTY_CARRIER_STATE,
+  );
+  const [refundAmount, setRefundAmount] = useState(() =>
+    editingReturn && editingReturn.refund_amount !== null
+      ? String(editingReturn.refund_amount)
+      : '',
+  );
+  const [notes, setNotes] = useState(() => editingReturn?.notes ?? '');
+  const [requestedDate, setRequestedDate] = useState(() => editingReturn?.requested_date ?? '');
+  const [packedDate, setPackedDate] = useState(() => editingReturn?.packed_date ?? '');
+  const [shipDate, setShipDate] = useState(() => editingReturn?.ship_date ?? '');
+  const [deliverDate, setDeliverDate] = useState(() => editingReturn?.deliver_date ?? '');
+  const [completedDate, setCompletedDate] = useState(() => editingReturn?.completed_date ?? '');
+  const [refundedDate, setRefundedDate] = useState(() => editingReturn?.refunded_date ?? '');
+
+  const { selectedQty, setSelectedQty, toggleItem, adjustQty } = useItemQuantitySelection();
+  const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
+  const initialBaselineRef = useRef<ReturnFormBaseline | null>(null);
+
+  useEffect(() => {
+    resetStaged();
+    setCommittedReturnId(null);
+    if (!open) return;
+    if (!editingReturn) {
+      initialBaselineRef.current = null;
+      setReturnMethod('mail');
+      setStatus('pending');
+      setRmaNumber('');
+      setTrackingNumber('');
+      setTrackingUrl('');
+      setCarrierState(EMPTY_CARRIER_STATE);
+      setRefundAmount('');
+      setNotes('');
+      setRequestedDate('');
+      setPackedDate('');
+      setShipDate('');
+      setDeliverDate('');
+      setCompletedDate('');
+      setRefundedDate('');
+      setSelectedQty(buildInitialReturnSelectedQty(eligibleItems, preselectedItemIds));
+      return;
+    }
+
+    const initCarrierState = computeReturnCarrierState(editingReturn, entities);
+    setReturnMethod(editingReturn.return_method);
+    setStatus(editingReturn.status);
+    setRmaNumber(editingReturn.rma_number);
+    setTrackingNumber(editingReturn.tracking_number);
+    setTrackingUrl(editingReturn.tracking_url);
+    setCarrierState(initCarrierState);
+    setRefundAmount(
+      editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
+    );
+    setNotes(editingReturn.notes);
+    setRequestedDate(editingReturn.requested_date);
+    setPackedDate(editingReturn.packed_date);
+    setShipDate(editingReturn.ship_date);
+    setDeliverDate(editingReturn.deliver_date);
+    setCompletedDate(editingReturn.completed_date);
+    setRefundedDate(editingReturn.refunded_date);
+    setSelectedQty({});
+    initialBaselineRef.current = captureReturnBaseline(editingReturn, initCarrierState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingReturn?.return_id]);
+
+  const handleTrackingNumberChange = (nextNumber: string) => {
+    setTrackingNumber(nextNumber);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, nextNumber, trackingUrl, carrierCandidates),
+    );
+  };
+
+  const handleTrackingUrlChange = (nextUrl: string) => {
+    setTrackingUrl(nextUrl);
+    setCarrierState((prev) =>
+      applyTrackingCarrierAutoDetect(prev, trackingNumber, nextUrl, carrierCandidates),
+    );
+  };
+
+  const publicFields = {
+    returnMethod,
+    setReturnMethod,
+    status,
+    setStatus,
+    rmaNumber,
+    setRmaNumber,
+    trackingNumber,
+    handleTrackingNumberChange,
+    trackingUrl,
+    handleTrackingUrlChange,
+    carrierState,
+    setCarrierState,
+    refundAmount,
+    setRefundAmount,
+    notes,
+    setNotes,
+    requestedDate,
+    setRequestedDate,
+    packedDate,
+    setPackedDate,
+    shipDate,
+    setShipDate,
+    deliverDate,
+    setDeliverDate,
+    completedDate,
+    setCompletedDate,
+    refundedDate,
+    setRefundedDate,
+    selectedQty,
+    toggleItem,
+    adjustQty,
+    committedReturnId,
+  };
+
+  return {
+    ...publicFields,
+    publicFields,
+    setCommittedReturnId,
+    initialBaselineRef,
+  };
+}
+
+type CreateReturnFn = ReturnType<typeof useAppStore.getState>['createReturnForOrder'];
+type UpdateReturnFn = ReturnType<typeof useAppStore.getState>['updateReturn'];
+type UploadAttachmentsFn = ReturnType<typeof useAppStore.getState>['uploadAttachments'];
+
+async function executeReturnFormSubmit(params: {
+  isCurrent: () => boolean;
+  orderId: string;
+  editingReturn?: ReturnRecord | null;
+  base: ReturnFormBaseline | null;
+  returnMethod: ReturnMethod;
+  rmaNumber: string;
+  carrierState: CarrierFieldState;
+  trackingNumber: string;
+  trackingUrl: string;
+  validStatus: ReturnStatus;
+  requestedDate: string;
+  packedDate: string;
+  shipDate: string;
+  deliverDate: string;
+  completedDate: string;
+  refundedDate: string;
+  validRefund: number | null;
+  notes: string;
+  selectedBindings: Array<{ item: ItemRecord; bindQty: number }>;
+  committedReturnId: string | null;
+  setCommittedReturnId: (id: string) => void;
+  staged: StagedAttachmentsController;
+  createReturnForOrder: CreateReturnFn;
+  updateReturn: UpdateReturnFn;
+  uploadAttachments: UploadAttachmentsFn;
+  formatRetryHint: (count: number) => string;
+  onClose: () => void;
+}): Promise<void> {
+  const submitCarrier = params.returnMethod === 'mail' ? params.carrierState.carrier : '';
+  const submitCarrierId = params.returnMethod === 'mail' ? params.carrierState.carrierId : '';
+
+  if (params.editingReturn) {
+    const dirtyPatch = buildDirtyReturnPatch({
+      base: params.base,
+      returnMethod: params.returnMethod,
+      rmaNumber: params.rmaNumber,
+      submitCarrier,
+      submitCarrierId,
+      trackingNumber: params.trackingNumber,
+      trackingUrl: params.trackingUrl,
+      validStatus: params.validStatus,
+      requestedDate: params.requestedDate,
+      packedDate: params.packedDate,
+      shipDate: params.shipDate,
+      deliverDate: params.deliverDate,
+      completedDate: params.completedDate,
+      refundedDate: params.refundedDate,
+      validRefund: params.validRefund,
+      notes: params.notes,
+    });
+    if (Object.keys(dirtyPatch).length > 0) {
+      await params.updateReturn(params.editingReturn.return_id, dirtyPatch);
+    }
+    if (params.isCurrent()) params.onClose();
+    return;
+  }
+
+  params.staged.setUploadError(null);
+  let targetReturnId = params.committedReturnId;
+  if (!targetReturnId) {
+    const createdId = await params.createReturnForOrder(
+      params.orderId,
+      {
+        return_method: params.returnMethod,
+        rma_number: params.rmaNumber,
+        carrier: submitCarrier,
+        carrier_id: submitCarrierId,
+        tracking_number: params.trackingNumber,
+        tracking_url: params.trackingUrl,
+        status: params.validStatus,
+        refund_amount: params.validRefund,
+        notes: params.notes,
+      },
+      params.selectedBindings,
+      { awaitRemotePersist: params.staged.drafts.length > 0 },
+    );
+    if (!createdId || !params.isCurrent()) return;
+    targetReturnId = createdId;
+    params.setCommittedReturnId(createdId);
+  }
+
+  const uploadedOk = await flushStagedAttachments({
+    staged: params.staged,
+    orderId: params.orderId,
+    targetType: 'return',
+    targetId: targetReturnId,
+    dateStr: todayDateString(),
+    uploadAttachments: params.uploadAttachments,
+    formatRetryHint: params.formatRetryHint,
+  });
+  if (!uploadedOk || !params.isCurrent()) return;
+  params.onClose();
+}
 
 interface UseReturnFormControllerParams {
   open: boolean;
@@ -61,161 +374,43 @@ export function useReturnFormController({
     () => (snapshot ? getEntityCandidates(snapshot, 'carrier') : []),
     [snapshot],
   );
-
-  const initialCarrier = editingReturn
-    ? resolveReturnCarrier(editingReturn, snapshot?.entities ?? [])
-    : null;
-
-  const [returnMethod, setReturnMethod] = useState<ReturnMethod>(
-    () => editingReturn?.return_method ?? 'mail',
-  );
-  const [status, setStatus] = useState<ReturnStatus>(() => editingReturn?.status ?? 'pending');
-  const [rmaNumber, setRmaNumber] = useState(() => editingReturn?.rma_number ?? '');
-  const [trackingNumber, setTrackingNumber] = useState(() => editingReturn?.tracking_number ?? '');
-  const [trackingUrl, setTrackingUrl] = useState(() => editingReturn?.tracking_url ?? '');
-  const [carrierState, setCarrierState] = useState<CarrierFieldState>(() =>
-    editingReturn
-      ? computeInitialCarrierState(
-          initialCarrier?.displayName || editingReturn.carrier,
-          initialCarrier?.entityId || editingReturn.carrier_id,
-          editingReturn.tracking_number,
-          editingReturn.tracking_url,
-        )
-      : { carrier: '', carrierId: '', manuallyOverridden: false },
-  );
-  const [refundAmount, setRefundAmount] = useState(() =>
-    editingReturn && editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
-  );
-  const [notes, setNotes] = useState(() => editingReturn?.notes ?? '');
-
-  const [requestedDate, setRequestedDate] = useState(() => editingReturn?.requested_date ?? '');
-  const [packedDate, setPackedDate] = useState(() => editingReturn?.packed_date ?? '');
-  const [shipDate, setShipDate] = useState(() => editingReturn?.ship_date ?? '');
-  const [deliverDate, setDeliverDate] = useState(() => editingReturn?.deliver_date ?? '');
-  const [completedDate, setCompletedDate] = useState(() => editingReturn?.completed_date ?? '');
-  const [refundedDate, setRefundedDate] = useState(() => editingReturn?.refunded_date ?? '');
-
-  const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
-  const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
-  const initialBaselineRef = useRef<ReturnFormBaseline | null>(null);
-  const staged = useStagedAttachments();
-
   const eligibleItems = useMemo(
     () => orderItems.filter((i) => !i.return_id && i.decision !== 'cancelled'),
     [orderItems],
   );
 
-  useEffect(() => {
-    staged.reset();
-    setCommittedReturnId(null);
-    if (!open) {
-      return;
-    }
-    if (editingReturn) {
-      const resolvedCarrier = resolveReturnCarrier(editingReturn, snapshot?.entities ?? []);
-      const initCarrierState = computeInitialCarrierState(
-        resolvedCarrier.displayName || editingReturn.carrier,
-        resolvedCarrier.entityId || editingReturn.carrier_id,
-        editingReturn.tracking_number,
-        editingReturn.tracking_url,
-      );
-      setReturnMethod(editingReturn.return_method);
-      setStatus(editingReturn.status);
-      setRmaNumber(editingReturn.rma_number);
-      setTrackingNumber(editingReturn.tracking_number);
-      setTrackingUrl(editingReturn.tracking_url);
-      setCarrierState(initCarrierState);
-      setRefundAmount(
-        editingReturn.refund_amount !== null ? String(editingReturn.refund_amount) : '',
-      );
-      setNotes(editingReturn.notes);
-      setRequestedDate(editingReturn.requested_date);
-      setPackedDate(editingReturn.packed_date);
-      setShipDate(editingReturn.ship_date);
-      setDeliverDate(editingReturn.deliver_date);
-      setCompletedDate(editingReturn.completed_date);
-      setRefundedDate(editingReturn.refunded_date);
-      setSelectedQty({});
+  const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(
+    open,
+    `${order.order_id}:${editingReturn?.return_id ?? 'new'}`,
+  );
+  const handleClose = modalGuard.createGuardedClose(onClose);
 
-      initialBaselineRef.current = {
-        returnMethod: editingReturn.return_method,
-        rmaNumber: editingReturn.rma_number,
-        carrier: editingReturn.return_method === 'mail' ? initCarrierState.carrier : '',
-        carrierId: editingReturn.return_method === 'mail' ? initCarrierState.carrierId : '',
-        trackingNumber: editingReturn.tracking_number,
-        trackingUrl: editingReturn.tracking_url,
-        status: editingReturn.status,
-        requestedDate: editingReturn.requested_date,
-        packedDate: editingReturn.packed_date,
-        shipDate: editingReturn.ship_date,
-        deliverDate: editingReturn.deliver_date,
-        completedDate: editingReturn.completed_date,
-        refundedDate: editingReturn.refunded_date,
-        refundAmount: editingReturn.refund_amount,
-        notes: editingReturn.notes,
-      };
-    } else {
-      initialBaselineRef.current = null;
-      setReturnMethod('mail');
-      setStatus('pending');
-      setRmaNumber('');
-      setTrackingNumber('');
-      setTrackingUrl('');
-      setCarrierState({ carrier: '', carrierId: '', manuallyOverridden: false });
-      setRefundAmount('');
-      setNotes('');
-      setRequestedDate('');
-      setPackedDate('');
-      setShipDate('');
-      setDeliverDate('');
-      setCompletedDate('');
-      setRefundedDate('');
-
-      const initMap: Record<string, number> = {};
-      if (preselectedItemIds && preselectedItemIds.length > 0) {
-        const preSet = new Set(preselectedItemIds);
-        for (const it of eligibleItems) {
-          if (preSet.has(it.item_id)) initMap[it.item_id] = it.quantity;
-        }
-      } else {
-        for (const it of eligibleItems) {
-          if (it.decision === 'return') initMap[it.item_id] = it.quantity;
-        }
-      }
-      setSelectedQty(initMap);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editingReturn?.return_id]);
+  const fields = useReturnFormFields({
+    open,
+    editingReturn,
+    entities: snapshot?.entities ?? [],
+    eligibleItems,
+    preselectedItemIds,
+    carrierCandidates,
+    resetStaged: staged.reset,
+  });
 
   const detectedFromTracking = useMemo(
-    () => detectCarrier(trackingNumber, trackingUrl),
-    [trackingNumber, trackingUrl],
+    () => detectCarrier(fields.trackingNumber, fields.trackingUrl),
+    [fields.trackingNumber, fields.trackingUrl],
   );
 
-  const handleTrackingNumberChange = (nextNumber: string) => {
-    setTrackingNumber(nextNumber);
-    setCarrierState((prev) =>
-      applyTrackingCarrierAutoDetect(prev, nextNumber, trackingUrl, carrierCandidates),
-    );
-  };
-
-  const handleTrackingUrlChange = (nextUrl: string) => {
-    setTrackingUrl(nextUrl);
-    setCarrierState((prev) =>
-      applyTrackingCarrierAutoDetect(prev, trackingNumber, nextUrl, carrierCandidates),
-    );
-  };
-
-  const steps = getReturnSteps(returnMethod);
+  const steps = getReturnSteps(fields.returnMethod);
 
   const selectedBindings = useMemo(() => {
     const out: Array<{ item: ItemRecord; bindQty: number }> = [];
     for (const item of eligibleItems) {
-      const qty = selectedQty[item.item_id] ?? 0;
+      const qty = fields.selectedQty[item.item_id] ?? 0;
       if (qty > 0) out.push({ item, bindQty: qty });
     }
     return out;
-  }, [eligibleItems, selectedQty]);
+  }, [eligibleItems, fields.selectedQty]);
 
   const boundItemsForEditing = useMemo(() => {
     if (!editingReturn) return [];
@@ -235,26 +430,6 @@ export function useReturnFormController({
     [order, orderItems, editingReturn, boundItemsForEditing, selectedBindings, locale],
   );
 
-  const toggleItem = (item: ItemRecord) => {
-    setSelectedQty((prev) => {
-      const next = { ...prev };
-      if ((next[item.item_id] ?? 0) > 0) delete next[item.item_id];
-      else next[item.item_id] = item.quantity;
-      return next;
-    });
-  };
-
-  const adjustQty = (item: ItemRecord, delta: number) => {
-    setSelectedQty((prev) => {
-      const cur = prev[item.item_id] ?? 0;
-      const nextVal = Math.max(0, Math.min(item.quantity, cur + delta));
-      const next = { ...prev };
-      if (nextVal === 0) delete next[item.item_id];
-      else next[item.item_id] = nextVal;
-      return next;
-    });
-  };
-
   const syncStagedTagsForReturnContext = (
     nextMethod: ReturnMethod,
     nextStatus: ReturnStatus,
@@ -268,72 +443,40 @@ export function useReturnFormController({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || staged.hasCompressingDrafts) return;
-    const validRefund = parseCurrencyAmount(refundAmount);
-    const validStatus = steps.includes(status) ? status : 'pending';
-    const submitCarrier = returnMethod === 'mail' ? carrierState.carrier : '';
-    const submitCarrierId = returnMethod === 'mail' ? carrierState.carrierId : '';
+    const validRefund = parseCurrencyAmount(fields.refundAmount);
+    const validStatus = steps.includes(fields.status) ? fields.status : 'pending';
 
-    if (editingReturn) {
-      const dirtyPatch = buildDirtyReturnPatch({
-        base: initialBaselineRef.current,
-        returnMethod,
-        rmaNumber,
-        submitCarrier,
-        submitCarrierId,
-        trackingNumber,
-        trackingUrl,
+    await modalGuard.runGuardedAsync((isCurrent) =>
+      executeReturnFormSubmit({
+        isCurrent,
+        orderId: order.order_id,
+        editingReturn,
+        base: fields.initialBaselineRef.current,
+        returnMethod: fields.returnMethod,
+        rmaNumber: fields.rmaNumber,
+        carrierState: fields.carrierState,
+        trackingNumber: fields.trackingNumber,
+        trackingUrl: fields.trackingUrl,
         validStatus,
-        requestedDate,
-        packedDate,
-        shipDate,
-        deliverDate,
-        completedDate,
-        refundedDate,
+        requestedDate: fields.requestedDate,
+        packedDate: fields.packedDate,
+        shipDate: fields.shipDate,
+        deliverDate: fields.deliverDate,
+        completedDate: fields.completedDate,
+        refundedDate: fields.refundedDate,
         validRefund,
-        notes,
-      });
-      if (Object.keys(dirtyPatch).length > 0) {
-        await updateReturn(editingReturn.return_id, dirtyPatch);
-      }
-      onClose();
-      return;
-    }
-
-    staged.setUploadError(null);
-    let targetReturnId = committedReturnId;
-    if (!targetReturnId) {
-      const createdId = await createReturnForOrder(
-        order.order_id,
-        {
-          return_method: returnMethod,
-          rma_number: rmaNumber,
-          carrier: submitCarrier,
-          carrier_id: submitCarrierId,
-          tracking_number: trackingNumber,
-          tracking_url: trackingUrl,
-          status: validStatus,
-          refund_amount: validRefund,
-          notes,
-        },
+        notes: fields.notes,
         selectedBindings,
-        { awaitRemotePersist: staged.drafts.length > 0 },
-      );
-      if (!createdId) return;
-      targetReturnId = createdId;
-      setCommittedReturnId(createdId);
-    }
-
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: order.order_id,
-      targetType: 'return',
-      targetId: targetReturnId,
-      dateStr: todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
-    });
-    if (!uploadedOk) return;
-    onClose();
+        committedReturnId: fields.committedReturnId,
+        setCommittedReturnId: fields.setCommittedReturnId,
+        staged,
+        createReturnForOrder,
+        updateReturn,
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+        onClose,
+      }),
+    );
   };
 
   return {
@@ -341,48 +484,20 @@ export function useReturnFormController({
     fmt,
     canEdit,
     busyMessage,
+    submitting: modalGuard.submitting,
+    handleClose,
     allDbItems: snapshot?.items ?? orderItems,
     carrierCandidates,
-    returnMethod,
-    setReturnMethod,
-    status,
-    setStatus,
-    rmaNumber,
-    setRmaNumber,
-    trackingNumber,
-    handleTrackingNumberChange,
-    trackingUrl,
-    handleTrackingUrlChange,
-    carrierState,
-    setCarrierState,
+    ...fields.publicFields,
     detectedFromTracking,
-    refundAmount,
-    setRefundAmount,
-    notes,
-    setNotes,
-    requestedDate,
-    setRequestedDate,
-    packedDate,
-    setPackedDate,
-    shipDate,
-    setShipDate,
-    deliverDate,
-    setDeliverDate,
-    completedDate,
-    setCompletedDate,
-    refundedDate,
-    setRefundedDate,
     eligibleItems,
-    selectedQty,
     selectedBindings,
     steps,
     refundSuggestions,
-    toggleItem,
-    adjustQty,
-    committedReturnId,
     staged,
-    isDropoffCodeStage: status === 'pending' || status === 'requested' || status === 'packed',
-    primaryAttachmentTag: getDefaultTagForReturnForm(returnMethod, status),
+    isDropoffCodeStage:
+      fields.status === 'pending' || fields.status === 'requested' || fields.status === 'packed',
+    primaryAttachmentTag: getDefaultTagForReturnForm(fields.returnMethod, fields.status),
     syncStagedTagsForReturnContext,
     handleSubmit,
   };

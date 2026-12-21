@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
+import {
   canAttemptSilentReconnect,
   consumeOAuthRedirectHash,
   getActiveAccountEmailHint,
@@ -58,12 +62,29 @@ function createMemoryStorage(): Storage {
   };
 }
 
+interface MockGisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface MockGisTokenError {
+  type?: string;
+  message?: string;
+}
+
 interface MockWindowEnv {
   assignedUrls: string[];
   replacedUrls: string[];
   storageListeners: Set<(e: StorageEvent) => void>;
   tokenClientRequests: Array<{ prompt?: string; hint?: string }>;
-  triggerTokenResponse?: (req: { prompt?: string; hint?: string }, cb: (r: any) => void, errCb?: (e: any) => void) => void;
+  triggerTokenResponse?: (
+    req: { prompt?: string; hint?: string },
+    cb: (r: MockGisTokenResponse) => void,
+    errCb?: (e: MockGisTokenError) => void,
+  ) => void;
   setHash: (hash: string) => void;
 }
 
@@ -104,8 +125,8 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
   };
 
   const tokenClientMock = {
-    callback: (_resp: any) => {},
-    error_callback: undefined as ((e: any) => void) | undefined,
+    callback: (_resp: MockGisTokenResponse) => {},
+    error_callback: undefined as ((e: MockGisTokenError) => void) | undefined,
     requestAccessToken: (cfg?: { prompt?: string; hint?: string }) => {
       tokenClientRequests.push(cfg ?? {});
       if (env.triggerTokenResponse) {
@@ -120,10 +141,10 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
     location: locationObj,
     history: historyObj,
     matchMedia: () => ({ matches: Boolean(options?.iosPwa) }),
-    addEventListener: (type: string, fn: any) => {
+    addEventListener: (type: string, fn: (e: StorageEvent) => void) => {
       if (type === 'storage') storageListeners.add(fn);
     },
-    removeEventListener: (type: string, fn: any) => {
+    removeEventListener: (type: string, fn: (e: StorageEvent) => void) => {
       if (type === 'storage') storageListeners.delete(fn);
     },
     google: {
@@ -173,10 +194,7 @@ function setupBrowserGlobals(options?: { online?: boolean; iosPwa?: boolean }): 
 }
 
 describe('Google OAuth Option A persistence & silent reconnect', () => {
-  const origLocal = globalThis.localStorage;
-  const origSession = globalThis.sessionStorage;
-  const origWindow = globalThis.window;
-  const origNavigator = globalThis.navigator;
+  const savedGlobals = saveGlobalDescriptors(['localStorage', 'sessionStorage', 'window', 'navigator']);
   const origFetch = globalThis.fetch;
 
   beforeEach(() => {
@@ -194,10 +212,7 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     resetAuthStateForTests();
-    Object.defineProperty(globalThis, 'localStorage', { value: origLocal, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'sessionStorage', { value: origSession, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true, writable: true });
+    restoreGlobalDescriptors(savedGlobals);
     globalThis.fetch = origFetch;
   });
 
@@ -610,8 +625,17 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
   it('detects missing or granted drive.file scope in OAuth redirect hash and cross-tab storage sync', async () => {
     const env = setupBrowserGlobals();
 
+    localStorage.setItem(
+      'ordervault.google.oauth_state.v1',
+      JSON.stringify({
+        state: 'st_partial_scope_1',
+        silent: false,
+        switchAccount: false,
+        createdAt: Date.now(),
+      }),
+    );
     env.setHash(
-      '#access_token=tok_redir_partial&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20openid',
+      '#access_token=tok_redir_partial&expires_in=3600&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20openid&state=st_partial_scope_1',
     );
     const partial = await consumeOAuthRedirectHash();
     expect(partial).toEqual({
@@ -675,5 +699,53 @@ describe('Google OAuth Option A persistence & silent reconnect', () => {
     expect(getCachedSession()?.accessToken).toBe('tok_tab_b_with_drive');
     expect(getScopeInsufficientSession()).toBeNull();
     unsubscribe();
+  });
+
+  it('rejects unsolicited or missing-state OAuth redirect hashes (CSRF session-fixation protection)', async () => {
+    const env = setupBrowserGlobals();
+
+    env.setHash('#access_token=tok_attacker_1&expires_in=3600');
+    await expect(consumeOAuthRedirectHash()).rejects.toThrow(/OAuth state mismatch/);
+    expect(getCachedSession()).toBeNull();
+
+    localStorage.setItem(
+      'ordervault.google.oauth_state.v1',
+      JSON.stringify({ state: 'st_expected_99', silent: false, createdAt: Date.now() }),
+    );
+    env.setHash('#access_token=tok_attacker_2&expires_in=3600');
+    await expect(consumeOAuthRedirectHash()).rejects.toThrow(/OAuth state mismatch/);
+    expect(getCachedSession()).toBeNull();
+  });
+
+  it('settles superseded background silent refresh without deadlocking interactive sign-in', async () => {
+    const env = setupBrowserGlobals();
+    const captured: { silentCb: ((r: MockGisTokenResponse) => void) | null } = { silentCb: null };
+
+    env.triggerTokenResponse = (req, cb) => {
+      if (req.prompt === 'none') {
+        captured.silentCb = cb;
+        return;
+      }
+      cb({
+        access_token: 'tok_interactive_win',
+        expires_in: 3600,
+        scope: `email ${DRIVE_FILE_SCOPE}`,
+      });
+    };
+
+    const bgPromise = getValidAccessToken();
+    const interactiveRes = await requestGoogleAccessToken({
+      interactive: true,
+      prompt: 'select_account',
+    });
+    expect(interactiveRes.accessToken).toBe('tok_interactive_win');
+
+    captured.silentCb?.({
+      access_token: 'tok_stale_silent',
+      expires_in: 3600,
+      scope: `email ${DRIVE_FILE_SCOPE}`,
+    });
+    await expect(bgPromise).resolves.toBe('tok_interactive_win');
+    expect(getCachedSession()?.accessToken).toBe('tok_interactive_win');
   });
 });

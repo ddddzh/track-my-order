@@ -20,6 +20,7 @@ import { createOrdersItemsCrudSlice } from './slices/ordersItemsCrudSlice';
 import { createShipmentsReturnsCrudSlice } from './slices/shipmentsReturnsCrudSlice';
 import { createWorkspaceDiscoverySlice } from './slices/workspaceDiscoverySlice';
 import { createWorkspaceLifecycleSlice } from './slices/workspaceLifecycleSlice';
+import { createWorkspaceShareSlice } from './slices/workspaceShareSlice';
 import { createWorkspaceSyncSlice } from './slices/workspaceSyncSlice';
 import {
   computeFrame0BootState,
@@ -30,6 +31,8 @@ import {
   setBrowserHash,
   type ActiveTab,
   type AppState,
+  type PersistBundleFn,
+  type StoreGet,
   type StoreSet,
 } from './storeTypes';
 
@@ -37,14 +40,21 @@ export { isPendingQueuedAttachment };
 
 const initialBoot = computeFrame0BootState();
 
-export const useAppStore = create<AppState>((rawSet, get) => {
-  const hasNewToast = (patch: Partial<AppState>): boolean =>
+function hasNewToast(patch: Partial<AppState>): boolean {
+  return (
     'toastMessage' in patch &&
     typeof patch.toastMessage === 'string' &&
     patch.toastMessage.trim().length > 0 &&
-    !('toastSeq' in patch);
+    !('toastSeq' in patch)
+  );
+}
 
-  const set: StoreSet = (partial) => {
+function createTrackedStoreSetter(
+  rawSet: (
+    partial: Partial<AppState> | ((state: AppState) => Partial<AppState>),
+  ) => void,
+): StoreSet {
+  return (partial) => {
     if (typeof partial === 'function') {
       rawSet((state) => {
         const next = partial(state);
@@ -64,60 +74,21 @@ export const useAppStore = create<AppState>((rawSet, get) => {
     }
     rawSet(partial);
   };
+}
 
-  const persistCurrentBundleToCache = createPersistCurrentBundleToCache(get);
-  const runFlushLocked = createRunFlushLocked(set, get, persistCurrentBundleToCache);
-  const executeOptimisticMutation = createOptimisticMutationExecutor(
-    set,
-    get,
-    persistCurrentBundleToCache,
-    runFlushLocked,
-  );
-  const { ensureOnlineReadyForCatalogOp, executeLockedCatalogMutation } =
-    createCatalogMutationHelpers(set, get, persistCurrentBundleToCache, runFlushLocked);
+type CoreUiActionKeys =
+  | 'setActiveTab' | 'setSelectedOrderId' | 'openOrderDetail' | 'openShipmentDetail' | 'openReturnDetail'
+  | 'closeShipmentDetail' | 'closeReturnDetail' | 'clearOrderFocusTarget' | 'setNewOrderSheetOpen'
+  | 'openShareModal' | 'closeShareModal' | 'markWorkspaceShared' | 'clearPendingLink'
+  | 'dismissAccessBlocked' | 'clearError' | 'clearToast' | 'getEntities' | 'getEntityCandidates'
+  | 'getEntityReferenceCounts';
 
+function createCoreUiActions(
+  set: StoreSet,
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+): Pick<AppState, CoreUiActionKeys> {
   return {
-    activeTab: initialBoot.activeTab,
-    settingsResetNonce: 0,
-    selectedOrderId: null,
-    orderFocusTarget: null,
-    activeShipmentId: null,
-    activeReturnId: null,
-    newOrderSheetOpen: false,
-    shareModalOpen: false,
-    shareTargetWorkspace: null,
-
-    isAuthenticated: initialBoot.isAuthenticated,
-    userProfile: initialBoot.userProfile,
-    rememberedAccount: initialBoot.rememberedAccount,
-    staySignedIn: initialBoot.staySignedIn,
-    sessionExpired: initialBoot.sessionExpired,
-    missingDriveScope: initialBoot.missingDriveScope,
-    driveScopeRetryNotice: initialBoot.driveScopeRetryNotice,
-
-    discoveredWorkspaces: [],
-    recentWorkspaces: loadRecentWorkspaces(),
-    activeWorkspace: initialBoot.activeWorkspace,
-    snapshot: initialBoot.snapshot,
-    baseSnapshot: initialBoot.baseSnapshot,
-    syncMeta: initialBoot.syncMeta,
-    syncState: initialBoot.syncState,
-    unsyncedCount: initialBoot.unsyncedCount,
-    lastSyncedAt: initialBoot.lastSyncedAt,
-    isHydratingCache: initialBoot.isHydratingCache,
-    permissionDeniedRemoteSnapshot: null,
-    pendingAttachmentRecords: [],
-    entities: initialBoot.entities,
-    pendingLink: initialBoot.pendingLink,
-    accessBlocked: null,
-    applicationsFolder: initialBoot.applicationsFolder,
-
-    busyMessage: initialBoot.busyMessage,
-    errorMessage: null,
-    toastMessage: null,
-    toastAction: null,
-    toastSeq: 0,
-
     setActiveTab: (tab) => {
       const normalized: ActiveTab = tab === 'refunds' ? 'inbox' : tab;
       if (normalized === 'settings' && get().activeTab === 'settings') {
@@ -219,7 +190,67 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       const snap = get().snapshot;
       return snap ? getEntityReferenceCounts(snap) : {};
     },
+  };
+}
 
+export const useAppStore = create<AppState>((rawSet, get) => {
+  const set = createTrackedStoreSetter(rawSet);
+  const persistCurrentBundleToCache = createPersistCurrentBundleToCache(get);
+  const runFlushLocked = createRunFlushLocked(set, get, persistCurrentBundleToCache);
+  const executeOptimisticMutation = createOptimisticMutationExecutor(
+    set,
+    get,
+    persistCurrentBundleToCache,
+    runFlushLocked,
+  );
+  const { ensureOnlineReadyForCatalogOp, executeLockedCatalogMutation } =
+    createCatalogMutationHelpers(set, get, persistCurrentBundleToCache, runFlushLocked);
+
+  return {
+    activeTab: initialBoot.activeTab,
+    settingsResetNonce: 0,
+    selectedOrderId: null,
+    orderFocusTarget: null,
+    activeShipmentId: null,
+    activeReturnId: null,
+    newOrderSheetOpen: false,
+    shareModalOpen: false,
+    shareTargetWorkspace: null,
+
+    isAuthenticated: initialBoot.isAuthenticated,
+    userProfile: initialBoot.userProfile,
+    rememberedAccount: initialBoot.rememberedAccount,
+    staySignedIn: initialBoot.staySignedIn,
+    sessionExpired: initialBoot.sessionExpired,
+    missingDriveScope: initialBoot.missingDriveScope,
+    driveScopeRetryNotice: initialBoot.driveScopeRetryNotice,
+
+    discoveredWorkspaces: [],
+    recentWorkspaces: initialBoot.isAuthenticated
+      ? loadRecentWorkspaces(initialBoot.userProfile?.email ?? initialBoot.rememberedAccount?.email)
+      : [],
+    activeWorkspace: initialBoot.activeWorkspace,
+    snapshot: initialBoot.snapshot,
+    baseSnapshot: initialBoot.baseSnapshot,
+    syncMeta: initialBoot.syncMeta,
+    syncState: initialBoot.syncState,
+    unsyncedCount: initialBoot.unsyncedCount,
+    lastSyncedAt: initialBoot.lastSyncedAt,
+    isHydratingCache: initialBoot.isHydratingCache,
+    permissionDeniedRemoteSnapshot: null,
+    pendingAttachmentRecords: [],
+    entities: initialBoot.entities,
+    pendingLink: initialBoot.pendingLink,
+    accessBlocked: null,
+    applicationsFolder: initialBoot.applicationsFolder,
+
+    busyMessage: initialBoot.busyMessage,
+    errorMessage: null,
+    toastMessage: null,
+    toastAction: null,
+    toastSeq: 0,
+
+    ...createCoreUiActions(set, get, persistCurrentBundleToCache),
     ...createAuthBootSlice(set, get, persistCurrentBundleToCache),
     ...createAuthInteractiveSlice(set, get, persistCurrentBundleToCache),
     ...createAuthCrossTabSlice(set, get, persistCurrentBundleToCache),
@@ -230,6 +261,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       persistCurrentBundleToCache,
       executeOptimisticMutation,
     ),
+    ...createWorkspaceShareSlice(get),
     ...createWorkspaceSyncSlice(
       set,
       get,

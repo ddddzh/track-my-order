@@ -174,6 +174,7 @@ async function finalizeSchemaV2AndDedupeOnOpen(
           spreadsheetId,
           rawEntitiesRows,
           nextSnapshot,
+          dupPlan,
         );
       }
 

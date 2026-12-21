@@ -2,30 +2,27 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   ChevronRight,
-  ExternalLink,
-  FileSpreadsheet,
   FolderInput,
-  FolderOpen,
-  Image as ImageIcon,
   Lock,
-  Paperclip,
   Pencil,
   Trash2,
 } from 'lucide-react';
-import type { SchemaMigrationStatus, WorkspaceDescriptor } from '../../../types/domain';
+import type { DatabaseMeta, SchemaMigrationStatus, WorkspaceDescriptor } from '../../../types/domain';
 import {
   deriveWorkspaceAccessSummary,
   type WorkspaceAccessSummary,
 } from '../../../lib/workspaceAccessState';
 import {
-  getDriveFolderUrl,
-  getSpreadsheetEditUrl,
   getWorkspaceDisplayName,
   getWorkspaceLocationText,
 } from '../../../lib/workspaceUrl';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import { lazyComponent } from '../../ui/LazyBoundary';
+import {
+  resolveWorkspaceDriveUrls,
+  WorkspaceDriveSimpleList,
+} from '../../workspace/WorkspaceDriveLinks';
 
 const WorkspaceRenameModal = lazyComponent(() =>
   import('../../workspace/WorkspaceActionModals').then((m) => m.WorkspaceRenameModal),
@@ -86,19 +83,15 @@ function DatabaseProtectionBanner({
 
 function DatabaseGoogleActionsAndLinks({
   activeWorkspace,
+  meta,
   access,
-  dedicatedRootFolderId,
-  attachmentsFolderId,
-  imagesFolderId,
   onOpenRename,
   onOpenMove,
   onOpenTrash,
 }: {
   activeWorkspace: WorkspaceDescriptor;
+  meta: DatabaseMeta;
   access: WorkspaceAccessSummary;
-  dedicatedRootFolderId: string;
-  attachmentsFolderId: string;
-  imagesFolderId: string;
   onOpenRename: () => void;
   onOpenMove: () => void;
   onOpenTrash: () => void;
@@ -106,6 +99,7 @@ function DatabaseGoogleActionsAndLinks({
   const { dict } = useI18n();
   const dDict = dict.settings.dbManage;
   if (activeWorkspace.mode !== 'google') return null;
+  const driveUrls = resolveWorkspaceDriveUrls(activeWorkspace, meta, access.isDedicatedFolder);
 
   return (
     <>
@@ -151,65 +145,15 @@ function DatabaseGoogleActionsAndLinks({
         <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
           {dDict.secDriveLinks}
         </h3>
-        <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-          <a
-            href={getSpreadsheetEditUrl(activeWorkspace.id)}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-          >
-            <span className="flex items-center gap-2.5">
-              <FileSpreadsheet className="h-4 w-4 text-[#34C759]" aria-hidden="true" />
-              <span>{dDict.openSheetRow}</span>
-            </span>
-            <ExternalLink className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-          </a>
-
-          {dedicatedRootFolderId && (
-            <a
-              href={getDriveFolderUrl(dedicatedRootFolderId)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-            >
-              <span className="flex items-center gap-2.5">
-                <FolderOpen className="h-4 w-4 text-[#FF9500]" aria-hidden="true" />
-                <span>{dDict.openRootRow}</span>
-              </span>
-              <ExternalLink className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-            </a>
-          )}
-
-          {attachmentsFolderId && (
-            <a
-              href={getDriveFolderUrl(attachmentsFolderId)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-            >
-              <span className="flex items-center gap-2.5">
-                <Paperclip className="h-4 w-4 text-[#007AFF]" aria-hidden="true" />
-                <span>{dDict.openAttachmentsRow}</span>
-              </span>
-              <ExternalLink className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-            </a>
-          )}
-
-          {imagesFolderId && (
-            <a
-              href={getDriveFolderUrl(imagesFolderId)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between px-4 py-3.5 text-[14px] text-[#1C1C1E] hover:bg-black/[0.02]"
-            >
-              <span className="flex items-center gap-2.5">
-                <ImageIcon className="h-4 w-4 text-[#30B0C7]" aria-hidden="true" />
-                <span>{dDict.openImagesRow}</span>
-              </span>
-              <ExternalLink className="h-4 w-4 text-[#C7C7CC]" aria-hidden="true" />
-            </a>
-          )}
-        </div>
+        <WorkspaceDriveSimpleList
+          urls={driveUrls}
+          labels={{
+            sheet: dDict.openSheetRow,
+            root: dDict.openRootRow,
+            attachments: dDict.openAttachmentsRow,
+            images: dDict.openImagesRow,
+          }}
+        />
       </section>
 
       {access.canTrash && (
@@ -265,12 +209,6 @@ export function DatabaseManagePanel() {
   else if (access.accessMode === 'owner_rw') accessValueText = dDict.accessOwnerRw;
   else if (access.accessMode === 'shared_rw') accessValueText = dDict.accessSharedRw;
 
-  const dedicatedRootFolderId = access.isDedicatedFolder
-    ? activeWorkspace.rootFolderId || meta.root_folder_id || ''
-    : '';
-  const attachmentsFolderId =
-    activeWorkspace.attachmentsFolderId || meta.attachments_folder_id || '';
-  const imagesFolderId = activeWorkspace.imagesFolderId || meta.images_folder_id || '';
   const pendingAttCount = syncMeta.pendingAttachmentCount ?? 0;
 
   const tableCounts = [
@@ -361,10 +299,8 @@ export function DatabaseManagePanel() {
 
       <DatabaseGoogleActionsAndLinks
         activeWorkspace={activeWorkspace}
+        meta={meta}
         access={access}
-        dedicatedRootFolderId={dedicatedRootFolderId}
-        attachmentsFolderId={attachmentsFolderId}
-        imagesFolderId={imagesFolderId}
         onOpenRename={() => setRenameOpen(true)}
         onOpenMove={() => setMoveOpen(true)}
         onOpenTrash={() => setTrashOpen(true)}

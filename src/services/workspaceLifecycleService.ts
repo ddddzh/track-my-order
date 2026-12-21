@@ -1,6 +1,10 @@
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../types/domain';
 import { nowIso } from '../lib/id';
 import {
+  getActiveAccountEmailHint,
+  isStaySignedInEnabled,
+} from '../lib/google/auth';
+import {
   buildWorkspaceAppUrl,
   buildWorkspaceReadmeContent,
 } from '../lib/workspaceUrl';
@@ -32,38 +36,105 @@ import {
 import { initializeDatabaseSpreadsheet } from '../lib/google/sheetsClient';
 
 const RECENT_WORKSPACES_KEY = 'ordervault.recent.workspaces.v1';
+const DEFAULT_RECENT_ACCOUNT_BUCKET = '__default__';
 
-export function loadRecentWorkspaces(): WorkspaceDescriptor[] {
+function normalizeRecentAccountBucket(accountEmail?: string | null): string {
+  const clean = (accountEmail ?? getActiveAccountEmailHint() ?? '').trim().toLowerCase();
+  return clean || DEFAULT_RECENT_ACCOUNT_BUCKET;
+}
+
+function sanitizeRecentList(items: unknown): WorkspaceDescriptor[] {
+  if (!Array.isArray(items)) return [];
+  return items.filter(
+    (item): item is WorkspaceDescriptor =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      (item as WorkspaceDescriptor).mode === 'google' &&
+      (item as WorkspaceDescriptor).id !== 'demo-local',
+  );
+}
+
+function readRecentWorkspacesMap(): Record<string, WorkspaceDescriptor[]> {
+  if (typeof localStorage === 'undefined') return {};
   try {
     const raw = localStorage.getItem(RECENT_WORKSPACES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as WorkspaceDescriptor[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item) => item && item.mode === 'google' && item.id !== 'demo-local');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return { [DEFAULT_RECENT_ACCOUNT_BUCKET]: sanitizeRecentList(parsed) };
+    }
+    if (!parsed || typeof parsed !== 'object') return {};
+    const map: Record<string, WorkspaceDescriptor[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const list = sanitizeRecentList(v);
+      if (list.length > 0) {
+        map[k] = list;
+      }
+    }
+    return map;
   } catch {
-    return [];
+    return {};
   }
 }
 
-export function rememberWorkspace(ws: WorkspaceDescriptor): WorkspaceDescriptor[] {
-  if (ws.mode !== 'google') return loadRecentWorkspaces();
-  const existing = loadRecentWorkspaces().filter((item) => item.id !== ws.id);
-  const next = [{ ...ws, lastOpenedAt: nowIso() }, ...existing].slice(0, 12);
+function writeRecentWorkspacesMap(map: Record<string, WorkspaceDescriptor[]>): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(next));
+    const keys = Object.keys(map).filter((k) => map[k]?.length > 0);
+    if (keys.length === 0) {
+      localStorage.removeItem(RECENT_WORKSPACES_KEY);
+      return;
+    }
+    const clean: Record<string, WorkspaceDescriptor[]> = {};
+    for (const k of keys) clean[k] = map[k];
+    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(clean));
   } catch {
-    // ignore
+    // ignore storage quota errors
   }
+}
+
+export function loadRecentWorkspaces(accountEmail?: string | null): WorkspaceDescriptor[] {
+  const bucket = normalizeRecentAccountBucket(accountEmail);
+  const map = readRecentWorkspacesMap();
+  return map[bucket] ?? [];
+}
+
+export function rememberWorkspace(
+  ws: WorkspaceDescriptor,
+  accountEmail?: string | null,
+): WorkspaceDescriptor[] {
+  const bucket = normalizeRecentAccountBucket(accountEmail);
+  const current = loadRecentWorkspaces(accountEmail);
+  if (ws.mode !== 'google') return current;
+  const existing = current.filter((item) => item.id !== ws.id);
+  const next = [{ ...ws, lastOpenedAt: nowIso() }, ...existing].slice(0, 12);
+  if (!isStaySignedInEnabled()) {
+    const map = readRecentWorkspacesMap();
+    if (bucket in map) {
+      delete map[bucket];
+      writeRecentWorkspacesMap(map);
+    }
+    return next;
+  }
+  const map = readRecentWorkspacesMap();
+  map[bucket] = next;
+  writeRecentWorkspacesMap(map);
   return next;
 }
 
-export function removeRecentWorkspace(workspaceId: string): WorkspaceDescriptor[] {
-  const next = loadRecentWorkspaces().filter((item) => item.id !== workspaceId);
-  try {
-    localStorage.setItem(RECENT_WORKSPACES_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
+export function removeRecentWorkspace(
+  workspaceId: string,
+  accountEmail?: string | null,
+): WorkspaceDescriptor[] {
+  const bucket = normalizeRecentAccountBucket(accountEmail);
+  const map = readRecentWorkspacesMap();
+  const next = (map[bucket] ?? []).filter((item) => item.id !== workspaceId);
+  if (next.length > 0 && isStaySignedInEnabled()) {
+    map[bucket] = next;
+  } else {
+    delete map[bucket];
   }
+  writeRecentWorkspacesMap(map);
   return next;
 }
 
@@ -242,17 +313,30 @@ export async function createGoogleWorkspace(options: {
     APP_ROLE_WORKSPACE_ROOT,
   );
 
-  const [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
-    createSpreadsheetInFolder(rootFolder.id, `${cleanFolderName} (DB)`),
-    createSubfolder(rootFolder.id, 'images', APP_ROLE_IMAGES_ROOT),
-    createSubfolder(rootFolder.id, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
-  ]);
+  let sheetFile: DriveFileMeta;
+  let imagesFolder: DriveFileMeta;
+  let attachmentsFolder: DriveFileMeta;
+  let meta: DatabaseSnapshot['meta'];
+  try {
+    [sheetFile, imagesFolder, attachmentsFolder] = await Promise.all([
+      createSpreadsheetInFolder(rootFolder.id, `${cleanFolderName} (DB)`),
+      createSubfolder(rootFolder.id, 'images', APP_ROLE_IMAGES_ROOT),
+      createSubfolder(rootFolder.id, 'attachments', APP_ROLE_ATTACHMENTS_ROOT),
+    ]);
 
-  const meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
-    rootFolderId: rootFolder.id,
-    attachmentsFolderId: attachmentsFolder.id,
-    imagesFolderId: imagesFolder.id,
-  });
+    meta = await initializeDatabaseSpreadsheet(sheetFile.id, {
+      rootFolderId: rootFolder.id,
+      attachmentsFolderId: attachmentsFolder.id,
+      imagesFolderId: imagesFolder.id,
+    });
+  } catch (err) {
+    try {
+      await trashDriveFile(rootFolder.id);
+    } catch {
+      // Best-effort rollback so failed DB initialization never leaves an orphaned db_sheet
+    }
+    throw err;
+  }
 
   const appUrl = buildWorkspaceAppUrl({
     sheetId: sheetFile.id,

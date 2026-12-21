@@ -162,7 +162,7 @@ export function formatFileSize(bytes: number): string {
   return `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`;
 }
 
-function canvasToBlob(
+export function canvasToBlob(
   canvas: HTMLCanvasElement,
   mimeType: string,
   quality: number,
@@ -180,7 +180,7 @@ function canvasToBlob(
   });
 }
 
-function loadImageElementFromObjectUrl(objectUrl: string): Promise<HTMLImageElement> {
+export function loadImageElementFromObjectUrl(objectUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -189,15 +189,87 @@ function loadImageElementFromObjectUrl(objectUrl: string): Promise<HTMLImageElem
   });
 }
 
+function canRunBrowserCanvasCompression(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function' &&
+    typeof Image !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function'
+  );
+}
+
+async function encodeAdaptiveCompressedBlob(
+  canvas: HTMLCanvasElement,
+  config: CompressionProfileConfig,
+  targetBytes: number,
+): Promise<{ chosenMime: 'image/webp' | 'image/jpeg'; bestBlob: Blob | null }> {
+  let chosenMime: 'image/webp' | 'image/jpeg' = 'image/webp';
+  let bestBlob = await canvasToBlob(canvas, 'image/webp', config.webpQualitySteps[0]);
+  if (!bestBlob || bestBlob.size === 0 || bestBlob.type !== 'image/webp') {
+    chosenMime = 'image/jpeg';
+    bestBlob = await canvasToBlob(canvas, 'image/jpeg', config.jpegQualitySteps[0]);
+  }
+  if (!bestBlob || bestBlob.size <= targetBytes) {
+    return { chosenMime, bestBlob };
+  }
+
+  const qualitySteps =
+    chosenMime === 'image/webp' ? config.webpQualitySteps : config.jpegQualitySteps;
+  for (let i = 1; i < qualitySteps.length; i += 1) {
+    const nextBlob = await canvasToBlob(canvas, chosenMime, qualitySteps[i]);
+    if (!nextBlob || nextBlob.size === 0 || nextBlob.size >= bestBlob.size) {
+      continue;
+    }
+    bestBlob = nextBlob;
+    if (bestBlob.size <= targetBytes) {
+      break;
+    }
+  }
+  return { chosenMime, bestBlob };
+}
+
+function releaseCompressionResources(
+  img: HTMLImageElement | null,
+  canvas: HTMLCanvasElement | null,
+  objectUrl: string,
+): void {
+  if (img) {
+    img.onload = null;
+    img.onerror = null;
+    img.src = '';
+  }
+  if (canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function buildUncompressedResult(
+  file: File,
+  profile: AttachmentCompressionProfile,
+  dims?: { width: number; height: number },
+): AttachmentCompressionResult {
+  return {
+    file,
+    originalSize: file.size,
+    compressedSize: file.size,
+    wasCompressed: false,
+    ...(dims ? { width: dims.width, height: dims.height } : {}),
+    profile,
+  };
+}
+
 /**
- * Extreme client-side full-color image compression tailored to the attachment's functional tag:
- * - Uses `URL.createObjectURL` (not Base64 `FileReader`) for low RAM usage on iOS Safari PWA.
- * - Immediately releases Canvas backing memory (`width = height = 0`) after encoding.
- * - Prefers WebP when genuinely supported by the browser (verifies `blob.type === 'image/webp'`),
- *   falling back seamlessly to JPEG on WebKit builds lacking WebP encoding.
- * - Runs at most 3 adaptive quality steps bounded by a strict legibility floor.
- * - Fail-safe: preserves the original file whenever compression fails, is unsupported (e.g. HEIC
- *   on desktop Chrome), or does not reduce file size.
+ * Extreme client-side full-color image compression tailored to the attachment's functional tag.
  */
 export async function compressAttachmentFile(
   file: File,
@@ -206,22 +278,8 @@ export async function compressAttachmentFile(
   const config = getCompressionProfileConfig(category);
   const originalSize = file.size;
 
-  if (
-    shouldSkipAttachmentCompression(file) ||
-    typeof window === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function' ||
-    typeof Image === 'undefined' ||
-    typeof document === 'undefined' ||
-    typeof document.createElement !== 'function'
-  ) {
-    return {
-      file,
-      originalSize,
-      compressedSize: originalSize,
-      wasCompressed: false,
-      profile: config.profile,
-    };
+  if (shouldSkipAttachmentCompression(file) || !canRunBrowserCanvasCompression()) {
+    return buildUncompressedResult(file, config.profile);
   }
 
   let objectUrl = '';
@@ -242,57 +300,28 @@ export async function compressAttachmentFile(
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      return {
-        file,
-        originalSize,
-        compressedSize: originalSize,
-        wasCompressed: false,
+      return buildUncompressedResult(file, config.profile, {
         width: naturalWidth,
         height: naturalHeight,
-        profile: config.profile,
-      };
+      });
     }
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    // White background so transparent PNGs convert cleanly without black artifacts
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    // Probe WebP encoding on the first step; if unsupported (e.g. Safari returning image/png), use JPEG
-    let chosenMime: 'image/webp' | 'image/jpeg' = 'image/webp';
-    let bestBlob = await canvasToBlob(canvas, 'image/webp', config.webpQualitySteps[0]);
-    if (!bestBlob || bestBlob.size === 0 || bestBlob.type !== 'image/webp') {
-      chosenMime = 'image/jpeg';
-      bestBlob = await canvasToBlob(canvas, 'image/jpeg', config.jpegQualitySteps[0]);
-    }
-
-    const qualitySteps =
-      chosenMime === 'image/webp' ? config.webpQualitySteps : config.jpegQualitySteps;
-
-    if (bestBlob && bestBlob.size > targetBytes) {
-      for (let i = 1; i < qualitySteps.length; i += 1) {
-        const nextBlob = await canvasToBlob(canvas, chosenMime, qualitySteps[i]);
-        if (nextBlob && nextBlob.size > 0 && nextBlob.size < bestBlob.size) {
-          bestBlob = nextBlob;
-          if (bestBlob.size <= targetBytes) {
-            break;
-          }
-        }
-      }
-    }
-
+    const { chosenMime, bestBlob } = await encodeAdaptiveCompressedBlob(
+      canvas,
+      config,
+      targetBytes,
+    );
     if (!bestBlob || bestBlob.size === 0 || bestBlob.size >= originalSize) {
-      return {
-        file,
-        originalSize,
-        compressedSize: originalSize,
-        wasCompressed: false,
+      return buildUncompressedResult(file, config.profile, {
         width: naturalWidth,
         height: naturalHeight,
-        profile: config.profile,
-      };
+      });
     }
 
     const ext = chosenMime === 'image/webp' ? '.webp' : '.jpg';
@@ -312,31 +341,8 @@ export async function compressAttachmentFile(
       profile: config.profile,
     };
   } catch {
-    return {
-      file,
-      originalSize,
-      compressedSize: originalSize,
-      wasCompressed: false,
-      profile: config.profile,
-    };
+    return buildUncompressedResult(file, config.profile);
   } finally {
-    if (img) {
-      // Hint immediate decoded bitmap release on iOS Safari PWA
-      img.onload = null;
-      img.onerror = null;
-      img.src = '';
-    }
-    if (canvas) {
-      // Explicitly free iOS Safari canvas backing memory
-      canvas.width = 0;
-      canvas.height = 0;
-    }
-    if (objectUrl && typeof URL.revokeObjectURL === 'function') {
-      try {
-        URL.revokeObjectURL(objectUrl);
-      } catch {
-        // ignore
-      }
-    }
+    releaseCompressionResources(img, canvas, objectUrl);
   }
 }

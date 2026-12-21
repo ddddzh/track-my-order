@@ -1,6 +1,11 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
+import { resetAppStoreForTests } from './testCleanupHelpers';
 import type {
   AttachmentRecord,
   DatabaseSnapshot,
@@ -21,7 +26,10 @@ import {
   clearNegativeAttachmentPreviewCache,
   getExternalAttachmentOpenUrl,
   getLocalAttachmentPreviewUrl,
+  makeAttachmentPreviewKey,
+  releaseAttachmentPreviewKey,
   resolveInlineImagePreviewUrl,
+  retainAttachmentPreviewKey,
   sanitizeExternalHttpUrl,
   setLocalAttachmentPreviewUrl,
 } from '../attachmentPreview';
@@ -406,27 +414,30 @@ describe('AUD-06 & AUD-10: Preview ObjectURL lifecycle, LRU eviction, 401 retry 
     expect(forbiddenCalls).toBe(1);
     expect(__attachmentPreviewTesting.isNegativelyCached('file_403')).toBe(true);
 
-    // Bounded LRU eviction revokes oldest blob URLs beyond cap
+    // Bounded LRU eviction revokes oldest unmounted blob URLs beyond cap while protecting mounted retained keys
+    const pinnedKey = makeAttachmentPreviewKey('file_pinned_qr');
+    retainAttachmentPreviewKey(pinnedKey);
+    const pinnedUrl = await resolveInlineImagePreviewUrl('file_pinned_qr', { workspaceMode: 'google' });
+    expect(pinnedUrl).toBeTruthy();
+
     const cap = __attachmentPreviewTesting.MAX_DRIVE_BLOB_CACHE_ENTRIES;
     for (let i = 0; i < cap + 5; i += 1) {
       await resolveInlineImagePreviewUrl(`file_cap_${i}`, { workspaceMode: 'google' });
     }
     expect(__attachmentPreviewTesting.getDriveBlobCacheSize()).toBe(cap);
+    expect(revoked).not.toContain(pinnedUrl);
+    releaseAttachmentPreviewKey(pinnedKey);
     expect(revoked.length).toBeGreaterThanOrEqual(5);
   });
 });
 
 describe('AUD-11: Tuned compression profiles & mocked Canvas execution/teardown', () => {
-  const originalWindow = globalThis.window;
-  const originalDocument = globalThis.document;
-  const originalImage = globalThis.Image;
+  const savedDomGlobals = saveGlobalDescriptors(['window', 'document', 'Image']);
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
 
   afterEach(() => {
-    Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
-    Object.defineProperty(globalThis, 'document', { value: originalDocument, configurable: true });
-    Object.defineProperty(globalThis, 'Image', { value: originalImage, configurable: true });
+    restoreGlobalDescriptors(savedDomGlobals);
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
   });
@@ -543,10 +554,10 @@ describe('AUD-03, AUD-08 & AUD-12: Google-mode Drive/Sheets orchestration, rollb
   });
 
   afterEach(() => {
+    resetAppStoreForTests();
     globalThis.fetch = originalFetch;
     clearWorkspaceFolderCaches();
     clearAllAttachmentPreviewCaches();
-    useAppStore.getState().closeWorkspace();
   });
 
   it('recovers trashed order folder before upload, rolls back Drive uploads on Sheets append error, and tracks partial failed draft IDs', async () => {
@@ -1071,12 +1082,12 @@ describe('AUD-03, AUD-08 & AUD-12: Google-mode Drive/Sheets orchestration, rollb
 
   it('closes only the topmost Lightbox on Escape without closing the underlying detail drawer (AUD-05)', () => {
     const listeners: Array<(e: KeyboardEvent) => void> = [];
-    const origWindow = globalThis.window;
-    const origDoc = globalThis.document;
+    const savedModalGlobals = saveGlobalDescriptors(['window', 'document']);
 
     Object.defineProperty(globalThis, 'document', {
       value: { body: { style: { overflow: '' } } },
       configurable: true,
+      writable: true,
     });
     Object.defineProperty(globalThis, 'window', {
       value: {
@@ -1087,6 +1098,7 @@ describe('AUD-03, AUD-08 & AUD-12: Google-mode Drive/Sheets orchestration, rollb
         },
       },
       configurable: true,
+      writable: true,
     });
 
     try {
@@ -1111,8 +1123,7 @@ describe('AUD-03, AUD-08 & AUD-12: Google-mode Drive/Sheets orchestration, rollb
       unregisterOpenModal(drawerId);
       expect(listeners).toHaveLength(0);
     } finally {
-      Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true });
-      Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
+      restoreGlobalDescriptors(savedModalGlobals);
     }
   });
 });
@@ -1130,12 +1141,12 @@ describe('Step 5 Regression Guards (AUD-03, AUD-04, AUD-06, AUD-08, AUD-12)', ()
   });
 
   afterEach(() => {
+    resetAppStoreForTests();
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
     clearWorkspaceFolderCaches();
     clearAllAttachmentPreviewCaches();
-    useAppStore.getState().closeWorkspace();
   });
 
   it('AUD-03: keepSheetOpen avoids premature selectedOrderId and cached-folder retry still returns updatedOrder & updatedMeta', async () => {
@@ -1456,7 +1467,7 @@ describe('Step 5 Regression Guards (AUD-03, AUD-04, AUD-06, AUD-08, AUD-12)', ()
     };
 
     const storageMap = new Map<string, string>();
-    const origLocalStorage = globalThis.localStorage;
+    const savedLocalStorage = saveGlobalDescriptors(['localStorage']);
     Object.defineProperty(globalThis, 'localStorage', {
       value: {
         getItem: (k: string) => storageMap.get(k) ?? null,
@@ -1465,6 +1476,7 @@ describe('Step 5 Regression Guards (AUD-03, AUD-04, AUD-06, AUD-08, AUD-12)', ()
         clear: () => storageMap.clear(),
       },
       configurable: true,
+      writable: true,
     });
 
     let releaseUpload!: () => void;
@@ -1549,10 +1561,7 @@ describe('Step 5 Regression Guards (AUD-03, AUD-04, AUD-06, AUD-08, AUD-12)', ()
       expect(useAppStore.getState().activeWorkspace).toBeNull();
       expect(useAppStore.getState().snapshot).toBeNull();
     } finally {
-      Object.defineProperty(globalThis, 'localStorage', {
-        value: origLocalStorage,
-        configurable: true,
-      });
+      restoreGlobalDescriptors(savedLocalStorage);
     }
   });
 });

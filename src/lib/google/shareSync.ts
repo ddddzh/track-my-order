@@ -2,6 +2,7 @@ import {
   APP_ROLE_ATTACHMENTS_ROOT,
   APP_ROLE_IMAGES_ROOT,
   APP_ROLE_KEY,
+  DRIVE_FOLDER_MIME_TYPE,
 } from './config';
 import {
   createDrivePermission,
@@ -13,7 +14,6 @@ import {
   type DrivePermission,
 } from './driveClient';
 
-const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 const ALLOWED_COMPANION_ROLES = new Set<string>([
   APP_ROLE_IMAGES_ROOT,
   APP_ROLE_ATTACHMENTS_ROOT,
@@ -74,7 +74,7 @@ export async function verifyCompanionFolder(
 ): Promise<{ ok: true; meta: DriveFileMeta } | { ok: false; reason: string }> {
   try {
     const meta = await getMetadata(folderId);
-    if (meta.mimeType !== FOLDER_MIME_TYPE || meta.trashed) {
+    if (meta.mimeType !== DRIVE_FOLDER_MIME_TYPE || meta.trashed) {
       return { ok: false, reason: 'Target is not an active folder' };
     }
     const role = meta.appProperties?.[APP_ROLE_KEY];
@@ -96,6 +96,47 @@ export async function verifyCompanionFolder(
   }
 }
 
+async function applyCompanionFolderPermissionAction(params: {
+  folderId: string;
+  normalizedEmail: string;
+  rawEmail: string;
+  action: 'grant' | 'update' | 'remove';
+  role?: 'reader' | 'writer';
+  ops: CompanionSyncDriveOps;
+}): Promise<void> {
+  const { folderId, normalizedEmail, rawEmail, action, role, ops } = params;
+  if (action === 'grant') {
+    await ops.createPermission(folderId, {
+      emailAddress: rawEmail,
+      role: role ?? 'reader',
+      sendNotificationEmail: false,
+    });
+    return;
+  }
+
+  const perms = await ops.listPermissions(folderId);
+  const matching = perms.filter(
+    (p) =>
+      p.emailAddress?.trim().toLowerCase() === normalizedEmail &&
+      !PROTECTED_ROLES.has(p.role) &&
+      !p.permissionDetails?.some((d) => d.inherited === true),
+  );
+
+  if (action === 'update') {
+    const nextRole = role ?? 'reader';
+    for (const perm of matching) {
+      if (perm.role !== nextRole) {
+        await ops.updatePermissionRole(folderId, perm.id, nextRole);
+      }
+    }
+    return;
+  }
+
+  for (const perm of matching) {
+    await ops.deletePermission(folderId, perm.id);
+  }
+}
+
 /**
  * R1 + S1 + S2: Synchronizes permissions on verified app-owned companion folders (`images/`, `attachments/`)
  * for flat/non-dedicated databases across grant, role update, and member removal.
@@ -114,7 +155,8 @@ export async function syncCompanionFolderPermissions(
   const syncedFolderIds: string[] = [];
   const failedFolders: CompanionSyncFailure[] = [];
 
-  const normalizedEmail = options.emailAddress.trim().toLowerCase();
+  const rawEmail = options.emailAddress.trim();
+  const normalizedEmail = rawEmail.toLowerCase();
   const uniqueIds = Array.from(
     new Set(options.companionFolderIds.map((id) => id.trim()).filter(Boolean)),
   );
@@ -134,38 +176,15 @@ export async function syncCompanionFolderPermissions(
     }
 
     try {
-      if (options.action === 'grant') {
-        await ops.createPermission(folderId, {
-          emailAddress: options.emailAddress.trim(),
-          role: options.role ?? 'reader',
-          sendNotificationEmail: false,
-        });
-        syncedFolderIds.push(folderId);
-        continue;
-      }
-
-      const perms = await ops.listPermissions(folderId);
-      const matching = perms.filter(
-        (p) =>
-          p.emailAddress?.trim().toLowerCase() === normalizedEmail &&
-          !PROTECTED_ROLES.has(p.role) &&
-          !p.permissionDetails?.some((d) => d.inherited === true),
-      );
-
-      if (options.action === 'update') {
-        const nextRole = options.role ?? 'reader';
-        for (const perm of matching) {
-          if (perm.role !== nextRole) {
-            await ops.updatePermissionRole(folderId, perm.id, nextRole);
-          }
-        }
-        syncedFolderIds.push(folderId);
-      } else if (options.action === 'remove') {
-        for (const perm of matching) {
-          await ops.deletePermission(folderId, perm.id);
-        }
-        syncedFolderIds.push(folderId);
-      }
+      await applyCompanionFolderPermissionAction({
+        folderId,
+        normalizedEmail,
+        rawEmail,
+        action: options.action,
+        role: options.role,
+        ops,
+      });
+      syncedFolderIds.push(folderId);
     } catch (err) {
       failedFolders.push({
         folderId,

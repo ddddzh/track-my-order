@@ -11,25 +11,10 @@ import type { WorkspaceSyncState } from '../../../store/storeTypes';
 import { getTotalCachedUnsyncedCountForAccount } from '../../../lib/snapshotCache';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
+import { formatRelativeSyncAge } from '../../layout/syncTimeFormat';
 import { SheetModal } from '../../ui/SheetModal';
 
 type AccountConfirmKind = 'switch_account' | 'sign_out' | 'disable_cache' | null;
-
-function formatLastSyncedRelative(
-  lastSyncedAt: string | null,
-  dictSync: ReturnType<typeof useI18n>['dict']['sync'],
-  fmt: ReturnType<typeof useI18n>['fmt'],
-  nowMs = Date.now(),
-): string | null {
-  if (!lastSyncedAt) return null;
-  const parsed = Date.parse(lastSyncedAt);
-  if (!Number.isFinite(parsed)) return null;
-  const diffMin = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
-  if (diffMin < 1) return dictSync.justNow;
-  if (diffMin < 60) return fmt(dictSync.minutesAgo, { count: diffMin });
-  if (diffMin < 24 * 60) return fmt(dictSync.hoursAgo, { count: Math.floor(diffMin / 60) });
-  return fmt(dictSync.daysAgo, { count: Math.floor(diffMin / (24 * 60)) });
-}
 
 function AccountSyncHealthCard({
   syncState,
@@ -57,7 +42,7 @@ function AccountSyncHealthCard({
   const { dict, fmt } = useI18n();
   const aDict = dict.settings.account;
   const pendingRows = Math.max(0, unsyncedCount - pendingFiles);
-  const relSync = formatLastSyncedRelative(lastSyncedAt, dict.sync, fmt);
+  const relSync = formatRelativeSyncAge(lastSyncedAt, dict.sync, fmt);
 
   if (missingDriveScope) {
     return (

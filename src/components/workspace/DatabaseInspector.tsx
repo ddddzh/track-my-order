@@ -2,26 +2,115 @@ import { useState } from 'react';
 import {
   CheckCircle2,
   Database,
-  ExternalLink,
-  FolderOpen,
   Lock,
   ShieldCheck,
   Table2,
 } from 'lucide-react';
-import type { SheetTabName } from '../../types/domain';
+import type { DatabaseSnapshot, SheetTabName } from '../../types/domain';
 import {
   PLAIN_TEXT_COLUMNS,
   serializeMetaToRows,
   SHEET_HEADERS,
   SHEET_TABS,
 } from '../../lib/google/schema';
-import {
-  getDriveFolderUrl,
-  getSpreadsheetEditUrl,
-  getWorkspaceDisplayName,
-} from '../../lib/workspaceUrl';
+import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  resolveWorkspaceDriveUrls,
+  WorkspaceDriveActionPills,
+} from './WorkspaceDriveLinks';
+
+function resolveInspectorTabRows(
+  snapshot: DatabaseSnapshot,
+  selectedTab: SheetTabName,
+): Array<Record<string, unknown>> {
+  switch (selectedTab) {
+    case '_Meta':
+      return serializeMetaToRows(snapshot.meta)
+        .slice(1)
+        .map(([k, v]) => ({ key: k, value: v }));
+    case 'Orders':
+      return snapshot.orders as unknown as Array<Record<string, unknown>>;
+    case 'Items':
+      return snapshot.items as unknown as Array<Record<string, unknown>>;
+    case 'Shipments':
+      return snapshot.shipments as unknown as Array<Record<string, unknown>>;
+    case 'Returns':
+      return snapshot.returns as unknown as Array<Record<string, unknown>>;
+    case 'Attachments':
+      return snapshot.attachments as unknown as Array<Record<string, unknown>>;
+    case 'Entities':
+      return (snapshot.entities ?? []) as unknown as Array<Record<string, unknown>>;
+  }
+}
+
+function InspectorTablePreview({
+  snapshot,
+  selectedTab,
+}: {
+  snapshot: DatabaseSnapshot;
+  selectedTab: SheetTabName;
+}) {
+  const { dict, fmt } = useI18n();
+  const headers = SHEET_HEADERS[selectedTab];
+  const plainTextSet = new Set(PLAIN_TEXT_COLUMNS[selectedTab] ?? []);
+  const rows = resolveInspectorTabRows(snapshot, selectedTab);
+
+  return (
+    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+        <thead className="bg-slate-900 text-white">
+          <tr>
+            {headers.map((col) => (
+              <th key={col} className="whitespace-nowrap px-3 py-2.5 font-mono font-medium">
+                <span className="inline-flex items-center gap-1">
+                  {col}
+                  {plainTextSet.has(col) && (
+                    <span
+                      title={dict.inspector.textBadgeHint}
+                      className="rounded bg-sky-500/20 px-1 py-0.5 text-[10px] text-sky-200"
+                    >
+                      TEXT
+                    </span>
+                  )}
+                </span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={headers.length} className="px-4 py-8 text-center text-slate-400">
+                {fmt(dict.inspector.emptyTable, { tab: selectedTab })}
+              </td>
+            </tr>
+          ) : (
+            rows.map((row, idx) => (
+              <tr key={idx} className="hover:bg-slate-50/80">
+                {headers.map((col) => {
+                  const val = row[col];
+                  const display =
+                    val === null || val === undefined || val === '' ? '—' : String(val);
+                  return (
+                    <td
+                      key={col}
+                      className="max-w-[260px] truncate whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-700"
+                      title={display}
+                    >
+                      {display}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export function DatabaseInspector() {
   const { dict, fmt } = useI18n();
@@ -38,83 +127,6 @@ export function DatabaseInspector() {
     Returns: snapshot.returns.length,
     Attachments: snapshot.attachments.length,
     Entities: (snapshot.entities ?? []).length,
-  };
-
-  const renderTablePreview = () => {
-    const headers = SHEET_HEADERS[selectedTab];
-    const plainTextSet = new Set(PLAIN_TEXT_COLUMNS[selectedTab] ?? []);
-
-    let rows: Array<Record<string, unknown>> = [];
-    if (selectedTab === '_Meta') {
-      const metaRows = serializeMetaToRows(snapshot.meta).slice(1);
-      rows = metaRows.map(([k, v]) => ({ key: k, value: v }));
-    } else if (selectedTab === 'Orders') {
-      rows = snapshot.orders as unknown as Array<Record<string, unknown>>;
-    } else if (selectedTab === 'Items') {
-      rows = snapshot.items as unknown as Array<Record<string, unknown>>;
-    } else if (selectedTab === 'Shipments') {
-      rows = snapshot.shipments as unknown as Array<Record<string, unknown>>;
-    } else if (selectedTab === 'Returns') {
-      rows = snapshot.returns as unknown as Array<Record<string, unknown>>;
-    } else if (selectedTab === 'Attachments') {
-      rows = snapshot.attachments as unknown as Array<Record<string, unknown>>;
-    } else if (selectedTab === 'Entities') {
-      rows = (snapshot.entities ?? []) as unknown as Array<Record<string, unknown>>;
-    }
-
-    return (
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-          <thead className="bg-slate-900 text-white">
-            <tr>
-              {headers.map((col) => (
-                <th key={col} className="whitespace-nowrap px-3 py-2.5 font-mono font-medium">
-                  <span className="inline-flex items-center gap-1">
-                    {col}
-                    {plainTextSet.has(col) && (
-                      <span
-                        title={dict.inspector.textBadgeHint}
-                        className="rounded bg-sky-500/20 px-1 py-0.5 text-[10px] text-sky-200"
-                      >
-                        TEXT
-                      </span>
-                    )}
-                  </span>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={headers.length} className="px-4 py-8 text-center text-slate-400">
-                  {fmt(dict.inspector.emptyTable, { tab: selectedTab })}
-                </td>
-              </tr>
-            ) : (
-              rows.map((row, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/80">
-                  {headers.map((col) => {
-                    const val = row[col];
-                    const display =
-                      val === null || val === undefined || val === '' ? '—' : String(val);
-                    return (
-                      <td
-                        key={col}
-                        className="max-w-[260px] truncate whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-700"
-                        title={display}
-                      >
-                        {display}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-    );
   };
 
   return (
@@ -162,50 +174,19 @@ export function DatabaseInspector() {
 
           <div className="flex flex-wrap items-center gap-2">
             {activeWorkspace.mode === 'google' && (
-              <>
-                <a
-                  href={getSpreadsheetEditUrl(activeWorkspace.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  {dict.inspector.openSheet}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-                {activeWorkspace.isDedicatedRootFolder && snapshot.meta.root_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.root_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
-                    {dict.inspector.openRoot}
-                  </a>
+              <WorkspaceDriveActionPills
+                urls={resolveWorkspaceDriveUrls(
+                  activeWorkspace,
+                  snapshot.meta,
+                  Boolean(activeWorkspace.isDedicatedRootFolder),
                 )}
-                {snapshot.meta.images_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.images_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-teal-600" />
-                    {dict.inspector.openImages}
-                  </a>
-                )}
-                {snapshot.meta.attachments_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.attachments_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-sky-600" />
-                    {dict.inspector.openAttachments}
-                  </a>
-                )}
-              </>
+                labels={{
+                  sheet: dict.inspector.openSheet,
+                  root: dict.inspector.openRoot,
+                  images: dict.inspector.openImages,
+                  attachments: dict.inspector.openAttachments,
+                }}
+              />
             )}
           </div>
         </div>
@@ -246,7 +227,7 @@ export function DatabaseInspector() {
           </h3>
           <span className="text-xs text-slate-500">{dict.inspector.textBadgeHint}</span>
         </div>
-        {renderTablePreview()}
+        <InspectorTablePreview snapshot={snapshot} selectedTab={selectedTab} />
       </div>
     </div>
   );

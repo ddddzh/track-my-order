@@ -186,22 +186,24 @@ export function DeliveredShipmentCard({
               <>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={(e) => {
                     e.stopPropagation();
                     onEditShipment(shipment);
                   }}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#1C1C1E]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#1C1C1E] disabled:opacity-45"
                   title={d.editParcelTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={(e) => {
                     e.stopPropagation();
                     onDeleteShipment(shipment.shipment_id);
                   }}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30] disabled:opacity-45"
                   title={d.deleteParcelTooltip}
                 >
                   <Trash2 className="h-3.5 w-3.5" />

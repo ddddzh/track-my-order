@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, FolderInput, FolderOpen, Trash2 } from 'lucide-react';
 import type { WorkspaceDescriptor } from '../../types/domain';
+import {
+  normalizeCacheAccountEmail,
+  readCachedWorkspacesIndex,
+} from '../../lib/snapshotCache';
 import { getWorkspaceDisplayName, getWorkspaceLocationText } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 
 /* ============================================================================
  * 1. Focused Single-Purpose Rename Modal
@@ -21,6 +26,8 @@ export function WorkspaceRenameModal({
 
   const initialName = workspace ? getWorkspaceDisplayName(workspace) : '';
   const [nameInput, setNameInput] = useState(initialName);
+  const modalGuard = useAsyncModalGuard(Boolean(workspace), workspace?.id ?? '');
+  const guardedClose = modalGuard.createGuardedClose(onClose);
 
   useEffect(() => {
     if (!workspace) return;
@@ -29,7 +36,7 @@ export function WorkspaceRenameModal({
 
   if (!workspace || workspace.mode !== 'google') return null;
 
-  const isBusy = Boolean(busyMessage);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
   const trimmed = nameInput.trim();
   const canRename = workspace.canRename ?? workspace.canEdit;
   const canSave = canRename && !isBusy && Boolean(trimmed) && trimmed !== initialName;
@@ -37,14 +44,17 @@ export function WorkspaceRenameModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSave) return;
-    const ok = await renameWorkspace(workspace, trimmed);
-    if (ok) onClose();
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const ok = await renameWorkspace(workspace, trimmed);
+      if (ok && isCurrent()) onClose();
+    });
   };
 
   return (
     <SheetModal
       open={Boolean(workspace)}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={dict.manageModal.renameTitle}
       subtitle={initialName}
       variant="sheet"
@@ -52,8 +62,9 @@ export function WorkspaceRenameModal({
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-3.5 py-2 text-[14px] font-medium text-[#6E6E73]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-3.5 py-2 text-[14px] font-medium text-[#6E6E73] disabled:opacity-50"
           >
             {dict.app.cancel}
           </button>
@@ -113,10 +124,12 @@ export function WorkspaceMoveModal({
     moveWorkspaceToApplications,
     moveWorkspaceToPickedFolder,
   } = useAppStore();
+  const modalGuard = useAsyncModalGuard(Boolean(workspace), workspace?.id ?? '');
+  const guardedClose = modalGuard.createGuardedClose(onClose);
 
   if (!workspace || workspace.mode !== 'google') return null;
 
-  const isBusy = Boolean(busyMessage);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
   const displayName = getWorkspaceDisplayName(workspace);
   const currentLocation = getWorkspaceLocationText(workspace, {
     applicationsFolder,
@@ -129,20 +142,25 @@ export function WorkspaceMoveModal({
 
   const handleMoveToApps = async () => {
     if (isBusy) return;
-    const ok = await moveWorkspaceToApplications(workspace);
-    if (ok) onClose();
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const ok = await moveWorkspaceToApplications(workspace);
+      if (ok && isCurrent()) onClose();
+    });
   };
 
   const handleMoveToPicked = async () => {
     if (isBusy) return;
-    const ok = await moveWorkspaceToPickedFolder(workspace);
-    if (ok) onClose();
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      const ok = await moveWorkspaceToPickedFolder(workspace);
+      if (ok && isCurrent()) onClose();
+    });
   };
 
   return (
     <SheetModal
       open={Boolean(workspace)}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={dict.manageModal.moveTitle}
       subtitle={displayName}
       variant="sheet"
@@ -150,8 +168,9 @@ export function WorkspaceMoveModal({
         <div className="flex justify-end">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl bg-[#E5E5EA] px-4 py-2 text-[14px] font-semibold text-[#1C1C1E] transition hover:bg-[#D1D1D6]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl bg-[#E5E5EA] px-4 py-2 text-[14px] font-semibold text-[#1C1C1E] transition hover:bg-[#D1D1D6] disabled:opacity-50"
           >
             {dict.app.close}
           </button>
@@ -217,22 +236,50 @@ export function WorkspaceDeleteModal({
   onClose: () => void;
 }) {
   const { dict, fmt } = useI18n();
-  const { activeWorkspace, unsyncedCount, busyMessage, trashWorkspace, removeRecentWorkspaceById } =
-    useAppStore();
+  const {
+    activeWorkspace,
+    unsyncedCount,
+    userProfile,
+    rememberedAccount,
+    busyMessage,
+    trashWorkspace,
+    removeRecentWorkspaceById,
+  } = useAppStore();
+  const modalGuard = useAsyncModalGuard(Boolean(workspace), `${mode}:${workspace?.id ?? ''}`);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
 
   if (!workspace || workspace.mode !== 'google') return null;
 
-  const isBusy = Boolean(busyMessage);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
   const displayName = getWorkspaceDisplayName(workspace);
   const isTrash = mode === 'trash';
-  const activeUnsyncedCount =
-    isTrash && activeWorkspace?.id === workspace.id ? unsyncedCount : 0;
+  const normAccount = normalizeCacheAccountEmail(
+    userProfile?.email || rememberedAccount?.email,
+  );
+  const cachedDirtyEntry =
+    isTrash && activeWorkspace?.id !== workspace.id
+      ? readCachedWorkspacesIndex().find(
+          (entry) =>
+            entry.workspace.id === workspace.id &&
+            (!normAccount || entry.accountEmail === normAccount) &&
+            (entry.hasUnsyncedChanges || (entry.unsyncedCount ?? 0) > 0),
+        )
+      : undefined;
+  const activeUnsyncedCount = !isTrash
+    ? 0
+    : activeWorkspace?.id === workspace.id
+      ? unsyncedCount
+      : cachedDirtyEntry
+        ? Math.max(1, cachedDirtyEntry.unsyncedCount ?? 1)
+        : 0;
 
   const handleConfirm = async () => {
     if (isBusy) return;
     if (isTrash) {
-      const ok = await trashWorkspace(workspace);
-      if (ok) onClose();
+      await modalGuard.runGuardedAsync(async (isCurrent) => {
+        const ok = await trashWorkspace(workspace);
+        if (ok && isCurrent()) onClose();
+      });
     } else {
       removeRecentWorkspaceById(workspace.id);
       onClose();
@@ -242,7 +289,8 @@ export function WorkspaceDeleteModal({
   return (
     <SheetModal
       open={Boolean(workspace)}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={isTrash ? dict.manageModal.trashTitle : dict.manageModal.removeRecentTitle}
       subtitle={displayName}
       variant="sheet"
@@ -251,8 +299,8 @@ export function WorkspaceDeleteModal({
           <button
             type="button"
             disabled={isBusy}
-            onClick={onClose}
-            className="rounded-xl px-3.5 py-2 text-[14px] font-medium text-[#6E6E73]"
+            onClick={guardedClose}
+            className="rounded-xl px-3.5 py-2 text-[14px] font-medium text-[#6E6E73] disabled:opacity-50"
           >
             {dict.app.cancel}
           </button>

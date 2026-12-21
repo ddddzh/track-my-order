@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -12,8 +12,8 @@ import {
   DEFAULT_APPLICATIONS_FOLDER_NAME,
   DEFAULT_DB_FOLDER_NAME,
 } from '../../../lib/google/config';
-import { pickDriveFolder } from '../../../lib/google/picker';
 import { useI18n } from '../../../i18n';
+import { useAppStore } from '../../../store/useAppStore';
 import { FolderStructurePreview } from '../FolderStructurePreview';
 import {
   ConnectGuidedCreateCard,
@@ -256,154 +256,166 @@ interface ConnectCreateDbViewProps {
   onOpenViaPicker: () => void;
 }
 
-export function ConnectCreateDbView({
+function ConnectCreateModeHeader({
   hasExistingDbs,
-  guidedStep,
-  setGuidedStep,
   createMode,
   setCreateMode,
-  folderDbName,
-  setFolderDbName,
-  locationMode,
-  setLocationMode,
-  customParent,
-  setCustomParent,
-  includeReadme,
-  setIncludeReadme,
-  applicationsFolder,
-  busy,
   onBackToDatabases,
-  onBindExistingAppsFolder,
-  onCreateWorkspace,
-  onOpenViaPicker,
-}: ConnectCreateDbViewProps) {
+}: Pick<
+  ConnectCreateDbViewProps,
+  'hasExistingDbs' | 'createMode' | 'setCreateMode' | 'onBackToDatabases'
+>) {
   const { dict } = useI18n();
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+      {hasExistingDbs ? (
+        <button
+          type="button"
+          onClick={onBackToDatabases}
+          className="inline-flex items-center gap-1 text-[13.5px] font-semibold text-[#007AFF]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>{dict.connect.backToDatabases}</span>
+        </button>
+      ) : (
+        <div>
+          <h2 className="text-[15px] font-bold text-[#1C1C1E]">{dict.connect.firstTimeTitle}</h2>
+          <p className="text-[12px] text-[#6E6E73]">{dict.connect.firstTimeSubtitle}</p>
+        </div>
+      )}
+
+      <div
+        role="tablist"
+        className="inline-flex rounded-[10px] bg-[#E5E5EA]/85 p-0.5 text-[12px] font-medium"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={createMode === 'guided'}
+          onClick={() => setCreateMode('guided')}
+          className={`rounded-[8px] px-3 py-1 transition ${
+            createMode === 'guided'
+              ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+              : 'text-[#6E6E73] hover:text-[#1C1C1E]'
+          }`}
+        >
+          {dict.connect.modeGuided}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={createMode === 'advanced'}
+          onClick={() => setCreateMode('advanced')}
+          className={`rounded-[8px] px-3 py-1 transition ${
+            createMode === 'advanced'
+              ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
+              : 'text-[#6E6E73] hover:text-[#1C1C1E]'
+          }`}
+        >
+          {dict.connect.modeAdvanced}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ConnectCreateDbView(props: ConnectCreateDbViewProps) {
+  const { dict } = useI18n();
+  const pickCustomParentFolder = useAppStore((s) => s.pickCustomParentFolder);
   const [pickingCustomParent, setPickingCustomParent] = useState(false);
   const [customParentError, setCustomParentError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
-  const effectiveFolderName = folderDbName.trim() || DEFAULT_DB_FOLDER_NAME;
-  const appsFolderDisplayName = applicationsFolder?.name || DEFAULT_APPLICATIONS_FOLDER_NAME;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const effectiveFolderName = props.folderDbName.trim() || DEFAULT_DB_FOLDER_NAME;
+  const appsFolderDisplayName =
+    props.applicationsFolder?.name || DEFAULT_APPLICATIONS_FOLDER_NAME;
   const previewParentPath =
-    locationMode === 'applications'
+    props.locationMode === 'applications'
       ? `${dict.connect.myDriveLabel} / ${appsFolderDisplayName}`
-      : customParent
-        ? `${dict.connect.myDriveLabel} / ${customParent.name}`
+      : props.customParent
+        ? `${dict.connect.myDriveLabel} / ${props.customParent.name}`
         : `${dict.connect.myDriveLabel} / …`;
 
   const handlePickCustomParent = async () => {
     setCustomParentError(null);
     setPickingCustomParent(true);
     try {
-      const picked = await pickDriveFolder();
-      if (picked) {
-        setCustomParent({ id: picked.id, name: picked.name });
-      }
+      const picked = await pickCustomParentFolder();
+      if (picked && mountedRef.current) props.setCustomParent(picked);
     } catch (err) {
-      setCustomParentError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setCustomParentError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setPickingCustomParent(false);
+      if (mountedRef.current) setPickingCustomParent(false);
     }
   };
 
   const handleCreateDatabase = async () => {
-    if (locationMode === 'custom' && !customParent) {
+    if (props.locationMode === 'custom' && !props.customParent) {
       setCustomParentError(dict.connect.customParentRequired);
       return;
     }
     setCustomParentError(null);
-    await onCreateWorkspace({
-      locationMode,
-      customParentFolder: locationMode === 'custom' ? customParent ?? undefined : undefined,
+    await props.onCreateWorkspace({
+      locationMode: props.locationMode,
+      customParentFolder:
+        props.locationMode === 'custom' ? props.customParent ?? undefined : undefined,
       folderName: effectiveFolderName,
-      includeReadme,
+      includeReadme: props.includeReadme,
     });
   };
 
   const formProps: ConnectCreateFormProps = {
-    guidedStep,
-    setGuidedStep,
-    folderDbName,
-    setFolderDbName,
+    guidedStep: props.guidedStep,
+    setGuidedStep: props.setGuidedStep,
+    folderDbName: props.folderDbName,
+    setFolderDbName: props.setFolderDbName,
     effectiveFolderName,
-    locationMode,
-    setLocationMode,
-    applicationsFolder,
-    customParent,
+    locationMode: props.locationMode,
+    setLocationMode: props.setLocationMode,
+    applicationsFolder: props.applicationsFolder,
+    customParent: props.customParent,
     pickingCustomParent,
     customParentError,
     clearCustomParentError: () => setCustomParentError(null),
-    includeReadme,
-    setIncludeReadme,
+    includeReadme: props.includeReadme,
+    setIncludeReadme: props.setIncludeReadme,
     previewParentPath,
-    busy,
-    onBindExistingAppsFolder,
+    busy: props.busy,
+    onBindExistingAppsFolder: props.onBindExistingAppsFolder,
     onPickCustomParent: () => void handlePickCustomParent(),
     onSubmitCreate: () => void handleCreateDatabase(),
   };
 
   return (
     <div className="space-y-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        {hasExistingDbs ? (
-          <button
-            type="button"
-            onClick={onBackToDatabases}
-            className="inline-flex items-center gap-1 text-[13.5px] font-semibold text-[#007AFF]"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span>{dict.connect.backToDatabases}</span>
-          </button>
-        ) : (
-          <div>
-            <h2 className="text-[15px] font-bold text-[#1C1C1E]">{dict.connect.firstTimeTitle}</h2>
-            <p className="text-[12px] text-[#6E6E73]">{dict.connect.firstTimeSubtitle}</p>
-          </div>
-        )}
+      <ConnectCreateModeHeader
+        hasExistingDbs={props.hasExistingDbs}
+        createMode={props.createMode}
+        setCreateMode={props.setCreateMode}
+        onBackToDatabases={props.onBackToDatabases}
+      />
 
-        <div
-          role="tablist"
-          className="inline-flex rounded-[10px] bg-[#E5E5EA]/85 p-0.5 text-[12px] font-medium"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={createMode === 'guided'}
-            onClick={() => setCreateMode('guided')}
-            className={`rounded-[8px] px-3 py-1 transition ${
-              createMode === 'guided'
-                ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
-                : 'text-[#6E6E73] hover:text-[#1C1C1E]'
-            }`}
-          >
-            {dict.connect.modeGuided}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={createMode === 'advanced'}
-            onClick={() => setCreateMode('advanced')}
-            className={`rounded-[8px] px-3 py-1 transition ${
-              createMode === 'advanced'
-                ? 'bg-white font-semibold text-[#1C1C1E] shadow-sm'
-                : 'text-[#6E6E73] hover:text-[#1C1C1E]'
-            }`}
-          >
-            {dict.connect.modeAdvanced}
-          </button>
-        </div>
-      </div>
-
-      {createMode === 'guided' ? (
+      {props.createMode === 'guided' ? (
         <ConnectGuidedCreateCard {...formProps} />
       ) : (
         <ConnectAdvancedCreateCard {...formProps} />
       )}
 
-      {!hasExistingDbs && (
+      {!props.hasExistingDbs && (
         <button
           type="button"
-          disabled={busy}
-          onClick={onOpenViaPicker}
+          disabled={props.busy}
+          onClick={props.onOpenViaPicker}
           className="ios-card flex w-full items-center justify-center gap-2 px-4 py-3 text-[13px] font-medium text-[#3A3A3C] transition hover:bg-black/[0.02] disabled:opacity-50"
         >
           <FileSpreadsheet className="h-4 w-4 text-[#34C759]" />

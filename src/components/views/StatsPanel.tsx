@@ -1,27 +1,16 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CreditCard, Store } from 'lucide-react';
-import { formatUsd } from '../../lib/id';
+import { formatLocalIsoDate, formatUsd } from '../../lib/id';
 import {
   computeWorkspaceStats,
-  formatLocalIsoDate,
   resolveDefaultStatsPeriod,
-  type CardStatBucket,
-  type MerchantStatBucket,
   type StatsTimePeriod,
   type WorkspaceStatsSummary,
 } from '../../lib/workspaceStats';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 
-export {
-  computeWorkspaceStats,
-  type CardStatBucket,
-  type MerchantStatBucket,
-  type StatsTimePeriod,
-  type WorkspaceStatsSummary,
-};
-
-export interface StatsPanelProps {
+interface StatsPanelProps {
   initialPeriod?: StatsTimePeriod;
   /** Optional `YYYY-MM-DD` override for deterministic testing */
   referenceDate?: string;

@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { type KeyboardEvent, type MouseEvent } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
+import { sanitizeExternalHttpUrl } from '../../lib/attachmentPreview';
 import { resolveTracking } from '../../lib/carrier';
 import { useI18n } from '../../i18n';
+import { useCopyFeedback } from './useCopyFeedback';
 
 interface TrackingLinkWithCopyProps {
   seq?: number | string;
@@ -33,17 +35,11 @@ export function formatTruncatedTracking(
   maxChars = DEFAULT_MAX_TRACKING_CHARS,
 ): string {
   const clean = trackingNumber.trim();
-  if (!clean) {
-    return '';
-  }
-  if (maxChars === Number.POSITIVE_INFINITY) {
-    return clean;
-  }
+  if (!clean) return '';
+  if (maxChars === Number.POSITIVE_INFINITY) return clean;
 
   const limit = Number.isFinite(maxChars) ? Math.floor(maxChars) : DEFAULT_MAX_TRACKING_CHARS;
-  if (clean.length <= limit) {
-    return clean;
-  }
+  if (clean.length <= limit) return clean;
 
   if (limit >= 10) {
     const suffixLen = 4;
@@ -86,15 +82,158 @@ export async function handleTrackingCopyClick(
   }
 }
 
+function CarrierAndNumberTokens({
+  carrier,
+  displayTracking,
+  fallbackText,
+  numberWrapClass,
+  showExternalIcon,
+}: {
+  carrier: string;
+  displayTracking: string;
+  fallbackText?: string;
+  numberWrapClass: string;
+  showExternalIcon: boolean;
+}) {
+  return (
+    <>
+      {carrier && (
+        <span
+          title={carrier}
+          className="min-w-0 max-w-[96px] truncate leading-[1.3] font-semibold text-[#52525B]"
+        >
+          {carrier}
+        </span>
+      )}
+      {carrier && displayTracking && (
+        <span className="shrink-0 text-[#A1A1AA]" aria-hidden="true">
+          ·
+        </span>
+      )}
+      <span className={numberWrapClass}>{displayTracking || fallbackText}</span>
+      {showExternalIcon && (
+        <ExternalLink className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+      )}
+    </>
+  );
+}
+
+interface TrackingCoreDisplayProps {
+  hasTracking: boolean;
+  safeResolvedUrl: string;
+  carrier: string;
+  rawTrackingNumber: string;
+  displayTracking: string;
+  linkColor: string;
+  textSizeClass: string;
+  numberWrapClass: string;
+}
+
+function TrackingCoreDisplay({
+  hasTracking,
+  safeResolvedUrl,
+  carrier,
+  rawTrackingNumber,
+  displayTracking,
+  linkColor,
+  textSizeClass,
+  numberWrapClass,
+}: TrackingCoreDisplayProps) {
+  const { dict } = useI18n();
+
+  if (!hasTracking) {
+    return (
+      <span className={`font-mono leading-[1.3] text-[#8E8E93] ${textSizeClass}`}>
+        {dict.app.noTracking}
+      </span>
+    );
+  }
+
+  if (safeResolvedUrl) {
+    const ariaLabel = rawTrackingNumber
+      ? `${dict.inbox.openTracking}: ${carrier ? `${carrier} ` : ''}${rawTrackingNumber}`
+      : dict.inbox.openTracking;
+
+    return (
+      <a
+        href={safeResolvedUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={stopTrackingLinkClick}
+        onKeyDown={stopTrackingActivationKeyDown}
+        title={rawTrackingNumber || dict.inbox.openTracking}
+        aria-label={ariaLabel}
+        style={{ color: linkColor }}
+        className={`inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden font-medium leading-[1.3] hover:underline focus-visible:outline-none focus-visible:underline ${textSizeClass}`}
+      >
+        <CarrierAndNumberTokens
+          carrier={carrier}
+          displayTracking={displayTracking}
+          fallbackText={dict.detail.trackParcel}
+          numberWrapClass={numberWrapClass}
+          showExternalIcon={!displayTracking}
+        />
+      </a>
+    );
+  }
+
+  return (
+    <span
+      title={rawTrackingNumber}
+      className={`inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden leading-[1.3] text-[#3A3A3C] ${textSizeClass}`}
+    >
+      <CarrierAndNumberTokens
+        carrier={carrier}
+        displayTracking={displayTracking}
+        numberWrapClass={numberWrapClass}
+        showExternalIcon={false}
+      />
+    </span>
+  );
+}
+
+function TrackingCopyActionButton({
+  framed,
+  copied,
+  label,
+  onCopy,
+}: {
+  framed: boolean;
+  copied: boolean;
+  label: string;
+  onCopy: (e: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const baseClass = framed
+    ? `relative inline-flex min-h-[24px] min-w-[28px] shrink-0 items-center justify-center self-stretch rounded-r-[5px] border-l border-black/[0.08] px-1.5 transition active:scale-95 after:absolute after:-inset-y-2 after:-inset-x-1.5 after:content-[''] md:after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#007AFF]/40`
+    : `relative inline-flex h-6 w-6 min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded-[5px] transition active:scale-95 after:absolute after:-inset-2 after:content-[''] md:after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]/40`;
+  const stateClass = copied
+    ? 'bg-[#DCFCE7] text-[#15803D]'
+    : framed
+      ? 'text-[#71717A] hover:bg-black/[0.05] hover:text-[#1C1C1E]'
+      : 'text-[#71717A] hover:bg-black/[0.06] hover:text-[#1C1C1E]';
+
+  return (
+    <button
+      type="button"
+      data-u4b-copy="true"
+      onClick={onCopy}
+      onKeyDown={stopTrackingActivationKeyDown}
+      aria-label={label}
+      title={label}
+      className={`${baseClass} ${stateClass}`}
+    >
+      {copied ? (
+        <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+      ) : (
+        <Copy className="h-3 w-3" strokeWidth={1.9} aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
 /**
  * Locked `U4b` integrated light-gray micro-framed tracking pill:
  * `[ Carrier · 1Z999…6784 | monochrome SVG Copy ]`
- * - Smart middle truncation when `truncate` is enabled (hover title & clipboard copy preserve full number);
- *   defaults to `truncate={false}` so existing detail sheets continue showing full numbers on touch screens.
- * - Monochrome SVG Copy / Check icon with expanded mobile hit area (`>= 40px` touch target).
- * - Calls `e.stopPropagation()` on both link and copy button interactions so nested rows stay safe.
- * - Preserves all existing caller prop signatures (`seq`, `customLabel`, `carrier`, `trackingNumber`,
- *   `trackingUrl`, `linkColor`, `compact`, `framed`).
  */
 export function TrackingLinkWithCopy({
   seq,
@@ -110,30 +249,16 @@ export function TrackingLinkWithCopy({
   className = '',
 }: TrackingLinkWithCopyProps) {
   const { dict } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copiedKey, markCopied } = useCopyFeedback(1500);
+  const copied = copiedKey === 'copied';
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const resolved = resolveTracking({
-    carrier,
-    trackingNumber,
-    trackingUrl,
-  });
-
+  const resolved = resolveTracking({ carrier, trackingNumber, trackingUrl });
   const hasSeq = seq !== undefined && seq !== null && seq !== '';
   const hasTracking = Boolean(resolved.trackingNumber || resolved.url);
-  const displayTracking = resolved.trackingNumber
-    ? truncate
+  const displayTracking =
+    resolved.trackingNumber && truncate
       ? formatTruncatedTracking(resolved.trackingNumber, maxTrackingChars)
-      : resolved.trackingNumber
-    : '';
+      : resolved.trackingNumber;
 
   const handleCopy = async (e: MouseEvent<HTMLButtonElement>) => {
     const textToCopy = resolved.trackingNumber || resolved.url || '';
@@ -141,83 +266,28 @@ export function TrackingLinkWithCopy({
       e,
       textToCopy,
       (text) => navigator.clipboard.writeText(text),
-      () => {
-        setCopied(true);
-        if (copyTimerRef.current !== null) {
-          window.clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopied(false);
-          copyTimerRef.current = null;
-        }, 1500);
-      },
+      () => markCopied('copied'),
     );
   };
 
-  const textSizeClass = compact ? 'text-[11px]' : 'text-[11.5px]';
-  const numberWrapClass = truncate
-    ? 'min-w-0 truncate leading-[1.3] font-mono tracking-tight'
-    : 'min-w-0 break-all leading-[1.3] font-mono tracking-tight';
-
-  const trackingContent = !hasTracking ? (
-    <span className={`font-mono leading-[1.3] text-[#8E8E93] ${textSizeClass}`}>
-      {dict.app.noTracking}
-    </span>
-  ) : resolved.url ? (
-    <a
-      href={resolved.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      onClick={stopTrackingLinkClick}
-      onKeyDown={stopTrackingActivationKeyDown}
-      title={resolved.trackingNumber || dict.inbox.openTracking}
-      aria-label={
-        resolved.trackingNumber
-          ? `${dict.inbox.openTracking}: ${resolved.carrier ? `${resolved.carrier} ` : ''}${resolved.trackingNumber}`
-          : dict.inbox.openTracking
+  const trackingContent = (
+    <TrackingCoreDisplay
+      hasTracking={hasTracking}
+      safeResolvedUrl={resolved.url ? sanitizeExternalHttpUrl(resolved.url) : ''}
+      carrier={resolved.carrier}
+      rawTrackingNumber={resolved.trackingNumber}
+      displayTracking={displayTracking}
+      linkColor={linkColor}
+      textSizeClass={compact ? 'text-[11px]' : 'text-[11.5px]'}
+      numberWrapClass={
+        truncate
+          ? 'min-w-0 truncate leading-[1.3] font-mono tracking-tight'
+          : 'min-w-0 break-all leading-[1.3] font-mono tracking-tight'
       }
-      style={{ color: linkColor }}
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden font-medium leading-[1.3] hover:underline focus-visible:outline-none focus-visible:underline ${textSizeClass}`}
-    >
-      {resolved.carrier && (
-        <span
-          title={resolved.carrier}
-          className="min-w-0 max-w-[96px] truncate leading-[1.3] font-semibold text-[#52525B]"
-        >
-          {resolved.carrier}
-        </span>
-      )}
-      {resolved.carrier && displayTracking && (
-        <span className="shrink-0 text-[#A1A1AA]" aria-hidden="true">
-          ·
-        </span>
-      )}
-      <span className={numberWrapClass}>{displayTracking || dict.detail.trackParcel}</span>
-      {!displayTracking && (
-        <ExternalLink className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-      )}
-    </a>
-  ) : (
-    <span
-      title={resolved.trackingNumber}
-      className={`inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden leading-[1.3] text-[#3A3A3C] ${textSizeClass}`}
-    >
-      {resolved.carrier && (
-        <span
-          title={resolved.carrier}
-          className="min-w-0 max-w-[96px] truncate leading-[1.3] font-semibold text-[#52525B]"
-        >
-          {resolved.carrier}
-        </span>
-      )}
-      {resolved.carrier && displayTracking && (
-        <span className="shrink-0 text-[#A1A1AA]" aria-hidden="true">
-          ·
-        </span>
-      )}
-      <span className={numberWrapClass}>{displayTracking}</span>
-    </span>
+    />
   );
+
+  const copyLabel = copied ? dict.app.copied : dict.inbox.copyTracking;
 
   if (!framed) {
     return (
@@ -236,25 +306,12 @@ export function TrackingLinkWithCopy({
         )}
         {trackingContent}
         {resolved.trackingNumber && (
-          <button
-            type="button"
-            data-u4b-copy="true"
-            onClick={handleCopy}
-            onKeyDown={stopTrackingActivationKeyDown}
-            aria-label={copied ? dict.app.copied : dict.inbox.copyTracking}
-            title={copied ? dict.app.copied : dict.inbox.copyTracking}
-            className={`relative inline-flex h-6 w-6 min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded-[5px] transition active:scale-95 after:absolute after:-inset-2 after:content-[''] md:after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]/40 ${
-              copied
-                ? 'bg-[#DCFCE7] text-[#15803D]'
-                : 'text-[#71717A] hover:bg-black/[0.06] hover:text-[#1C1C1E]'
-            }`}
-          >
-            {copied ? (
-              <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
-            ) : (
-              <Copy className="h-3 w-3" strokeWidth={1.9} aria-hidden="true" />
-            )}
-          </button>
+          <TrackingCopyActionButton
+            framed={false}
+            copied={copied}
+            label={copyLabel}
+            onCopy={(e) => void handleCopy(e)}
+          />
         )}
       </div>
     );
@@ -280,25 +337,12 @@ export function TrackingLinkWithCopy({
         {trackingContent}
       </span>
       {resolved.trackingNumber && (
-        <button
-          type="button"
-          data-u4b-copy="true"
-          onClick={handleCopy}
-          onKeyDown={stopTrackingActivationKeyDown}
-          aria-label={copied ? dict.app.copied : dict.inbox.copyTracking}
-          title={copied ? dict.app.copied : dict.inbox.copyTracking}
-          className={`relative inline-flex min-h-[24px] min-w-[28px] shrink-0 items-center justify-center self-stretch rounded-r-[5px] border-l border-black/[0.08] px-1.5 transition active:scale-95 after:absolute after:-inset-y-2 after:-inset-x-1.5 after:content-[''] md:after:inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#007AFF]/40 ${
-            copied
-              ? 'bg-[#DCFCE7] text-[#15803D]'
-              : 'text-[#71717A] hover:bg-black/[0.05] hover:text-[#1C1C1E]'
-          }`}
-        >
-          {copied ? (
-            <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
-          ) : (
-            <Copy className="h-3 w-3" strokeWidth={1.9} aria-hidden="true" />
-          )}
-        </button>
+        <TrackingCopyActionButton
+          framed
+          copied={copied}
+          label={copyLabel}
+          onCopy={(e) => void handleCopy(e)}
+        />
       )}
     </div>
   );

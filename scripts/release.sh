@@ -16,7 +16,7 @@ Options:
   --dry-run         Run checks and print the planned release commit without
                     modifying files, commits, tags, or branches.
   --push            Push main (if updated), tag v<version>, and release to origin.
-  --skip-checks     Skip `npm run typecheck && npm test && npm run build`.
+  --skip-checks     Skip `npm run lint`, `npm run deadcode`, `npm run typecheck`, `npm test`, and `npm run build`.
   -h, --help        Show this help message.
 
 Examples:
@@ -113,7 +113,18 @@ if [[ -z "$FROM_REF" && "$CURRENT_BRANCH" != "main" ]]; then
   exit 1
 fi
 
-# Sync remote release branch (works even in single-branch clones)
+# Sync remote main & release branches (works even in single-branch clones)
+if [[ -z "$FROM_REF" ]]; then
+  echo "==> Fetching origin/main..."
+  if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
+    git fetch origin +refs/heads/main:refs/remotes/origin/main >/dev/null
+    if ! git merge-base --is-ancestor refs/remotes/origin/main main; then
+      echo "Error: Local 'main' has diverged from or is behind 'origin/main'. Pull/rebase 'main' first." >&2
+      exit 1
+    fi
+  fi
+fi
+
 echo "==> Fetching origin/release..."
 HAS_REMOTE_RELEASE=false
 if git ls-remote --exit-code --heads origin release >/dev/null 2>&1; then
@@ -199,15 +210,44 @@ if [[ "$NEED_BUMP" == false && -n "$PREV_RELEASE_SHA" ]]; then
   fi
 fi
 
+run_verification_suite() {
+  echo "==> Running lint, dead-code, typecheck, tests, and production build..."
+  npm run lint
+  npm run deadcode
+  npm run typecheck
+  npm test
+  npm run build
+}
+
 # Run verification checks
 if [[ "$SKIP_CHECKS" == false ]]; then
   if [[ -n "$FROM_REF" && "$TARGET_SHA" != "$(git rev-parse HEAD)" ]]; then
-    echo "==> Note: --from targets historical commit ${TARGET_SHA:0:7}; skipping checks on current HEAD worktree (verify historical commit if needed)."
+    echo "==> Verifying historical --from commit ${TARGET_SHA:0:7} in temporary detached worktree..."
+    TMP_VERIFY_WT=$(mktemp -d "${TMPDIR:-/tmp}/tmo-release-verify.XXXXXX")
+    cleanup_verify_wt() {
+      git worktree remove --force "$TMP_VERIFY_WT" >/dev/null 2>&1 || rm -rf "$TMP_VERIFY_WT"
+    }
+    trap cleanup_verify_wt EXIT
+    git worktree add --detach "$TMP_VERIFY_WT" "$TARGET_SHA" >/dev/null
+    if [[ -d "$REPO_ROOT/node_modules" && ! -e "$TMP_VERIFY_WT/node_modules" ]]; then
+      ln -s "$REPO_ROOT/node_modules" "$TMP_VERIFY_WT/node_modules"
+    fi
+    (
+      cd "$TMP_VERIFY_WT"
+      if [[ ! -e node_modules ]]; then
+        npm ci
+      fi
+      run_verification_suite
+    )
+    cleanup_verify_wt
+    trap - EXIT
+  elif [[ "$DRY_RUN" == true || "$NEED_BUMP" == false ]]; then
+    run_verification_suite
   else
-    echo "==> Running typecheck, tests, and production build..."
+    echo "==> Running pre-bump lint, dead-code, and typecheck..."
+    npm run lint
+    npm run deadcode
     npm run typecheck
-    npm test
-    npm run build
   fi
 fi
 
@@ -276,6 +316,14 @@ BUMPED_MAIN=false
 if [[ "$NEED_BUMP" == true ]]; then
   echo "==> Bumping version in package.json & package-lock.json to ${VERSION}..."
   npm version "$VERSION" --no-git-tag-version >/dev/null
+  if [[ "$SKIP_CHECKS" == false ]]; then
+    echo "==> Running tests and production build against bumped version ${VERSION}..."
+    if ! (npm test && npm run build); then
+      echo "Error: Verification failed on bumped version ${VERSION}; restoring package.json & package-lock.json." >&2
+      git checkout -- package.json package-lock.json
+      exit 1
+    fi
+  fi
   git add package.json package-lock.json
   git commit -m "chore(release): bump version to ${VERSION}"
   TARGET_SHA=$(git rev-parse main)

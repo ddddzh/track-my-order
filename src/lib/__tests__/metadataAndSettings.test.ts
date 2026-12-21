@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -51,28 +51,27 @@ import { OrderFormSheet } from '../../components/forms/OrderFormSheet';
 import { ReturnFormSheet } from '../../components/forms/ReturnFormSheet';
 import { ShipmentFormSheet } from '../../components/forms/ShipmentFormSheet';
 import {
-  EntitiesManagerPanel,
-  getEligibleMergeTargets,
   getEntitiesManagerSessionState,
+  getSettingsViewSessionState,
   resetEntitiesManagerSessionState,
+  resetSettingsViewSessionState,
   setEntitiesManagerSessionState,
-} from '../../components/views/EntitiesManagerPanel';
+  setSettingsViewSessionState,
+} from '../viewSessionState';
+import { computeWorkspaceStats } from '../workspaceStats';
+import { EntitiesManagerPanel } from '../../components/views/EntitiesManagerPanel';
 import {
   buildEntityMutationFromDraft,
   createInitialEntityFormDraft,
+  getEligibleMergeTargets,
   isEntityFormDraftValid,
 } from '../../components/views/entities/entitiesManagerHelpers';
-import {
-  SettingsView,
-  getSettingsViewSessionState,
-  resetSettingsViewSessionState,
-  setSettingsViewSessionState,
-} from '../../components/views/SettingsView';
+import { SettingsView } from '../../components/views/SettingsView';
 import { AboutStatusPanel } from '../../components/views/settings/AboutStatusPanel';
 import { AccountSyncPanel } from '../../components/views/settings/AccountSyncPanel';
 import { DatabaseManagePanel } from '../../components/views/settings/DatabaseManagePanel';
 import { SwitchDatabaseSheet } from '../../components/views/settings/SwitchDatabaseSheet';
-import { StatsPanel, computeWorkspaceStats } from '../../components/views/StatsPanel';
+import { StatsPanel } from '../../components/views/StatsPanel';
 import { ConnectScreen } from '../../components/workspace/ConnectScreen';
 import { DatabaseInspector } from '../../components/workspace/DatabaseInspector';
 import { WorkspaceDeleteModal } from '../../components/workspace/WorkspaceActionModals';
@@ -80,8 +79,8 @@ import { WorkspaceInfoModal } from '../../components/workspace/WorkspaceInfoModa
 
 const REPO_ROOT = resolve(__dirname, '../../..');
 
-// Matches Unicode emoji/pictograph glyphs (excludes standard monochrome UI symbols like ×, ·, ‹, ›, ←, ▸)
-const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
+// Matches Unicode emoji/pictograph glyphs (excludes standard monochrome UI symbols like ×, ·, ‹, ›, ←, ▸, ✓)
+const EMOJI_RE = /(?!\u2713)[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
 
 function hasNestedNativeButton(html: string): boolean {
   let depth = 0;
@@ -1884,39 +1883,25 @@ describe('StatsPanel Canonical Entity ID Aggregation', () => {
 });
 
 describe('UI Source-Level Guardrails', () => {
-  const GUARDED_UI_FILES = [
-    'src/components/ui/MetadataCombobox.tsx',
-    'src/components/forms/OrderFormSheet.tsx',
-    'src/components/forms/order/OrderBasicAndPolicySections.tsx',
-    'src/components/forms/ReturnFormSheet.tsx',
-    'src/components/forms/ShipmentFormSheet.tsx',
-    'src/components/views/EntitiesManagerPanel.tsx',
-    'src/components/views/entities/EntityCatalogSections.tsx',
-    'src/components/views/entities/EntityDirectoryControls.tsx',
-    'src/components/views/entities/EntityMetadataBadges.tsx',
-    'src/components/views/entities/EntityFormModal.tsx',
-    'src/components/views/entities/EntityActionModals.tsx',
-    'src/components/views/entities/EntityMergeAndMobileSheets.tsx',
-    'src/components/views/SettingsView.tsx',
-    'src/components/views/settings/SettingsHomeSections.tsx',
-    'src/components/views/settings/SwitchDatabaseSheet.tsx',
-    'src/components/views/settings/SwitchDatabaseSheetParts.tsx',
-    'src/components/views/settings/DatabaseManagePanel.tsx',
-    'src/components/views/settings/AccountSyncPanel.tsx',
-    'src/components/views/settings/AboutStatusPanel.tsx',
-    'src/components/views/StatsPanel.tsx',
-    'src/components/workspace/ConnectScreen.tsx',
-    'src/components/workspace/ShareWorkspaceModal.tsx',
-    'src/components/workspace/WorkspaceActionModals.tsx',
-    'src/components/workspace/WorkspaceInfoModal.tsx',
-    'src/components/workspace/connect/ConnectAuthSection.tsx',
-  ];
+  function walkComponentSourceFiles(dirAbs: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+      const fullPath = resolve(dirAbs, entry.name);
+      if (entry.isDirectory()) {
+        walkComponentSourceFiles(fullPath, out);
+      } else if (/\.(ts|tsx)$/.test(entry.name)) {
+        out.push(fullPath);
+      }
+    }
+    return out;
+  }
 
-  it('contains zero emojis and zero "Kept" UI copy across all guarded UI files', () => {
-    for (const relPath of GUARDED_UI_FILES) {
-      const content = readFileSync(resolve(REPO_ROOT, relPath), 'utf8');
-      expect(EMOJI_RE.test(content), `Found emoji in ${relPath}`).toBe(false);
-      expect(/\bKept\b/.test(content), `Found forbidden "Kept" copy in ${relPath}`).toBe(false);
+  it('contains zero emojis and zero "Kept" UI copy across all src/components source files', () => {
+    const componentFiles = walkComponentSourceFiles(resolve(REPO_ROOT, 'src/components'));
+    expect(componentFiles.length).toBeGreaterThan(50);
+    for (const absPath of componentFiles) {
+      const content = readFileSync(absPath, 'utf8');
+      expect(EMOJI_RE.test(content), `Found emoji in ${absPath}`).toBe(false);
+      expect(/\bKept\b/.test(content), `Found forbidden "Kept" copy in ${absPath}`).toBe(false);
     }
   });
 });

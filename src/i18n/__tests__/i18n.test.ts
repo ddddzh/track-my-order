@@ -1,22 +1,41 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { en } from '../en';
 import { zh } from '../zh';
 import { fmt, getDict, useI18nStore } from '../index';
 
-function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
-  const keys: string[] = [];
-  for (const [k, v] of Object.entries(obj)) {
-    const path = prefix ? `${prefix}.${k}` : k;
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      keys.push(...collectKeys(v as Record<string, unknown>, path));
-    } else {
-      keys.push(path);
+function flattenLeaves(node: unknown, prefix = '', out = new Map<string, string>()): Map<string, string> {
+  if (typeof node === 'string') {
+    out.set(prefix, node);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    node.forEach((item, idx) => flattenLeaves(item, `${prefix}[${idx}]`, out));
+    return out;
+  }
+  if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      flattenLeaves(v, prefix ? `${prefix}.${k}` : k, out);
     }
   }
-  return keys.sort();
+  return out;
+}
+
+function extractPlaceholderTokens(str: string): string[] {
+  const tokens = new Set<string>();
+  const re = /\{([a-zA-Z0-9_]+)(?:\|[^{}]*)?\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(str)) !== null) {
+    tokens.add(match[1]);
+  }
+  return Array.from(tokens).sort();
 }
 
 describe('i18n language packs', () => {
+  afterEach(() => {
+    if (useI18nStore.getState().locale !== 'en') {
+      useI18nStore.getState().setLocale('en');
+    }
+  });
   it('defaults to English (en) and switches cleanly to zh-CN and back', () => {
     expect(useI18nStore.getState().locale).toBe('en');
     expect(getDict().nav.inbox).toBe('Action Inbox');
@@ -29,8 +48,22 @@ describe('i18n language packs', () => {
     expect(useI18nStore.getState().locale).toBe('en');
   });
 
-  it('maintains 100% key parity between en and zh-CN dictionaries', () => {
-    expect(collectKeys(zh)).toEqual(collectKeys(en));
+  it('maintains 100% key and {placeholder} token parity between en and zh-CN dictionaries', () => {
+    const enLeaves = flattenLeaves(en);
+    const zhLeaves = flattenLeaves(zh);
+
+    expect(Array.from(zhLeaves.keys()).sort()).toEqual(Array.from(enLeaves.keys()).sort());
+
+    const tokenMismatches: string[] = [];
+    for (const [key, enVal] of enLeaves.entries()) {
+      const zhVal = zhLeaves.get(key) ?? '';
+      const enTokens = extractPlaceholderTokens(enVal);
+      const zhTokens = extractPlaceholderTokens(zhVal);
+      if (enTokens.join(',') !== zhTokens.join(',')) {
+        tokenMismatches.push(`${key}: en={${enTokens.join(', ')}} vs zh={${zhTokens.join(', ')}}`);
+      }
+    }
+    expect(tokenMismatches).toEqual([]);
   });
 
   it('interpolates placeholders and singular/plural forms cleanly with fmt()', () => {

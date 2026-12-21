@@ -3,7 +3,10 @@ import { FileText, Image as ImageIcon } from 'lucide-react';
 import type { AttachmentRecord } from '../../types/domain';
 import {
   getMediaAuthEpoch,
+  makeAttachmentPreviewKey,
+  releaseAttachmentPreviewKey,
   resolveInlineImagePreviewUrl,
+  retainAttachmentPreviewKey,
   subscribeMediaAuthEpoch,
 } from '../../lib/attachmentPreview';
 import { isImageFileLike, isPdfFileLike } from '../../lib/attachmentTags';
@@ -56,6 +59,16 @@ export function AttachmentThumb({ attachment, workspaceMode }: AttachmentThumbPr
     }
     if (!visible) return;
     let cancelled = false;
+    const retainedKey =
+      workspaceMode === 'google' &&
+      attachment.drive_file_id &&
+      !attachment.drive_file_id.startsWith('mem_') &&
+      !attachment.drive_file_id.startsWith('pending_blob:')
+        ? makeAttachmentPreviewKey(attachment.drive_file_id)
+        : '';
+    if (retainedKey) {
+      retainAttachmentPreviewKey(retainedKey);
+    }
     void resolveInlineImagePreviewUrl(attachment.drive_file_id, {
       workspaceMode,
       size: 'thumb',
@@ -64,6 +77,9 @@ export function AttachmentThumb({ attachment, workspaceMode }: AttachmentThumbPr
     });
     return () => {
       cancelled = true;
+      if (retainedKey) {
+        releaseAttachmentPreviewKey(retainedKey);
+      }
     };
   }, [attachment.drive_file_id, isImage, visible, workspaceMode, authEpoch]);
 

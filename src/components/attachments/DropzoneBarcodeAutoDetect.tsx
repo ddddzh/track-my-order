@@ -28,7 +28,7 @@ export function buildTrackingAutoDetect(params: {
   };
 }
 
-export type DropzoneBarcodeBannerState =
+type DropzoneBarcodeBannerState =
   | { status: 'idle' }
   | { status: 'scanning' }
   | { status: 'applied'; result: ParsedShippingBarcode }

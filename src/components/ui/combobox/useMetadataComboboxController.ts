@@ -6,8 +6,11 @@ import {
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type MutableRefObject,
+  type RefObject,
 } from 'react';
 import type { EntityCandidate, EntityType } from '../../../types/domain';
+import type { TranslationDict } from '../../../i18n/en';
 import { getEntityCandidates, normalizeEntityName } from '../../../lib/google/schema';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
@@ -17,103 +20,40 @@ import {
   type MetadataComboboxValue,
 } from './metadataComboboxLogic';
 
+type ComputedComboboxState = ReturnType<typeof computeMetadataComboboxState>;
+
 function resolveArchivedHintText(
   archivedName: string | undefined,
   isCurrentlyLinkedArchived: boolean,
-  locale: string,
+  keepLinkTemplate: string,
+  reuseExistingTemplate: string,
+  fmt: (template: string, vars?: Record<string, string | number>) => string,
 ): string {
   if (!archivedName) return '';
-  if (isCurrentlyLinkedArchived) {
-    return locale === 'zh-CN'
-      ? `「${archivedName}」已归档 — 保存将保留当前关联（可在设置中恢复至活跃列表）。`
-      : `"${archivedName}" is archived — saving keeps this link (restore in Settings to show in active lists).`;
-  }
-  return locale === 'zh-CN'
-    ? `「${archivedName}」已归档 — 保存将关联至该归档项且不会重复新建（可在设置中恢复至活跃列表）。`
-    : `"${archivedName}" is archived — saving links to the existing archived record without creating a duplicate (restore in Settings to show in active lists).`;
+  return fmt(isCurrentlyLinkedArchived ? keepLinkTemplate : reuseExistingTemplate, {
+    name: archivedName,
+  });
 }
 
-interface UseMetadataComboboxControllerParams {
-  entityType: EntityType;
-  value: string;
-  entityId: string;
-  onChange: (next: MetadataComboboxValue) => void;
-  explicitCandidates?: readonly EntityCandidate[];
-  allowCreate: boolean;
-  inputId?: string;
-  placeholder?: string;
-  disabled?: boolean;
-  readOnly?: boolean;
-  defaultOpen: boolean;
-}
-
-export function useMetadataComboboxController({
-  entityType,
-  value,
-  entityId,
-  onChange,
-  explicitCandidates,
-  allowCreate,
-  inputId,
-  placeholder,
-  disabled,
-  readOnly,
-  defaultOpen,
-}: UseMetadataComboboxControllerParams) {
-  const { locale, dict, fmt } = useI18n();
-  const snapshot = useAppStore((s) => s.snapshot);
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-
-  const generatedId = useId();
-  const fieldId = inputId ?? `metadata-combobox-${entityType}-${generatedId}`;
-  const listboxId = `${fieldId}-listbox`;
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const listboxRef = useRef<HTMLDivElement | null>(null);
-  const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const skipNextFocusOpenRef = useRef<boolean>(false);
-
-  const workspaceLocked = activeWorkspace !== null && !activeWorkspace.canEdit;
-  const isLocked = Boolean(disabled || readOnly || workspaceLocked);
-
-  const [isOpen, setIsOpen] = useState<boolean>(defaultOpen && !isLocked);
-  const [hasTypedFilter, setHasTypedFilter] = useState<boolean>(false);
-  const [filterQuery, setFilterQuery] = useState<string | null>(null);
-  const [activeIndex, setActiveIndex] = useState<number>(-1);
-
-  const displayedInputValue = !allowCreate && filterQuery !== null ? filterQuery : value;
-
-  const resolvedCandidates = useMemo<readonly EntityCandidate[]>(() => {
-    if (explicitCandidates) return explicitCandidates;
-    if (!snapshot) return [];
-    return getEntityCandidates(snapshot, entityType);
-  }, [explicitCandidates, snapshot, entityType]);
-
-  const state = useMemo(
-    () =>
-      computeMetadataComboboxState(resolvedCandidates, displayedInputValue, {
-        filterByQuery: hasTypedFilter,
-        isLocked,
-        allowCreate,
-      }),
-    [resolvedCandidates, displayedInputValue, hasTypedFilter, isLocked, allowCreate],
-  );
-
+function resolveComboboxEntityCopy(
+  entityType: EntityType,
+  allowCreate: boolean,
+  placeholder: string | undefined,
+  dict: TranslationDict,
+  fmt: (template: string, vars?: Record<string, string | number>) => string,
+) {
   const typeSingular =
     entityType === 'merchant'
       ? dict.entities.typeMerchant
       : entityType === 'carrier'
         ? dict.entities.typeCarrier
         : dict.entities.typeCard;
-
   const typePlural =
     entityType === 'merchant'
       ? dict.entities.tabMerchants
       : entityType === 'carrier'
         ? dict.entities.tabCarriers
         : dict.entities.tabCards;
-
   const resolvedPlaceholder =
     placeholder ??
     fmt(
@@ -122,24 +62,47 @@ export function useMetadataComboboxController({
         : dict.entities.combobox.selectOnlyPlaceholder,
       { type: typeSingular },
     );
-  const frequentPrefix = locale === 'zh-CN' ? '常用：' : 'Frequent:';
-  const savedWithFormHint = locale === 'zh-CN' ? '随单保存' : 'Saved with form';
-  const totalOptions = state.filteredCandidates.length + (state.canStageCreate ? 1 : 0);
+  return { typeSingular, typePlural, resolvedPlaceholder };
+}
 
-  const restoreBoundDisplayIfSelectOnly = () => {
-    if (allowCreate) return;
-    setFilterQuery(null);
-    if (!entityId && value) {
-      onChange({ name: '', entityId: '', isStagedNew: false });
-      return;
-    }
-    if (entityId) {
-      const bound = resolvedCandidates.find((c) => c.entity_id === entityId);
-      if (bound && bound.name !== value) {
-        onChange({ name: bound.name, entityId: bound.entity_id, isStagedNew: false });
-      }
-    }
-  };
+function checkCandidateSelected(
+  cand: EntityCandidate,
+  allowCreate: boolean,
+  entityId: string,
+  value: string,
+): boolean {
+  if (!allowCreate) {
+    return Boolean(entityId && cand.entity_id && entityId === cand.entity_id);
+  }
+  if (entityId && cand.entity_id) {
+    return entityId === cand.entity_id;
+  }
+  const normValue = normalizeEntityName(value);
+  return Boolean(
+    normValue && normValue === normalizeEntityName(cand.normalized_name || cand.name),
+  );
+}
+
+function useComboboxDropdownLifecycle(params: {
+  isOpen: boolean;
+  totalOptions: number;
+  activeIndex: number;
+  containerRef: RefObject<HTMLDivElement>;
+  setIsOpen: (open: boolean) => void;
+  setHasTypedFilter: (typed: boolean) => void;
+  setFilterQuery: (query: string | null) => void;
+  setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
+}) {
+  const {
+    isOpen,
+    totalOptions,
+    activeIndex,
+    containerRef,
+    setIsOpen,
+    setHasTypedFilter,
+    setFilterQuery,
+    setActiveIndex,
+  } = params;
 
   const closeDropdown = () => {
     setIsOpen(false);
@@ -160,7 +123,7 @@ export function useMetadataComboboxController({
     };
     document.addEventListener('mousedown', handleMouseDown);
     return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [isOpen]);
+  }, [containerRef, isOpen, setActiveIndex, setFilterQuery, setHasTypedFilter, setIsOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -170,19 +133,59 @@ export function useMetadataComboboxController({
     if (activeIndex >= totalOptions) {
       setActiveIndex(totalOptions > 0 ? totalOptions - 1 : -1);
     }
-  }, [isOpen, totalOptions, activeIndex]);
+  }, [isOpen, totalOptions, activeIndex, setActiveIndex]);
 
-  const isCandidateSelected = (cand: EntityCandidate): boolean => {
-    if (!allowCreate) {
-      return Boolean(entityId && cand.entity_id && entityId === cand.entity_id);
+  return closeDropdown;
+}
+
+function createComboboxInteractionHandlers(params: {
+  allowCreate: boolean;
+  isLocked: boolean;
+  isOpen: boolean;
+  value: string;
+  entityId: string;
+  resolvedCandidates: readonly EntityCandidate[];
+  state: ComputedComboboxState;
+  inputRef: RefObject<HTMLInputElement>;
+  skipNextFocusOpenRef: MutableRefObject<boolean>;
+  onChange: (next: MetadataComboboxValue) => void;
+  setIsOpen: (open: boolean) => void;
+  setHasTypedFilter: (typed: boolean) => void;
+  setFilterQuery: (query: string | null) => void;
+  setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
+  closeDropdown: () => void;
+}) {
+  const {
+    allowCreate,
+    isLocked,
+    isOpen,
+    value,
+    entityId,
+    resolvedCandidates,
+    state,
+    inputRef,
+    skipNextFocusOpenRef,
+    onChange,
+    setIsOpen,
+    setHasTypedFilter,
+    setFilterQuery,
+    setActiveIndex,
+    closeDropdown,
+  } = params;
+
+  const restoreBoundDisplayIfSelectOnly = () => {
+    if (allowCreate) return;
+    setFilterQuery(null);
+    if (!entityId && value) {
+      onChange({ name: '', entityId: '', isStagedNew: false });
+      return;
     }
-    if (entityId && cand.entity_id) {
-      return entityId === cand.entity_id;
+    if (entityId) {
+      const bound = resolvedCandidates.find((c) => c.entity_id === entityId);
+      if (bound && bound.name !== value) {
+        onChange({ name: bound.name, entityId: bound.entity_id, isStagedNew: false });
+      }
     }
-    const normValue = normalizeEntityName(value);
-    return Boolean(
-      normValue && normValue === normalizeEntityName(cand.normalized_name || cand.name),
-    );
   };
 
   const selectCandidate = (cand: EntityCandidate) => {
@@ -220,23 +223,15 @@ export function useMetadataComboboxController({
 
     if (!allowCreate) {
       setFilterQuery(nextRaw);
-      if (!nextRaw.trim()) {
-        onChange({ name: '', entityId: '', isStagedNew: false });
-      }
+      if (!nextRaw.trim()) onChange({ name: '', entityId: '', isStagedNew: false });
       return;
     }
-
-    if (nextState.exactActiveMatch) {
-      onChange({
-        name: nextRaw,
-        entityId: nextState.exactActiveMatch.entity_id,
-        isStagedNew: false,
-      });
-    } else if (nextState.exactArchivedMatch) {
-      onChange({ name: nextRaw, entityId: nextState.exactArchivedMatch.entity_id, isStagedNew: false });
-    } else {
-      onChange({ name: nextRaw, entityId: '', isStagedNew: Boolean(nextRaw.trim()) });
-    }
+    const matched = nextState.exactActiveMatch ?? nextState.exactArchivedMatch;
+    onChange({
+      name: nextRaw,
+      entityId: matched ? matched.entity_id : '',
+      isStagedNew: !matched && Boolean(nextRaw.trim()),
+    });
   };
 
   const handleClear = () => {
@@ -257,6 +252,52 @@ export function useMetadataComboboxController({
       inputRef.current?.focus();
     }
   };
+
+  return {
+    restoreBoundDisplayIfSelectOnly,
+    selectCandidate,
+    stageCreateCurrent,
+    handleInputFocus,
+    handleInputChange,
+    handleClear,
+    handleToggleOpen,
+  };
+}
+
+function createComboboxKeyboardHandlers(params: {
+  isLocked: boolean;
+  isOpen: boolean;
+  activeIndex: number;
+  totalOptions: number;
+  state: ComputedComboboxState;
+  inputRef: RefObject<HTMLInputElement>;
+  listboxRef: RefObject<HTMLDivElement>;
+  toggleRef: RefObject<HTMLButtonElement>;
+  skipNextFocusOpenRef: MutableRefObject<boolean>;
+  setIsOpen: (open: boolean) => void;
+  setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
+  selectCandidate: (cand: EntityCandidate) => void;
+  stageCreateCurrent: () => void;
+  closeDropdown: () => void;
+  restoreBoundDisplayIfSelectOnly: () => void;
+}) {
+  const {
+    isLocked,
+    isOpen,
+    activeIndex,
+    totalOptions,
+    state,
+    inputRef,
+    listboxRef,
+    toggleRef,
+    skipNextFocusOpenRef,
+    setIsOpen,
+    setActiveIndex,
+    selectCandidate,
+    stageCreateCurrent,
+    closeDropdown,
+    restoreBoundDisplayIfSelectOnly,
+  } = params;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (isLocked) return;
@@ -307,9 +348,7 @@ export function useMetadataComboboxController({
       ])
     ) {
       restoreBoundDisplayIfSelectOnly();
-      if (isOpen) {
-        closeDropdown();
-      }
+      if (isOpen) closeDropdown();
     }
   };
 
@@ -326,6 +365,131 @@ export function useMetadataComboboxController({
     }
   };
 
+  return { handleKeyDown, handleComboboxBlur, handleListboxKeyDown };
+}
+
+interface UseMetadataComboboxControllerParams {
+  entityType: EntityType;
+  value: string;
+  entityId: string;
+  onChange: (next: MetadataComboboxValue) => void;
+  explicitCandidates?: readonly EntityCandidate[];
+  allowCreate: boolean;
+  inputId?: string;
+  placeholder?: string;
+  disabled?: boolean;
+  readOnly?: boolean;
+  defaultOpen: boolean;
+}
+
+export function useMetadataComboboxController({
+  entityType,
+  value,
+  entityId,
+  onChange,
+  explicitCandidates,
+  allowCreate,
+  inputId,
+  placeholder,
+  disabled,
+  readOnly,
+  defaultOpen,
+}: UseMetadataComboboxControllerParams) {
+  const { dict, fmt } = useI18n();
+  const snapshot = useAppStore((s) => s.snapshot);
+  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+
+  const generatedId = useId();
+  const fieldId = inputId ?? `metadata-combobox-${entityType}-${generatedId}`;
+  const listboxId = `${fieldId}-listbox`;
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const skipNextFocusOpenRef = useRef<boolean>(false);
+
+  const workspaceLocked = activeWorkspace !== null && !activeWorkspace.canEdit;
+  const isLocked = Boolean(disabled || readOnly || workspaceLocked);
+
+  const [isOpen, setIsOpen] = useState<boolean>(defaultOpen && !isLocked);
+  const [hasTypedFilter, setHasTypedFilter] = useState<boolean>(false);
+  const [filterQuery, setFilterQuery] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState<number>(-1);
+
+  const displayedInputValue = !allowCreate && filterQuery !== null ? filterQuery : value;
+
+  const resolvedCandidates = useMemo<readonly EntityCandidate[]>(() => {
+    if (explicitCandidates) return explicitCandidates;
+    return snapshot ? getEntityCandidates(snapshot, entityType) : [];
+  }, [explicitCandidates, snapshot, entityType]);
+
+  const state = useMemo(
+    () =>
+      computeMetadataComboboxState(resolvedCandidates, displayedInputValue, {
+        filterByQuery: hasTypedFilter,
+        isLocked,
+        allowCreate,
+      }),
+    [resolvedCandidates, displayedInputValue, hasTypedFilter, isLocked, allowCreate],
+  );
+
+  const { typeSingular, typePlural, resolvedPlaceholder } = resolveComboboxEntityCopy(
+    entityType,
+    allowCreate,
+    placeholder,
+    dict,
+    fmt,
+  );
+  const totalOptions = state.filteredCandidates.length + (state.canStageCreate ? 1 : 0);
+
+  const closeDropdown = useComboboxDropdownLifecycle({
+    isOpen,
+    totalOptions,
+    activeIndex,
+    containerRef,
+    setIsOpen,
+    setHasTypedFilter,
+    setFilterQuery,
+    setActiveIndex,
+  });
+
+  const interactions = createComboboxInteractionHandlers({
+    allowCreate,
+    isLocked,
+    isOpen,
+    value,
+    entityId,
+    resolvedCandidates,
+    state,
+    inputRef,
+    skipNextFocusOpenRef,
+    onChange,
+    setIsOpen,
+    setHasTypedFilter,
+    setFilterQuery,
+    setActiveIndex,
+    closeDropdown,
+  });
+
+  const keyboardHandlers = createComboboxKeyboardHandlers({
+    isLocked,
+    isOpen,
+    activeIndex,
+    totalOptions,
+    state,
+    inputRef,
+    listboxRef,
+    toggleRef,
+    skipNextFocusOpenRef,
+    setIsOpen,
+    setActiveIndex,
+    selectCandidate: interactions.selectCandidate,
+    stageCreateCurrent: interactions.stageCreateCurrent,
+    closeDropdown,
+    restoreBoundDisplayIfSelectOnly: interactions.restoreBoundDisplayIfSelectOnly,
+  });
+
   const activeOptionId =
     isOpen && activeIndex >= 0 && activeIndex < totalOptions
       ? `${listboxId}-opt-${activeIndex}`
@@ -336,7 +500,9 @@ export function useMetadataComboboxController({
   const archivedHintText = resolveArchivedHintText(
     state.exactArchivedMatch?.name,
     isCurrentlyLinkedArchived,
-    locale,
+    dict.entities.combobox.archivedKeepLinkHint,
+    dict.entities.combobox.archivedReuseExistingHint,
+    fmt,
   );
 
   return {
@@ -355,20 +521,19 @@ export function useMetadataComboboxController({
     typeSingular,
     typePlural,
     resolvedPlaceholder,
-    frequentPrefix,
-    savedWithFormHint,
+    frequentPrefix: dict.entities.combobox.frequentPrefix,
+    savedWithFormHint: dict.entities.combobox.savedWithFormHint,
     activeOptionId,
     isCurrentlyLinkedArchived,
     archivedHintText,
-    isCandidateSelected,
-    selectCandidate,
-    stageCreateCurrent,
-    handleInputFocus,
-    handleInputChange,
-    handleClear,
-    handleToggleOpen,
-    handleKeyDown,
-    handleComboboxBlur,
-    handleListboxKeyDown,
+    isCandidateSelected: (cand: EntityCandidate) =>
+      checkCandidateSelected(cand, allowCreate, entityId, value),
+    selectCandidate: interactions.selectCandidate,
+    stageCreateCurrent: interactions.stageCreateCurrent,
+    handleInputFocus: interactions.handleInputFocus,
+    handleInputChange: interactions.handleInputChange,
+    handleClear: interactions.handleClear,
+    handleToggleOpen: interactions.handleToggleOpen,
+    ...keyboardHandlers,
   };
 }

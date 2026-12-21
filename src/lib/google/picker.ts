@@ -1,14 +1,16 @@
 import { getLocale } from '../../i18n';
 import { getValidAccessToken } from './auth';
-import { extractGoogleAppId, getGoogleCredentials } from './config';
+import {
+  DRIVE_FOLDER_MIME_TYPE as FOLDER_MIME_TYPE,
+  DRIVE_SPREADSHEET_MIME_TYPE as SPREADSHEET_MIME_TYPE,
+  extractGoogleAppId,
+  getGoogleCredentials,
+} from './config';
 import type {
   GooglePickerBuilderInstance,
   GooglePickerDocsViewInstance,
   GooglePickerNamespace,
 } from './pickerTypes';
-
-const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
-const SPREADSHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
 
 function withLabel(
   view: GooglePickerDocsViewInstance,
@@ -105,7 +107,7 @@ async function openPickerMulti(
 ): Promise<PickedDriveItem[] | null> {
   const { clientId, apiKey } = getGoogleCredentials();
   if (!apiKey) {
-    throw new Error('Google Picker API Key is not configured. Open API Config to set it up.');
+    throw new Error('Google Picker API Key is not configured in this build.');
   }
 
   const [accessToken] = await Promise.all([getValidAccessToken(), loadGooglePickerApi()]);

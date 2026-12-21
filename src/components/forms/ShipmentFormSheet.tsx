@@ -1,4 +1,5 @@
 import type { ItemRecord, ShipmentRecord } from '../../types/domain';
+import type { TranslationDict } from '../../i18n/en';
 import { getDefaultTagForShipmentStatus } from '../../lib/attachmentTags';
 import { SheetModal } from '../ui/SheetModal';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
@@ -8,6 +9,24 @@ import {
   ShipmentLogisticsSection,
 } from './shipment/ShipmentFormSections';
 import { useShipmentFormController } from './shipment/useShipmentFormController';
+
+function resolveShipmentFormSubmitLabel(params: {
+  committedShipmentId: string | null;
+  draftCount: number;
+  isEditing: boolean;
+  selectedUnitsCount: number;
+  dict: TranslationDict;
+  fmt: (template: string, vars: Record<string, string | number>) => string;
+}): string {
+  const { committedShipmentId, draftCount, isEditing, selectedUnitsCount, dict, fmt } = params;
+  if (committedShipmentId) {
+    return draftCount > 0
+      ? fmt(dict.attachments.retryUploadSubmit, { count: draftCount })
+      : dict.app.close;
+  }
+  const f = dict.forms.shipment;
+  return fmt(isEditing ? f.saveEditSubmit : f.createSubmit, { units: selectedUnitsCount });
+}
 
 interface ShipmentFormSheetProps {
   open: boolean;
@@ -35,58 +54,24 @@ export function ShipmentFormSheet({
     editingShipment,
     preselectedItemIds,
   });
-  const {
+  const { dict, fmt, canEdit, busyMessage, submitting, staged, committedShipmentId } = ctrl;
+  const f = dict.forms.shipment;
+  const isBusy = Boolean(busyMessage) || submitting;
+
+  const submitLabel = resolveShipmentFormSubmitLabel({
+    committedShipmentId,
+    draftCount: staged.drafts.length,
+    isEditing: Boolean(editingShipment),
+    selectedUnitsCount: ctrl.selectedUnitsCount,
     dict,
     fmt,
-    canEdit,
-    busyMessage,
-    carrierCandidates,
-    label,
-    setLabel,
-    trackingNumber,
-    handleTrackingNumberChange,
-    trackingUrl,
-    handleTrackingUrlChange,
-    carrierState,
-    setCarrierState,
-    detectedFromTracking,
-    status,
-    handleSelectStatus,
-    shipDate,
-    setShipDate,
-    deliverDate,
-    setDeliverDate,
-    notes,
-    setNotes,
-    currentlyBoundItems,
-    unshippedItems,
-    selectedQty,
-    selectedUnitsCount,
-    toggleItem,
-    adjustQty,
-    toggleGroupAll,
-    deliveredTagMode,
-    setDeliveredTagMode,
-    committedShipmentId,
-    staged,
-    handleSubmit,
-  } = ctrl;
-
-  const f = dict.forms.shipment;
-  const { drafts: attachmentDrafts, hasCompressingDrafts } = staged;
-
-  const submitLabel = committedShipmentId
-    ? attachmentDrafts.length > 0
-      ? fmt(dict.attachments.retryUploadSubmit, { count: attachmentDrafts.length })
-      : dict.app.close
-    : editingShipment
-      ? fmt(f.saveEditSubmit, { units: selectedUnitsCount })
-      : fmt(f.createSubmit, { units: selectedUnitsCount });
+  });
 
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={ctrl.handleClose}
+      dismissDisabled={submitting}
       title={editingShipment ? f.editTitle : f.createTitle}
       subtitle={
         editingShipment ? editingShipment.tracking_number || editingShipment.label : f.createSub
@@ -95,15 +80,16 @@ export function ShipmentFormSheet({
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73]"
+            disabled={submitting}
+            onClick={ctrl.handleClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] disabled:opacity-40"
           >
             {committedShipmentId ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="shipment-form"
-            disabled={!canEdit || Boolean(busyMessage) || hasCompressingDrafts}
+            disabled={!canEdit || isBusy || staged.hasCompressingDrafts}
             className="flex-1 rounded-xl bg-[#007AFF] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm disabled:opacity-40 sm:flex-none"
           >
             {submitLabel}
@@ -111,31 +97,31 @@ export function ShipmentFormSheet({
         </div>
       }
     >
-      <form id="shipment-form" onSubmit={handleSubmit} className="space-y-5">
+      <form id="shipment-form" onSubmit={ctrl.handleSubmit} className="space-y-5">
         <fieldset
           disabled={Boolean(committedShipmentId)}
           className={committedShipmentId ? 'space-y-5 opacity-60' : 'space-y-5'}
         >
           <ShipmentLogisticsSection
             canEdit={canEdit}
-            trackingNumber={trackingNumber}
-            onTrackingNumberChange={handleTrackingNumberChange}
-            trackingUrl={trackingUrl}
-            onTrackingUrlChange={handleTrackingUrlChange}
-            detectedFromTracking={detectedFromTracking}
-            carrierState={carrierState}
-            carrierCandidates={carrierCandidates}
-            onCarrierStateChange={setCarrierState}
-            label={label}
-            onLabelChange={setLabel}
-            status={status}
-            onSelectStatus={handleSelectStatus}
-            shipDate={shipDate}
-            onShipDateChange={setShipDate}
-            deliverDate={deliverDate}
-            onDeliverDateChange={setDeliverDate}
-            notes={notes}
-            onNotesChange={setNotes}
+            trackingNumber={ctrl.trackingNumber}
+            onTrackingNumberChange={ctrl.handleTrackingNumberChange}
+            trackingUrl={ctrl.trackingUrl}
+            onTrackingUrlChange={ctrl.handleTrackingUrlChange}
+            detectedFromTracking={ctrl.detectedFromTracking}
+            carrierState={ctrl.carrierState}
+            carrierCandidates={ctrl.carrierCandidates}
+            onCarrierStateChange={ctrl.setCarrierState}
+            label={ctrl.label}
+            onLabelChange={ctrl.setLabel}
+            status={ctrl.status}
+            onSelectStatus={ctrl.handleSelectStatus}
+            shipDate={ctrl.shipDate}
+            onShipDateChange={ctrl.setShipDate}
+            deliverDate={ctrl.deliverDate}
+            onDeliverDateChange={ctrl.setDeliverDate}
+            notes={ctrl.notes}
+            onNotesChange={ctrl.setNotes}
           />
         </fieldset>
 
@@ -143,21 +129,21 @@ export function ShipmentFormSheet({
           <ContextualAttachmentDropzone
             active={open}
             controller={staged}
-            primaryTag={getDefaultTagForShipmentStatus(status)}
+            primaryTag={getDefaultTagForShipmentStatus(ctrl.status)}
             quickTagOptions={
-              status === 'delivered' ? ['delivery_proof', 'received_photo'] : undefined
+              ctrl.status === 'delivered' ? ['delivery_proof', 'received_photo'] : undefined
             }
-            selectedQuickTag={status === 'delivered' ? deliveredTagMode : undefined}
-            onSelectQuickTag={status === 'delivered' ? setDeliveredTagMode : undefined}
+            selectedQuickTag={ctrl.status === 'delivered' ? ctrl.deliveredTagMode : undefined}
+            onSelectQuickTag={ctrl.status === 'delivered' ? ctrl.setDeliveredTagMode : undefined}
             trackingAutoDetect={buildTrackingAutoDetect({
               enabled: !committedShipmentId,
-              trackingNumber,
-              trackingUrl,
-              onTrackingNumberChange: handleTrackingNumberChange,
-              onTrackingUrlChange: handleTrackingUrlChange,
+              trackingNumber: ctrl.trackingNumber,
+              trackingUrl: ctrl.trackingUrl,
+              onTrackingNumberChange: ctrl.handleTrackingNumberChange,
+              onTrackingUrlChange: ctrl.handleTrackingUrlChange,
             })}
             allowPdf
-            disabled={!canEdit || Boolean(busyMessage)}
+            disabled={!canEdit || isBusy}
             testId="shipment-form-attachments"
           />
         )}
@@ -168,12 +154,12 @@ export function ShipmentFormSheet({
         >
           <ShipmentItemPoolSection
             isEditing={Boolean(editingShipment)}
-            currentlyBoundItems={currentlyBoundItems}
-            unshippedItems={unshippedItems}
-            selectedQty={selectedQty}
-            onToggleItem={toggleItem}
-            onAdjustQty={adjustQty}
-            onToggleGroupAll={toggleGroupAll}
+            currentlyBoundItems={ctrl.currentlyBoundItems}
+            unshippedItems={ctrl.unshippedItems}
+            selectedQty={ctrl.selectedQty}
+            onToggleItem={ctrl.toggleItem}
+            onAdjustQty={ctrl.adjustQty}
+            onToggleGroupAll={ctrl.toggleGroupAll}
           />
         </fieldset>
       </form>

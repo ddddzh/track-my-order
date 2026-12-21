@@ -137,6 +137,8 @@ export const storeRuntime = {
   lastAutoSyncCompletedAtMs: 0,
   restoreSessionPromise: null as Promise<void> | null,
   activeSilentFlushPromises: new Map<string, Promise<void>>(),
+  pendingFollowUpSilentFlushWsIds: new Set<string>(),
+  pendingCrossTabCacheCheckWsIds: new Set<string>(),
 };
 
 export function bumpSyncEpoch(): number {
@@ -145,6 +147,8 @@ export function bumpSyncEpoch(): number {
   storeRuntime.lastFlushedMutationSeq = 0;
   storeRuntime.lastAppliedCacheRevision = 0;
   storeRuntime.activeSilentFlushPromises.clear();
+  storeRuntime.pendingFollowUpSilentFlushWsIds.clear();
+  storeRuntime.pendingCrossTabCacheCheckWsIds.clear();
   return storeRuntime.syncEpoch;
 }
 
@@ -271,6 +275,16 @@ export async function runWorkspaceSharedUpload<T>(
   } finally {
     release();
   }
+}
+
+export function hasPendingWorkspaceWriteWaiters(workspaceId: string): boolean {
+  const state = workspaceRwLocks.get(workspaceId);
+  return Boolean(state && state.queue.some((w) => w.mode === 'write'));
+}
+
+export function isWorkspaceWriteLocked(workspaceId: string): boolean {
+  const state = workspaceRwLocks.get(workspaceId);
+  return Boolean(state && (state.activeWriter || state.queue.some((w) => w.mode === 'write')));
 }
 
 interface InitialBootHydration {

@@ -96,6 +96,16 @@ export function canAttemptSilentReconnect(now = Date.now()): boolean {
   return true;
 }
 
+function generateCsrfState(now: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `${now.toString(36)}_${hex}`;
+  }
+  return `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * Full-page OAuth 2.0 Implicit Redirect Flow — immune to popup blockers & 3rd-party cookie
  * restrictions (used for cold-start silent reconnect and iOS Safari Standalone PWA).
@@ -109,7 +119,7 @@ export function startOAuthRedirectFlow(options?: {
 }): void {
   const { clientId } = getGoogleCredentials();
   if (!clientId) {
-    throw new Error('Google OAuth Client ID is not configured. Open Google Config to set it up.');
+    throw new Error('Google OAuth Client ID is not configured in this build.');
   }
 
   const now = Date.now();
@@ -122,7 +132,7 @@ export function startOAuthRedirectFlow(options?: {
       ? undefined
       : options?.loginHint || getActiveAccountEmailHint() || undefined;
 
-  const state = `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const state = generateCsrfState(now);
   if (switchAccount) {
     writeRememberedAccount(null);
   }
@@ -247,22 +257,26 @@ export async function consumeOAuthRedirectHash(): Promise<OAuthRedirectResult | 
   // Strip OAuth token/error from browser address bar immediately
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
 
-  if (storedState?.state && returnedState && storedState.state !== returnedState) {
+  if (!storedState?.state || !returnedState || storedState.state !== returnedState) {
     throw new Error('OAuth state mismatch. Please try signing in again.');
   }
 
   if (oauthError) {
-    if (storedState?.silent && SILENT_EXPECTED_ERRORS.has(oauthError)) {
+    if (storedState.silent && SILENT_EXPECTED_ERRORS.has(oauthError)) {
       return { kind: 'silent_failed', error: oauthError };
     }
     const description = params.get('error_description');
     throw new Error(description || oauthError || 'Google sign-in failed or was cancelled.');
   }
 
+  if (!accessToken) {
+    throw new Error('Google sign-in callback did not include an access token.');
+  }
+
   return finalizeOAuthRedirectSuccess(
-    accessToken!,
+    accessToken,
     params,
-    Boolean(storedState?.silent),
-    Boolean(storedState?.switchAccount),
+    Boolean(storedState.silent),
+    Boolean(storedState.switchAccount),
   );
 }

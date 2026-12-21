@@ -1,15 +1,11 @@
 import type { ItemRecord, OrderRecord, ReturnRecord } from '../types/domain';
 import { fmt, getDict, type Locale } from '../i18n';
-import { formatUsd } from './id';
+import { formatUsd, roundCents } from './id';
 
 interface RefundSuggestion {
   label: string;
   amount: number;
   hint: string;
-}
-
-function roundCents(n: number): number {
-  return Math.round(n * 100) / 100;
 }
 
 export function computeRefundSuggestions(
@@ -19,12 +15,16 @@ export function computeRefundSuggestions(
   locale?: Locale,
 ): RefundSuggestion[] {
   if (!order || selectedBindings.length === 0) return [];
+  const validBindings = selectedBindings
+    .map((b) => ({ item: b.item, bindQty: Math.round(b.bindQty) }))
+    .filter((b) => b.bindQty > 0);
+  if (validBindings.length === 0) return [];
   const re = getDict(locale).refundEstimator;
 
   const suggestions: RefundSuggestion[] = [];
   const activeItems = allOrderItems.filter((i) => i.decision !== 'cancelled');
   const totalActiveUnits = activeItems.reduce((sum, i) => sum + Math.max(1, i.quantity), 0);
-  const selectedUnits = selectedBindings.reduce((sum, b) => sum + Math.max(1, b.bindQty), 0);
+  const selectedUnits = validBindings.reduce((sum, b) => sum + b.bindQty, 0);
 
   if (
     order.total_amount !== null &&
@@ -39,16 +39,16 @@ export function computeRefundSuggestions(
     return suggestions;
   }
 
-  const allSelectedHavePrice = selectedBindings.every(
+  const allSelectedHavePrice = validBindings.every(
     (b) => b.item.unit_price !== null && b.item.unit_price > 0,
   );
   if (allSelectedHavePrice) {
     const selectedPriceSum = roundCents(
-      selectedBindings.reduce((sum, b) => sum + (b.item.unit_price ?? 0) * b.bindQty, 0),
+      validBindings.reduce((sum, b) => sum + (b.item.unit_price ?? 0) * b.bindQty, 0),
     );
 
     const allOrderHavePrice = activeItems.every(
-      (i) => i.unit_price !== null && i.unit_price > 0,
+      (i) => i.unit_price !== null && i.unit_price >= 0,
     );
 
     if (allOrderHavePrice && order.total_amount !== null) {

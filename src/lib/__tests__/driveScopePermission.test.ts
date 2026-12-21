@@ -1,6 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  restoreGlobalDescriptors,
+  saveGlobalDescriptors,
+} from './vitestStorageBootstrap';
 
 vi.mock('zustand', async () => {
   const actual = await vi.importActual<typeof import('zustand')>('zustand');
@@ -18,6 +22,7 @@ vi.mock('zustand', async () => {
 });
 
 import type { DatabaseSnapshot, WorkspaceDescriptor } from '../../types/domain';
+import { resetAppStoreForTests } from './testCleanupHelpers';
 import App from '../../App';
 import { AccountSyncPanel } from '../../components/views/settings/AccountSyncPanel';
 import { AccessBlockedView } from '../../components/workspace/AccessBlockedView';
@@ -178,10 +183,7 @@ const GOOGLE_WS: WorkspaceDescriptor = {
 };
 
 describe('Granular OAuth drive.file permission check, 2-layer 403 separation & 1-click recovery', () => {
-  const origLocal = globalThis.localStorage;
-  const origSession = globalThis.sessionStorage;
-  const origWindow = globalThis.window;
-  const origNavigator = globalThis.navigator;
+  const savedGlobals = saveGlobalDescriptors(['localStorage', 'sessionStorage', 'window', 'navigator']);
   const origFetch = globalThis.fetch;
 
   let tokenClientRequests: Array<{ prompt?: string; hint?: string }> = [];
@@ -321,30 +323,12 @@ describe('Granular OAuth drive.file permission check, 2-layer 403 separation & 1
   });
 
   afterEach(() => {
+    resetAppStoreForTests();
     vi.unstubAllEnvs();
     resetAuthStateForTests();
     resetSnapshotCacheForTests();
     clearAllAttachmentPreviewCaches();
-    Object.defineProperty(globalThis, 'localStorage', {
-      value: origLocal,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'sessionStorage', {
-      value: origSession,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'window', {
-      value: origWindow,
-      configurable: true,
-      writable: true,
-    });
-    Object.defineProperty(globalThis, 'navigator', {
-      value: origNavigator,
-      configurable: true,
-      writable: true,
-    });
+    restoreGlobalDescriptors(savedGlobals);
     globalThis.fetch = origFetch;
   });
 

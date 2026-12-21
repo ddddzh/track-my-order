@@ -42,8 +42,6 @@ export const en = {
     inboxShort: 'Inbox',
     orders: 'All Orders',
     ordersShort: 'Orders',
-    refunds: 'Returns & Refunds',
-    refundsShort: 'Refunds',
     settings: 'Database & Settings',
     settingsShort: 'Settings',
     newOrder: 'New Order',
@@ -552,18 +550,6 @@ export const en = {
       collapseSection: 'Collapse section',
       expandSection: 'Expand section',
     },
-  },
-
-  refunds: {
-    subtitle: 'Grouped by payment card — leave partial amounts blank until your statement credit posts',
-    pendingHeader: 'Pending Refunds (USD)',
-    settledSummary: '{sub} · {count} refunded',
-    tabPending: 'Pending ({count})',
-    tabAll: 'Include Refunded',
-    emptyAll: 'No return records yet',
-    emptyPending: 'All return refunds have been confirmed',
-    tbdShort: 'TBD',
-    trackLink: 'Track',
   },
 
   detail: {
@@ -1280,7 +1266,13 @@ export const en = {
       selectOnlyPlaceholder: 'Search {type}...',
       createOption: '+ Create "{name}"',
       stagedNewBadge: 'New',
+      frequentPrefix: 'Frequent:',
+      savedWithFormHint: 'Saved with form',
       archivedMatchNote: '"{name}" is archived — restore in Settings to reuse.',
+      archivedKeepLinkHint:
+        '"{name}" is archived — saving keeps this link (restore in Settings to show in active lists).',
+      archivedReuseExistingHint:
+        '"{name}" is archived — saving links to the existing archived record without creating a duplicate (restore in Settings to show in active lists).',
       noMatches: 'No matching {category}',
       readOnlyLocked: 'Locked (read-only)',
       clearSelection: 'Clear',

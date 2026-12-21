@@ -279,21 +279,23 @@ export function OrderSelectionFooter({
         <>
           <button
             type="button"
+            disabled={busy}
             onClick={() => {
               onOpenShipmentWithPreselected([...selectedItemIds]);
               onClearSelection();
             }}
-            className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#1D4ED8] shadow-sm ring-1 ring-black/[0.08]"
+            className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-[#1D4ED8] shadow-sm ring-1 ring-black/[0.08] disabled:opacity-45"
           >
             {d.bulkAssignParcel}
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={async () => {
               await onDeleteItems(selectedItemIds);
               onClearSelection();
             }}
-            className="rounded-full bg-[#FF3B30]/12 px-3 py-1.5 text-[12px] font-semibold text-[#D70015]"
+            className="rounded-full bg-[#FF3B30]/12 px-3 py-1.5 text-[12px] font-semibold text-[#D70015] disabled:opacity-45"
           >
             {dict.app.delete}
           </button>
@@ -312,6 +314,7 @@ export function OrderSelectionFooter({
 
 interface OrderDeleteSectionProps {
   confirmDeleteOrder: boolean;
+  busy?: boolean;
   onRequestConfirm: () => void;
   onCancelConfirm: () => void;
   onConfirmDelete: () => void;
@@ -319,6 +322,7 @@ interface OrderDeleteSectionProps {
 
 export function OrderDeleteSection({
   confirmDeleteOrder,
+  busy = false,
   onRequestConfirm,
   onCancelConfirm,
   onConfirmDelete,
@@ -331,8 +335,9 @@ export function OrderDeleteSection({
       {!confirmDeleteOrder ? (
         <button
           type="button"
+          disabled={busy}
           onClick={onRequestConfirm}
-          className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-white py-3 text-[14px] font-semibold text-[#FF3B30] shadow-sm ring-1 ring-black/[0.06] hover:bg-[#FF3B30]/[0.04]"
+          className="flex w-full items-center justify-center gap-1.5 rounded-2xl bg-white py-3 text-[14px] font-semibold text-[#FF3B30] shadow-sm ring-1 ring-black/[0.06] hover:bg-[#FF3B30]/[0.04] disabled:opacity-45"
         >
           <Trash2 className="h-4 w-4" />
           {d.deleteOrder}
@@ -343,15 +348,17 @@ export function OrderDeleteSection({
           <div className="flex shrink-0 gap-2">
             <button
               type="button"
+              disabled={busy}
               onClick={onCancelConfirm}
-              className="rounded-lg bg-white px-3 py-1.5 text-[12px] font-medium text-[#3A3A3C]"
+              className="rounded-lg bg-white px-3 py-1.5 text-[12px] font-medium text-[#3A3A3C] disabled:opacity-45"
             >
               {dict.app.cancel}
             </button>
             <button
               type="button"
+              disabled={busy}
               onClick={onConfirmDelete}
-              className="rounded-lg bg-[#FF3B30] px-3 py-1.5 text-[12px] font-semibold text-white"
+              className="rounded-lg bg-[#FF3B30] px-3 py-1.5 text-[12px] font-semibold text-white disabled:opacity-45"
             >
               {dict.app.confirmDelete}
             </button>

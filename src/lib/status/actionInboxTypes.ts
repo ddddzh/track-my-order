@@ -155,22 +155,6 @@ export interface ActionInboxSections {
 }
 
 export interface ActionInboxBuckets {
-  // Legacy fields preserved 100% for backward compatibility
-  returnWindowAlerts: Array<{
-    order: OrderRecord;
-    summary: ExtendedOrderSummary;
-    windowInfo: ReturnWindowInfo;
-  }>;
-  inTransitShipments: Array<{ order: OrderRecord; shipment: ShipmentRecord; itemCount: number }>;
-  pendingDecisionOrders: Array<{
-    order: OrderRecord;
-    summary: ExtendedOrderSummary;
-    windowInfo: ReturnWindowInfo;
-    daysSinceOrder: number | null;
-  }>;
-  pendingDropoffReturns: Array<{ order: OrderRecord; ret: ReturnRecord; itemCount: number }>;
-  awaitingRefundReturns: Array<{ order: OrderRecord; ret: ReturnRecord; itemCount: number }>;
-
   // C3 6-section Inbox structure
   sections: ActionInboxSections;
   returnProcessingEntries: InboxReturnProcessingEntry[];

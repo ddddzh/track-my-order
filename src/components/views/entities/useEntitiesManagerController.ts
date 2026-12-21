@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   EntityCandidate,
   EntityRecord,
@@ -9,6 +9,11 @@ import {
   getEntityCandidates,
   getEntityReferenceCounts,
 } from '../../../lib/google/schema';
+import {
+  getEntitiesManagerSessionState,
+  setEntitiesManagerSessionState,
+  type MerchantPolicyFilter,
+} from '../../../lib/viewSessionState';
 import { deriveWorkspaceAccessSummary } from '../../../lib/workspaceAccessState';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
@@ -18,16 +23,13 @@ import {
   filterEntityDisplayRows,
   findConflictingEntity,
   getEligibleMergeTargets,
-  getEntitiesManagerSessionState,
   isEntityFormDraftValid,
   partitionEntityCandidateRows,
   resolveEntitiesProtectionNotice,
   resolveModalFormEntityType,
   resolveModalMergeTargets,
-  setEntitiesManagerSessionState,
   type EntityFormDraft,
   type EntityModalState,
-  type MerchantPolicyFilter,
 } from './entitiesManagerHelpers';
 
 export interface EntitiesManagerPanelProps {
@@ -73,7 +75,12 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
     () => props.initialMerchantPolicyFilter ?? persisted?.merchantPolicyFilter ?? 'all',
   );
 
-  const [modal, setModal] = useState<EntityModalState | null>(props.initialModal ?? null);
+  const [modal, setModalState] = useState<EntityModalState | null>(props.initialModal ?? null);
+  const modalEpochRef = useRef(0);
+  const setModal = (next: EntityModalState | null) => {
+    modalEpochRef.current += 1;
+    setModalState(next);
+  };
   const [draft, setDraft] = useState<EntityFormDraft>(() =>
     createInitialEntityFormDraft(props.initialModal ?? null, props.initialNameInput),
   );
@@ -96,7 +103,8 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
     setMerchantPolicyFilterState(
       props.initialMerchantPolicyFilter ?? nextPersisted?.merchantPolicyFilter ?? 'all',
     );
-    setModal(null);
+    modalEpochRef.current += 1;
+    setModalState(null);
     setDraft(createInitialEntityFormDraft(null));
     setSelectedMergeTargetId('');
     setMobileMenuEntityId(null);
@@ -114,7 +122,8 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
   };
 
   const closeModal = () => {
-    setModal(null);
+    modalEpochRef.current += 1;
+    setModalState(null);
     setDraft(createInitialEntityFormDraft(null));
     setSelectedMergeTargetId('');
   };
@@ -130,6 +139,7 @@ function useEntitiesPanelLocalState(workspaceId: string, props: EntitiesManagerP
     setMerchantPolicyFilter,
     modal,
     setModal,
+    modalEpochRef,
     draft,
     setDraft,
     updateDraft,
@@ -226,23 +236,35 @@ function buildEntityModalActionHandlers(params: {
         return;
       }
       const payload = buildEntityMutationFromDraft(targetType, draft);
+      const startModalEpoch = state.modalEpochRef.current;
+      const closeIfCurrent = (ok: unknown) => {
+        if (ok && state.modalEpochRef.current === startModalEpoch) {
+          state.closeModal();
+        }
+      };
       if (modal.kind === 'add') {
-        void store.createEntity(payload).then((created) => created && state.closeModal());
+        void store.createEntity(payload).then(closeIfCurrent);
       } else if (modal.kind === 'edit') {
-        void store
-          .updateEntity(modal.entity.entity_id, payload)
-          .then((updated) => updated && state.closeModal());
+        void store.updateEntity(modal.entity.entity_id, payload).then(closeIfCurrent);
       }
     },
     handleConfirmMerge: () => {
       if (!canManageEntities || modal?.kind !== 'merge' || !effectiveMergeTargetId) return;
-      void store
-        .mergeEntities(modal.source.entity_id, effectiveMergeTargetId)
-        .then((ok) => ok && state.closeModal());
+      const startModalEpoch = state.modalEpochRef.current;
+      void store.mergeEntities(modal.source.entity_id, effectiveMergeTargetId).then((ok) => {
+        if (ok && state.modalEpochRef.current === startModalEpoch) {
+          state.closeModal();
+        }
+      });
     },
     handleConfirmDelete: () => {
       if (!canManageEntities || modal?.kind !== 'delete') return;
-      void store.deleteEntity(modal.entity.entity_id).then((ok) => ok && state.closeModal());
+      const startModalEpoch = state.modalEpochRef.current;
+      void store.deleteEntity(modal.entity.entity_id).then((ok) => {
+        if (ok && state.modalEpochRef.current === startModalEpoch) {
+          state.closeModal();
+        }
+      });
     },
     handleArchiveEntity: (entity: EntityRecord) => {
       if (!canManageEntities) return;

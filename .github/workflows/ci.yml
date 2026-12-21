@@ -6,27 +6,52 @@ on:
   pull_request:
     branches: ['main', 'release']
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint & Dead-code checks
+        run: npm run lint && npm run deadcode
 
       - name: Typecheck
         run: npm run typecheck
 
       - name: Unit tests
         run: npm test
+
+      - name: Hard quality gate diff check (PR)
+        if: github.event_name == 'pull_request'
+        run: node scripts/quality-gate.mjs --mode=review --skip-tests --base=origin/${{ github.base_ref }}
+
+      - name: Hard quality gate diff check (Push)
+        if: github.event_name == 'push'
+        run: |
+          if git rev-parse --verify --quiet HEAD~1 >/dev/null; then
+            node scripts/quality-gate.mjs --mode=review --skip-tests --base=HEAD~1
+          else
+            node scripts/quality-gate.mjs --mode=review --skip-tests
+          fi
 
       - name: Production build
         run: npm run build

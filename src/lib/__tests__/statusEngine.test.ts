@@ -195,19 +195,7 @@ describe('4-layer order status derivation & Action Inbox', () => {
       'en',
       db.entities,
     );
-    // Sokito order enters N-10 urgent alert (7 days left)
-    expect(inbox.returnWindowAlerts.map((a) => a.order.order_id)).toContain(
-      'ord_demo_soccer_sokito',
-    );
-    // 6 Marine Layer + 3 Nike in-transit shipments = 9
-    expect(inbox.inTransitShipments).toHaveLength(9);
-    // Nike (1 delivered) + Sokito (3 delivered) have undecided items
-    expect(inbox.pendingDecisionOrders).toHaveLength(2);
-    // Soccer return_completed awaits card refund
-    expect(inbox.awaitingRefundReturns).toHaveLength(1);
-    expect(inbox.awaitingRefundReturns[0].ret.return_id).toBe('ret_sc1_1');
-
-    // New C3 6-section fields & deduplicated badge count
+    // C3 6-section fields & deduplicated badge count
     expect(INBOX_SECTION_ORDER).toEqual([
       'expiring_soon',
       'keep_or_return',
@@ -216,7 +204,9 @@ describe('4-layer order status derivation & Action Inbox', () => {
       'in_transit',
       'return_processing',
     ]);
-    expect(inbox.sections.expiring_soon).toHaveLength(1);
+    expect(inbox.sections.expiring_soon.map((a) => a.order.order_id)).toEqual([
+      'ord_demo_soccer_sokito',
+    ]);
     expect(inbox.sections.keep_or_return).toHaveLength(2);
     expect(inbox.sections.return_dropoff).toHaveLength(0);
     // Nike has 3 unassigned unshipped items -> 1 unassigned_order row
@@ -225,6 +215,8 @@ describe('4-layer order status derivation & Action Inbox', () => {
     expect(inbox.sections.in_transit).toHaveLength(9);
     expect(inbox.sections.return_processing).toHaveLength(1);
     expect(inbox.sections.return_processing[0].cardName).toBe('Amex Platinum Charles Schwab');
+    expect(inbox.returnProcessingEntries).toHaveLength(1);
+    expect(inbox.returnProcessingEntries[0].ret.return_id).toBe('ret_sc1_1');
     // Badge count deduplicates Sokito overlap between expiring_soon and keep_or_return:
     // 2 (keep_or_return) + 0 (dropoff) + 1 (unshipped) + 9 (in_transit) + 1 (processing) = 13 (NOT 14!)
     expect(inbox.badgeCount).toBe(13);
@@ -598,10 +590,6 @@ describe('Group 1 & 5: Inbox parcel hiding, >5 fold helper & canonical card enti
       Date.parse('2026-12-03T12:00:00Z'),
     );
     expect(inbox.sections.in_transit.map((e) => e.shipment.shipment_id)).toEqual([
-      's_mixed',
-      's_empty',
-    ]);
-    expect(inbox.inTransitShipments.map((e) => e.shipment.shipment_id)).toEqual([
       's_mixed',
       's_empty',
     ]);

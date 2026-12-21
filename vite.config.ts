@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { defineConfig, type Plugin } from 'vite';
+import type { Plugin } from 'vite';
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 function readPackageVersion(): string {
@@ -74,5 +75,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: false,
+  },
+  test: {
+    setupFiles: ['./src/lib/__tests__/vitestStorageBootstrap.ts'],
   },
 });

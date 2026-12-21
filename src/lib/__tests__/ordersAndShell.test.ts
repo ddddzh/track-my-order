@@ -38,16 +38,24 @@ import { getOrderDisplayTitle } from '../orderTitle';
 import { buildActionInbox, classifyOrdersForView, deriveOrderSummary } from '../statusEngine';
 import App from '../../App';
 import { AppShell } from '../../components/layout/AppShell';
+import { RefundConfirmSheet } from '../../components/forms/RefundConfirmSheet';
+import { ReturnDetailSheet } from '../../components/orders/ReturnDetailSheet';
+import { ShipmentDetailSheet } from '../../components/orders/ShipmentDetailSheet';
+import { SheetModal } from '../../components/ui/SheetModal';
+import { WorkspaceDeleteModal } from '../../components/workspace/WorkspaceActionModals';
+import { saveWorkspaceCacheBundle } from '../snapshotCache';
+import {
+  getOrdersViewSessionState,
+  resetOrdersViewSessionState,
+  setOrdersViewSessionState,
+} from '../viewSessionState';
 import {
   OrdersView,
   buildCanonicalOrderTitle,
-  getOrdersViewSessionState,
   hasDisplayableOrderAmount,
   matchesOrderSearch,
-  resetOrdersViewSessionState,
   resolveSectionCollapsed,
   selectOrderRowTracking,
-  setOrdersViewSessionState,
 } from '../../components/views/OrdersView';
 import {
   OrderDetailSheet,
@@ -1284,5 +1292,100 @@ describe('OrderDetailSheet: unshipped unit count fix, canonical entities & S5a c
     expect(procHtml).toContain('UPS Ground'); // canonical shipment carrier
     expect(procHtml).not.toContain('data-s5a-countdown="true"');
     expect(procHtml).not.toContain('data-detail-window-banner="true"');
+  });
+
+  it('disables SheetModal close trigger while dismissDisabled is active and resets nested OrderDetailSheet modals on order switch', () => {
+    const lockedModalHtml = renderToStaticMarkup(
+      createElement(SheetModal, {
+        open: true,
+        onClose: () => {},
+        title: 'Saving Return',
+        dismissDisabled: true,
+        children: createElement('div', null, 'Modal body'),
+      }),
+    );
+    expect(lockedModalHtml).toMatch(/<button[^>]*aria-label="Close"[^>]*disabled/);
+    expect(lockedModalHtml).toContain('role="dialog"');
+    expect(lockedModalHtml).toContain('aria-modal="true"');
+    expect(hasNestedNativeButton(lockedModalHtml)).toBe(false);
+
+    const detailHookSource = readFileSync(
+      resolve(REPO_ROOT, 'src/components/orders/detail/useOrderDetailSheet.ts'),
+      'utf8',
+    );
+    expect(detailHookSource).toContain('setEditOrderOpen(false);');
+    expect(detailHookSource).toContain('setItemSheetState({ open: false, editing: null });');
+    expect(detailHookSource).toContain('setShipmentSheetState({ open: false, editing: null });');
+    expect(detailHookSource).toContain('setReturnSheetState({ open: false, editing: null });');
+  });
+
+  it('resolves canonical entity names in ReturnDetailSheet, ShipmentDetailSheet, and RefundConfirmSheet and warns on cached unsynced non-active trash', async () => {
+    const snap = buildFullScenarioSnapshot();
+    const targetReturn = snap.returns.find((r) => r.order_id === 'ord_proc')!;
+    const targetShipment = snap.shipments.find((s) => s.order_id === 'ord_proc')!;
+    const targetOrder = snap.orders.find((o) => o.order_id === 'ord_proc')!;
+
+    mountWorkspaceState(snap, {
+      selectedOrderId: null,
+      activeReturnId: targetReturn.return_id,
+    });
+    const returnDetailHtml = renderToStaticMarkup(createElement(ReturnDetailSheet));
+    expect(returnDetailHtml).toContain('Uniqlo US');
+    expect(returnDetailHtml).toContain('Chase Sapphire 4242');
+    expect(returnDetailHtml).toContain('FedEx Express');
+
+    mountWorkspaceState(snap, {
+      selectedOrderId: null,
+      activeReturnId: null,
+      activeShipmentId: targetShipment.shipment_id,
+    });
+    const shipmentDetailHtml = renderToStaticMarkup(createElement(ShipmentDetailSheet));
+    expect(shipmentDetailHtml).toContain('Uniqlo US');
+    expect(shipmentDetailHtml).toContain('UPS Ground');
+
+    const refundSheetHtml = renderToStaticMarkup(
+      createElement(RefundConfirmSheet, {
+        open: true,
+        onClose: () => {},
+        order: targetOrder,
+        ret: targetReturn,
+      }),
+    );
+    expect(refundSheetHtml).toContain('Chase Sapphire 4242');
+    expect(refundSheetHtml).toContain('Uniqlo US');
+
+    // Non-active offline-dirty workspace cached in index displays data-trash-unsynced-warning on WorkspaceDeleteModal
+    const nonActiveDirtyWs: WorkspaceDescriptor = {
+      ...TEST_WORKSPACE,
+      id: 'ws_cached_dirty_2',
+      name: 'Offline Dirty DB',
+    };
+    await saveWorkspaceCacheBundle(
+      {
+        version: 1,
+        accountEmail: 'tester@gmail.com',
+        workspace: nonActiveDirtyWs,
+        baseSnapshot: snap,
+        localSnapshot: snap,
+        syncMeta: { splitLineage: {}, pendingDriveOps: [], pendingAttachmentCount: 3 },
+        lastSyncedAt: '2026-12-12T00:00:00Z',
+        revision: 9,
+      },
+      { isClean: false, hasUnsyncedChanges: true, unsyncedCount: 3, staySignedIn: true },
+    );
+    useAppStore.setState({
+      activeWorkspace: null,
+      userProfile: { email: 'tester@gmail.com', name: 'Tester' },
+      unsyncedCount: 0,
+    });
+    const deleteModalHtml = renderToStaticMarkup(
+      createElement(WorkspaceDeleteModal, {
+        workspace: nonActiveDirtyWs,
+        mode: 'trash',
+        onClose: () => {},
+      }),
+    );
+    expect(deleteModalHtml).toContain('data-trash-unsynced-warning="true"');
+    expect(deleteModalHtml).toContain('3 unsynced local changes');
   });
 });

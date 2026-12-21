@@ -10,6 +10,11 @@ import {
   resolveOrderMerchant,
   resolveOrderPaymentCard,
 } from './google/schema';
+import {
+  formatLocalIsoDate,
+  groupByOrderId,
+  roundCents as round2,
+} from './id';
 import { deriveOrderSummary, isReturnSettled } from './statusEngine';
 
 export type StatsTimePeriod = 'month' | 'year' | 'all';
@@ -67,23 +72,12 @@ export interface WorkspaceStatsSummary {
   merchants: MerchantStatBucket[];
 }
 
-export interface ComputeWorkspaceStatsOptions {
+interface ComputeWorkspaceStatsOptions {
   unknownCard: string;
   unknownMerchant: string;
   period?: StatsTimePeriod;
   /** Optional `YYYY-MM-DD` reference date for deterministic month/YTD slicing */
   referenceDate?: string;
-}
-
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-export function formatLocalIsoDate(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
 }
 
 function orderMatchesStatsPeriod(
@@ -97,19 +91,6 @@ function orderMatchesStatsPeriod(
   if (!clean) return false;
   if (period === 'year') return clean.slice(0, 4) === referenceYear;
   return clean.slice(0, 7) === referenceYearMonth;
-}
-
-function groupByOrderId<T extends { order_id: string }>(records: readonly T[]): Map<string, T[]> {
-  const map = new Map<string, T[]>();
-  for (const rec of records) {
-    const bucket = map.get(rec.order_id);
-    if (bucket) {
-      bucket.push(rec);
-    } else {
-      map.set(rec.order_id, [rec]);
-    }
-  }
-  return map;
 }
 
 /**

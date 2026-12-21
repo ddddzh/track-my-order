@@ -1,20 +1,15 @@
-import { Check, Minus, Plus, Sparkles, Truck } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type {
   EntityCandidate,
   ItemRecord,
   ReturnMethod,
   ReturnStatus,
 } from '../../../types/domain';
-import { resolveItemImageUrl } from '../../../lib/itemImage';
 import type { computeRefundSuggestions } from '../../../lib/refundEstimator';
 import { useI18n } from '../../../i18n';
-import { ItemThumbnail } from '../../ui/ItemThumbnail';
-import {
-  applyManualCarrierChange,
-  MetadataCombobox,
-  type CarrierFieldState,
-} from '../../ui/MetadataCombobox';
-import { TrackingBarcodeScanButton } from '../../ui/TrackingBarcodeScanButton';
+import type { CarrierFieldState } from '../../ui/MetadataCombobox';
+import { SelectableItemQtyList } from '../SelectableItemQtyList';
+import { TrackingFieldsGroup } from '../TrackingFieldsGroup';
 
 interface ReturnItemPickerSectionProps {
   eligibleItems: readonly ItemRecord[];
@@ -31,7 +26,7 @@ export function ReturnItemPickerSection({
   onToggleItem,
   onAdjustQty,
 }: ReturnItemPickerSectionProps) {
-  const { dict, fmt } = useI18n();
+  const { dict } = useI18n();
   const f = dict.forms.ret;
 
   return (
@@ -39,80 +34,16 @@ export function ReturnItemPickerSection({
       <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
         {f.secItems}
       </h3>
-      {eligibleItems.length === 0 ? (
-        <div className="ios-card px-4 py-6 text-center text-[13px] text-[#8E8E93]">
-          {f.emptyItems}
-        </div>
-      ) : (
-        <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-          {eligibleItems.map((item) => {
-            const chosen = selectedQty[item.item_id] ?? 0;
-            const checked = chosen > 0;
-            const thumbUrl = resolveItemImageUrl(item, allDbItems);
-            return (
-              <div
-                key={item.item_id}
-                className="flex items-center justify-between gap-3 px-3.5 py-3"
-              >
-                <button
-                  type="button"
-                  onClick={() => onToggleItem(item)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                >
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
-                      checked
-                        ? 'border-[#5856D6] bg-[#5856D6] text-white'
-                        : 'border-[#C7C7CC] bg-white'
-                    }`}
-                  >
-                    {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
-                  </span>
-                  <ItemThumbnail
-                    imageUrl={thumbUrl}
-                    alt={item.name}
-                    size="sm"
-                    previewable={false}
-                  />
-                  <div className="min-w-0">
-                    <div className="truncate text-[14px] font-medium text-[#1C1C1E]">
-                      {item.name}
-                    </div>
-                    <div className="truncate text-[12px] text-[#8E8E93]">
-                      {[item.variant, item.sku, item.size].filter(Boolean).join(' · ')}
-                      {item.quantity > 1
-                        ? ` · ${fmt(dict.forms.shipment.qtyTotal, { qty: item.quantity })}`
-                        : ''}
-                    </div>
-                  </div>
-                </button>
-
-                {item.quantity > 1 && (
-                  <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-[#F2F2F7] px-1.5 py-1">
-                    <button
-                      type="button"
-                      onClick={() => onAdjustQty(item, -1)}
-                      className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <span className="min-w-[32px] text-center text-[12px] font-semibold tabular-nums text-[#1C1C1E]">
-                      {chosen}/{item.quantity}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onAdjustQty(item, 1)}
-                      className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#3A3A3C] shadow-sm"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <SelectableItemQtyList
+        items={eligibleItems}
+        emptyText={f.emptyItems}
+        emptyPaddingClass="py-6"
+        selectedQty={selectedQty}
+        checkedColorClass="border-[#5856D6] bg-[#5856D6] text-white"
+        allDbItemsForThumb={allDbItems}
+        onToggleItem={onToggleItem}
+        onAdjustQty={onAdjustQty}
+      />
     </section>
   );
 }
@@ -246,67 +177,31 @@ export function ReturnDetailsFieldsSection({
       </div>
 
       {returnMethod === 'mail' && (
-        <>
-          <div className="p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-[12px] font-medium text-[#8E8E93]">
-                {f.trackingNumberLabel}
-              </label>
-              <div className="flex items-center gap-1.5">
-                {detectedFromTracking && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                    <Truck className="h-3 w-3" aria-hidden="true" />
-                    {fmt(dict.forms.shipment.autoCarrier, { carrier: detectedFromTracking })}
-                  </span>
-                )}
-                <TrackingBarcodeScanButton
-                  disabled={!canEdit}
-                  testId="return-form-scan-barcode-btn"
-                  onDetected={(res) => {
-                    onTrackingNumberChange(res.trackingNumber);
-                    if (!trackingUrl.trim() && res.trackingUrl) {
-                      onTrackingUrlChange(res.trackingUrl);
-                    }
-                  }}
-                />
-              </div>
-            </div>
-            <input
-              type="text"
-              value={trackingNumber}
-              onChange={(e) => onTrackingNumberChange(e.target.value)}
-              placeholder={f.trackingNumberPlaceholder}
-              className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-            />
-          </div>
-
-          <div className="p-3.5" data-return-carrier-field="true">
-            <MetadataCombobox
-              entityType="carrier"
-              label={f.carrierLabel}
-              value={carrierState.carrier}
-              entityId={carrierState.carrierId}
-              candidates={carrierCandidates}
-              placeholder={detectedFromTracking || f.carrierPlaceholder}
-              disabled={!canEdit}
-              testId="return-carrier-combobox"
-              onChange={(next) => onCarrierStateChange(applyManualCarrierChange(next))}
-            />
-          </div>
-
-          <div className="p-3.5">
-            <label className="block text-[12px] font-medium text-[#8E8E93]">
-              {f.trackingUrlLabel}
-            </label>
-            <input
-              type="text"
-              value={trackingUrl}
-              onChange={(e) => onTrackingUrlChange(e.target.value)}
-              placeholder="https://..."
-              className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-            />
-          </div>
-        </>
+        <TrackingFieldsGroup
+          trackingNumberLabel={f.trackingNumberLabel}
+          trackingNumberPlaceholder={f.trackingNumberPlaceholder}
+          trackingNumber={trackingNumber}
+          onTrackingNumberChange={onTrackingNumberChange}
+          trackingUrlLabel={f.trackingUrlLabel}
+          trackingUrl={trackingUrl}
+          onTrackingUrlChange={onTrackingUrlChange}
+          detectedCarrierBadge={
+            detectedFromTracking
+              ? fmt(dict.forms.shipment.autoCarrier, { carrier: detectedFromTracking })
+              : undefined
+          }
+          scanDisabled={!canEdit}
+          scanTestId="return-form-scan-barcode-btn"
+          carrierCombobox={{
+            label: f.carrierLabel,
+            placeholder: detectedFromTracking || f.carrierPlaceholder,
+            carrierState,
+            candidates: carrierCandidates,
+            onChange: onCarrierStateChange,
+            testId: 'return-carrier-combobox',
+            wrapperDataAttr: 'data-return-carrier-field',
+          }}
+        />
       )}
 
       <div className="p-3.5">

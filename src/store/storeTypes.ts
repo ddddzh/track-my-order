@@ -23,7 +23,8 @@ import {
 import { getDict } from '../i18n';
 import type { PendingDriveOp, WorkspaceSyncMeta } from '../lib/snapshotCache';
 import type { RestoreDeletedPayload } from '../lib/syncMerge';
-import type { WorkspaceLinkParams } from '../lib/workspaceUrl';
+import type { ShareTargetPlan, WorkspaceLinkParams } from '../lib/workspaceUrl';
+import type { DrivePermission } from '../services/workspaceShareService';
 import {
   WorkspaceAccessError,
   type AttachmentUpdatePatch,
@@ -157,15 +158,19 @@ export interface AppState {
   syncAuthFromOtherTab: (
     event: { kind: 'refreshed'; token: StoredToken } | { kind: 'signed_out' },
   ) => void;
+  subscribeCrossTabAuthEvents: () => () => void;
   applyCrossTabCacheUpdate: (
     accountEmail: string,
     workspaceId?: string,
     incomingRevision?: number,
   ) => Promise<void>;
+  applyCrossTabCacheCleared: () => void;
   signOut: () => void;
   refreshDiscoveredWorkspaces: (knownAppsFolder?: SavedApplicationsFolder | null) => Promise<void>;
   refreshApplicationsFolder: () => Promise<SavedApplicationsFolder | null>;
   bindExistingApplicationsFolder: () => Promise<void>;
+  pickCustomParentFolder: () => Promise<{ id: string; name: string } | null>;
+  handleLocationHashChange: () => void;
   createWorkspace: (options: {
     locationMode: 'applications' | 'custom';
     customParentFolder?: { id: string; name: string };
@@ -196,6 +201,35 @@ export interface AppState {
   ) => Promise<boolean>;
   deletePendingAttachment: (queueIdOrAttachmentId: string) => Promise<boolean>;
   closeWorkspace: () => void;
+  listSharePermissions: (shareTargetId: string) => Promise<DrivePermission[] | null>;
+  grantWorkspaceShareAccess: (params: {
+    workspaceId: string;
+    sharePlan: ShareTargetPlan;
+    emails: string[];
+    role: 'reader' | 'writer';
+    sendNotificationEmail: boolean;
+    emailMessage: string;
+    expectedParentFolderId?: string;
+  }) => Promise<{
+    succeeded: string[];
+    failedEmails: string[];
+    errorMessages: string[];
+    companionFailedEmails: string[];
+  } | null>;
+  updateWorkspaceShareRole: (params: {
+    sharePlan: ShareTargetPlan;
+    permissionId: string;
+    emailAddress?: string;
+    nextRole: 'reader' | 'writer';
+    expectedParentFolderId?: string;
+  }) => Promise<{ updatedPermission: DrivePermission; companionSyncFailed: boolean } | null>;
+  removeWorkspaceShareAccess: (params: {
+    sharePlan: ShareTargetPlan;
+    permissionId: string;
+    emailAddress?: string;
+    expectedParentFolderId?: string;
+  }) => Promise<{ companionSyncFailed: boolean } | null>;
+  isInheritedSharePermissionError: (err: unknown) => boolean;
 
   // Full Phase 2 CRUD actions
   addOrder: (input: NewOrderInput, options?: MutationPersistOptions) => Promise<string | null>;

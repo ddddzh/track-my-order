@@ -12,17 +12,49 @@ import {
 import { getDrivePreviewUrl } from './google/driveClient';
 
 const MAX_DRIVE_BLOB_CACHE_ENTRIES = 64;
+const MAX_LOCAL_MEMORY_PREVIEW_ENTRIES = 96;
 const MAX_CONCURRENT_DRIVE_MEDIA_FETCHES = 3;
 const MAX_PERSISTED_PREVIEW_BYTES = 512 * 1024;
 
 const previewBlobCache = createAccountScopedBlobCache({
   maxEntries: MAX_DRIVE_BLOB_CACHE_ENTRIES,
   maxConcurrentFetches: MAX_CONCURRENT_DRIVE_MEDIA_FETCHES,
-  keepExistingOnSet: false,
+  keepExistingOnSet: true,
 });
 
-const inFlightDriveFetches = new Map<string, Promise<string | null>>();
+const inFlightPreviewResolutions = new Map<string, Promise<string | null>>();
 const localMemoryPreviewCache = new Map<string, string>();
+
+function makeLocalPreviewScopedKey(driveFileId: string): string {
+  if (driveFileId.startsWith('pending_blob:') || driveFileId.startsWith('mem_')) {
+    return driveFileId;
+  }
+  return makeAccountScopedMediaKey(getActiveAccountEmailHint(), driveFileId);
+}
+
+function evictExcessLocalMemoryPreviews(): void {
+  if (localMemoryPreviewCache.size <= MAX_LOCAL_MEMORY_PREVIEW_ENTRIES) return;
+  for (const [key, url] of Array.from(localMemoryPreviewCache.entries())) {
+    if (localMemoryPreviewCache.size <= MAX_LOCAL_MEMORY_PREVIEW_ENTRIES) break;
+    if (key.startsWith('pending_blob:')) continue;
+    localMemoryPreviewCache.delete(key);
+    safeRevokeObjectUrl(url);
+  }
+}
+
+export function makeAttachmentPreviewKey(driveFileId: string): string {
+  return makeAccountScopedMediaKey(getActiveAccountEmailHint(), driveFileId);
+}
+
+export function retainAttachmentPreviewKey(scopedKey: string): void {
+  if (!scopedKey) return;
+  previewBlobCache.retainKey(scopedKey);
+}
+
+export function releaseAttachmentPreviewKey(scopedKey: string): void {
+  if (!scopedKey) return;
+  previewBlobCache.releaseKey(scopedKey);
+}
 
 export function getMediaAuthEpoch(): number {
   return previewBlobCache.getMediaAuthEpoch();
@@ -52,31 +84,41 @@ export function sanitizeExternalHttpUrl(raw?: string): string {
 
 export function setLocalAttachmentPreviewUrl(driveFileId: string, objectUrl: string): void {
   if (!driveFileId || !objectUrl) return;
-  const previous = localMemoryPreviewCache.get(driveFileId);
+  const localKey = makeLocalPreviewScopedKey(driveFileId);
+  const previous = localMemoryPreviewCache.get(localKey);
   if (previous && previous !== objectUrl) {
     safeRevokeObjectUrl(previous);
   }
   previewBlobCache.clearNegativeForFile(driveFileId);
-  localMemoryPreviewCache.set(driveFileId, objectUrl);
+  localMemoryPreviewCache.delete(localKey);
+  localMemoryPreviewCache.set(localKey, objectUrl);
+  evictExcessLocalMemoryPreviews();
 }
 
 export function getLocalAttachmentPreviewUrl(driveFileId: string): string | null {
-  return localMemoryPreviewCache.get(driveFileId) ?? null;
+  if (!driveFileId) return null;
+  const localKey = makeLocalPreviewScopedKey(driveFileId);
+  const hit = localMemoryPreviewCache.get(localKey);
+  if (!hit) return null;
+  localMemoryPreviewCache.delete(localKey);
+  localMemoryPreviewCache.set(localKey, hit);
+  return hit;
 }
 
 export function clearAttachmentPreviewCache(driveFileId: string): void {
   if (!driveFileId) return;
 
-  for (const key of Array.from(inFlightDriveFetches.keys())) {
+  for (const key of Array.from(inFlightPreviewResolutions.keys())) {
     if (matchesScopedMediaFileId(key, driveFileId)) {
-      inFlightDriveFetches.delete(key);
+      inFlightPreviewResolutions.delete(key);
     }
   }
 
-  const localUrl = localMemoryPreviewCache.get(driveFileId);
-  if (localUrl) {
-    localMemoryPreviewCache.delete(driveFileId);
-    safeRevokeObjectUrl(localUrl);
+  for (const [key, localUrl] of Array.from(localMemoryPreviewCache.entries())) {
+    if (key === driveFileId || matchesScopedMediaFileId(key, driveFileId)) {
+      localMemoryPreviewCache.delete(key);
+      safeRevokeObjectUrl(localUrl);
+    }
   }
 
   previewBlobCache.invalidateFile(driveFileId);
@@ -100,7 +142,7 @@ export function clearAllAttachmentPreviewCaches(): void {
     safeRevokeObjectUrl(url);
   }
   localMemoryPreviewCache.clear();
-  inFlightDriveFetches.clear();
+  inFlightPreviewResolutions.clear();
   previewBlobCache.clearAll();
 }
 
@@ -127,37 +169,52 @@ export function getExternalAttachmentOpenUrl(
   ) {
     return getDrivePreviewUrl(driveFileId);
   }
-  return localMemoryPreviewCache.get(driveFileId) ?? '';
+  return getLocalAttachmentPreviewUrl(driveFileId) ?? '';
 }
 
-function getOrStartDriveMediaFetch(
+function getOrStartPreviewBlobResolution(
   accountEmail: string | null,
   driveFileId: string,
   scopedKey: string,
 ): Promise<string | null> {
-  const existing = inFlightDriveFetches.get(scopedKey);
+  const existing = inFlightPreviewResolutions.get(scopedKey);
   if (existing) return existing;
 
   const epochToken = previewBlobCache.captureEpoch(driveFileId);
-  const basePromise: Promise<string | null> = previewBlobCache
-    .fetchAndCacheRemoteBlob({
+  const basePromise: Promise<string | null> = (async () => {
+    const idbRes = await previewBlobCache.tryHydrateBlobFromIdb({
+      accountEmail,
+      fileId: driveFileId,
+      scopedKey,
+      defaultMimeType: 'image/webp',
+      epochToken,
+    });
+    if (idbRes.outcome === 'invalidated') return null;
+    if (idbRes.outcome === 'hit') return idbRes.url;
+
+    if (previewBlobCache.isNegativelyCached(scopedKey)) {
+      return null;
+    }
+
+    const remoteRes = await previewBlobCache.fetchAndCacheRemoteBlob({
       accountEmail,
       fileId: driveFileId,
       scopedKey,
       defaultMimeType: 'image/webp',
       maxPersistBytes: MAX_PERSISTED_PREVIEW_BYTES,
       epochToken,
-    })
-    .then((res) => (res.outcome === 'hit' ? res.url : null));
+    });
+    return remoteRes.outcome === 'hit' ? remoteRes.url : null;
+  })();
 
-  const fetchPromise = basePromise.finally(() => {
-    if (inFlightDriveFetches.get(scopedKey) === fetchPromise) {
-      inFlightDriveFetches.delete(scopedKey);
+  const resolutionPromise = basePromise.finally(() => {
+    if (inFlightPreviewResolutions.get(scopedKey) === resolutionPromise) {
+      inFlightPreviewResolutions.delete(scopedKey);
     }
   });
 
-  inFlightDriveFetches.set(scopedKey, fetchPromise);
-  return fetchPromise;
+  inFlightPreviewResolutions.set(scopedKey, resolutionPromise);
+  return resolutionPromise;
 }
 
 /**
@@ -177,7 +234,7 @@ export async function resolveInlineImagePreviewUrl(
 ): Promise<string | null> {
   if (!driveFileId) return null;
 
-  const localUrl = localMemoryPreviewCache.get(driveFileId);
+  const localUrl = getLocalAttachmentPreviewUrl(driveFileId);
   if (localUrl) return localUrl;
 
   if (
@@ -204,16 +261,7 @@ export async function resolveInlineImagePreviewUrl(
       : getDriveThumbnailFallbackUrl(driveFileId, options?.size ?? 'full');
   }
 
-  const idbRes = await previewBlobCache.tryHydrateBlobFromIdb({
-    accountEmail,
-    fileId: driveFileId,
-    scopedKey,
-    defaultMimeType: 'image/webp',
-  });
-  if (idbRes.outcome === 'invalidated') return null;
-  if (idbRes.outcome === 'hit') return idbRes.url;
-
-  const blobUrl = await getOrStartDriveMediaFetch(accountEmail, driveFileId, scopedKey);
+  const blobUrl = await getOrStartPreviewBlobResolution(accountEmail, driveFileId, scopedKey);
   if (blobUrl) return blobUrl;
 
   if (!getCachedSession() && isIosStandalonePwa()) {

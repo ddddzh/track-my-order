@@ -4,7 +4,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'scripts/**'],
+    ignores: ['dist/**', 'node_modules/**'],
   },
   js.configs.recommended,
   {
@@ -24,6 +24,46 @@ export default tseslint.config(
     },
     rules: {
       'no-empty': ['error', { allowEmptyCatch: true }],
+    },
+  },
+  {
+    files: ['scripts/**/*.mjs', 'vite.config.ts', '*.config.js'],
+    extends: [...tseslint.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+        Buffer: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+      'no-empty': ['error', { allowEmptyCatch: true }],
+      'prefer-const': 'error',
+      complexity: ['warn', { max: 25 }],
+      'max-depth': ['warn', 4],
+      'max-lines-per-function': [
+        'warn',
+        { max: 160, skipBlankLines: true, skipComments: true },
+      ],
+      'max-lines': [
+        'warn',
+        { max: 600, skipBlankLines: true, skipComments: true },
+      ],
     },
   },
   {
@@ -161,11 +201,12 @@ export default tseslint.config(
       ],
     },
   },
-  // Architectural Layer 4: src/components/** must never import Google Sheets, Drive, or Auth clients directly
+  // Architectural Layer 4: UI components & top-level shell must delegate through useAppStore / pure lib helpers
   {
-    files: ['src/components/**/*.{ts,tsx}'],
+    files: ['src/components/**/*.{ts,tsx}', 'src/*.{ts,tsx}'],
     rules: {
-      'no-restricted-imports': [
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': [
         'error',
         {
           patterns: [
@@ -180,9 +221,16 @@ export default tseslint.config(
                 '**/lib/google/authSessionStore',
                 '**/lib/google/driveClient',
                 '**/lib/google/drive/*',
+                '**/lib/google/picker',
               ],
               message:
-                'Layer violation: UI components must read session/sync state via useAppStore or pure helpers in src/lib/ instead of importing Google auth/drive clients directly.',
+                'Layer violation: UI components must read session/sync state and trigger pickers via useAppStore instead of importing Google auth/drive/picker adapters directly.',
+            },
+            {
+              group: ['**/services/*', '**/services/**'],
+              allowTypeImports: true,
+              message:
+                'Layer violation: UI components must orchestrate remote service calls via useAppStore (type-only imports are allowed).',
             },
           ],
         },
@@ -201,7 +249,6 @@ export default tseslint.config(
   {
     files: ['src/**/__tests__/**/*.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],
     rules: {
-      '@typescript-eslint/no-explicit-any': 'warn',
       complexity: 'off',
       'max-depth': 'off',
       'max-lines-per-function': 'off',

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -67,6 +67,7 @@ interface SheetModalProps {
   title: string;
   subtitle?: string;
   variant?: 'sheet' | 'drawer';
+  dismissDisabled?: boolean;
   headerAction?: ReactNode;
   footer?: ReactNode;
   scrollContainerRef?: RefObject<HTMLDivElement>;
@@ -79,13 +80,19 @@ export function SheetModal({
   title,
   subtitle,
   variant = 'sheet',
+  dismissDisabled = false,
   headerAction,
   footer,
   scrollContainerRef,
   children,
 }: SheetModalProps) {
   const { dict } = useI18n();
-  useModalStackRegistration(open, onClose);
+  const titleId = useId();
+  const handleDismiss = () => {
+    if (dismissDisabled) return;
+    onClose();
+  };
+  useModalStackRegistration(open, handleDismiss);
 
   if (!open) return null;
 
@@ -101,10 +108,13 @@ export function SheetModal({
     >
       <div
         className="fixed inset-0 bg-black/30 backdrop-blur-[2px] transition-opacity"
-        onClick={onClose}
+        onClick={handleDismiss}
       />
 
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className={`animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden bg-[#F2F2F7] shadow-2xl ${
           isDrawer
             ? 'h-[94dvh] rounded-t-[24px] sm:h-full sm:max-w-2xl sm:rounded-none sm:rounded-l-[22px] lg:max-w-[780px] xl:max-w-[840px]'
@@ -117,7 +127,10 @@ export function SheetModal({
 
         <div className="ios-glass flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3 sm:px-5">
           <div className="min-w-0">
-            <h2 className="truncate text-[17px] font-semibold tracking-tight text-[#1C1C1E]">
+            <h2
+              id={titleId}
+              className="truncate text-[17px] font-semibold tracking-tight text-[#1C1C1E]"
+            >
               {title}
             </h2>
             {subtitle && (
@@ -128,9 +141,10 @@ export function SheetModal({
             {headerAction}
             <button
               type="button"
-              onClick={onClose}
+              disabled={dismissDisabled}
+              onClick={handleDismiss}
               aria-label={dict.app.close}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] transition hover:bg-black/[0.1] active:scale-95"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] transition hover:bg-black/[0.1] active:scale-95 disabled:opacity-40"
             >
               <X className="h-4 w-4" />
             </button>

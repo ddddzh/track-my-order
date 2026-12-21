@@ -44,8 +44,6 @@ export const zh: TranslationDict = {
     inboxShort: '待办',
     orders: '全部订单',
     ordersShort: '订单',
-    refunds: '退货与退款',
-    refundsShort: '退款',
     settings: '数据库与设置',
     settingsShort: '设置',
     newOrder: '新建订单',
@@ -544,18 +542,6 @@ export const zh: TranslationDict = {
       collapseSection: '收起分组',
       expandSection: '展开分组',
     },
-  },
-
-  refunds: {
-    subtitle: '按支付信用卡聚合核对；不确定的部分退货可留空，收到账单后点勾选顺手补录实退金额',
-    pendingHeader: '待入账退款（USD）',
-    settledSummary: '{sub} · 已归档 {count} 笔',
-    tabPending: '待退款 ({count})',
-    tabAll: '含已退款',
-    emptyAll: '当前尚无任何退货记录',
-    emptyPending: '所有退货款项均已核对到账',
-    tbdShort: '待核对',
-    trackLink: '物流',
   },
 
   detail: {
@@ -1258,7 +1244,13 @@ export const zh: TranslationDict = {
       selectOnlyPlaceholder: '搜索{type}...',
       createOption: '+ 新建「{name}」',
       stagedNewBadge: '待新建',
+      frequentPrefix: '常用：',
+      savedWithFormHint: '随单保存',
       archivedMatchNote: '「{name}」已归档，可在设置中恢复后使用。',
+      archivedKeepLinkHint:
+        '「{name}」已归档 — 保存将保留当前关联（可在设置中恢复至活跃列表）。',
+      archivedReuseExistingHint:
+        '「{name}」已归档 — 保存将关联至该归档项且不会重复新建（可在设置中恢复至活跃列表）。',
       noMatches: '无匹配的{category}',
       readOnlyLocked: '已锁定（只读）',
       clearSelection: '清空',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CameraOff, ImageUp, Loader2, ScanBarcode, X } from 'lucide-react';
 import { isImageFileLike } from '../../lib/attachmentTags';
@@ -134,6 +134,8 @@ function useLiveBarcodeCamera(params: {
         streamRef.current = stream;
         const videoEl = videoRef.current;
         if (!videoEl) {
+          stopMediaStream(stream);
+          streamRef.current = null;
           setCameraStatus('unavailable');
           return;
         }
@@ -183,71 +185,10 @@ function useLiveBarcodeCamera(params: {
   return cameraStatus;
 }
 
-export default function BarcodeScannerSheet({
-  open,
-  onClose,
-  onDetected,
-}: BarcodeScannerSheetProps) {
-  const { dict } = useI18n();
-  const s = dict.barcodeScanner;
-
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const resolvedRef = useRef(false);
-
-  const [scanningImage, setScanningImage] = useState(false);
-  const [imageMissNotice, setImageMissNotice] = useState(false);
-
-  useModalStackRegistration(open, onClose);
-
-  useEffect(() => {
-    if (!open) return;
-    resolvedRef.current = false;
-    setImageMissNotice(false);
-    setScanningImage(false);
-  }, [open]);
-
-  const commitDetection = useCallback(
-    (result: ParsedShippingBarcode) => {
-      if (resolvedRef.current) return;
-      resolvedRef.current = true;
-      stopMediaStream(streamRef.current);
-      streamRef.current = null;
-      triggerHapticFeedback();
-      onDetected(result);
-      onClose();
-    },
-    [onClose, onDetected],
-  );
-
-  const cameraStatus = useLiveBarcodeCamera({
-    open,
-    videoRef,
-    streamRef,
-    resolvedRef,
-    onCommitDetection: commitDetection,
-  });
-
-  const decodeSingleImageFile = useCallback(
-    async (file: File) => {
-      setImageMissNotice(false);
-      setScanningImage(true);
-      try {
-        const hit = await scanShippingBarcodeFromImageFile(file);
-        if (hit) {
-          commitDetection(hit);
-        } else {
-          setImageMissNotice(true);
-        }
-      } finally {
-        setScanningImage(false);
-      }
-    },
-    [commitDetection],
-  );
-
-  // Capture-phase clipboard paste so Cmd/Ctrl+V inside scanner reads barcode without staging an attachment behind it
+function useScannerPasteCapture(
+  open: boolean,
+  onDecodeFile: (file: File) => Promise<void>,
+): void {
   useEffect(() => {
     if (!open || typeof window === 'undefined') return;
     const handlePaste = (event: ClipboardEvent) => {
@@ -259,7 +200,7 @@ export default function BarcodeScannerSheet({
           if (file && isImageFileLike(file)) {
             event.preventDefault();
             event.stopImmediatePropagation();
-            void decodeSingleImageFile(file);
+            void onDecodeFile(file);
             return;
           }
         }
@@ -267,24 +208,52 @@ export default function BarcodeScannerSheet({
     };
     window.addEventListener('paste', handlePaste, true);
     return () => window.removeEventListener('paste', handlePaste, true);
-  }, [decodeSingleImageFile, open]);
+  }, [onDecodeFile, open]);
+}
 
-  if (!open) return null;
+interface BarcodeScannerDialogContentProps {
+  titleId: string;
+  videoRef: React.RefObject<HTMLVideoElement>;
+  imageInputRef: React.RefObject<HTMLInputElement>;
+  cameraStatus: CameraStatus;
+  scanningImage: boolean;
+  imageMissNotice: boolean;
+  onClose: () => void;
+  onDecodeFile: (file: File) => Promise<void>;
+}
 
-  const content = (
+function BarcodeScannerDialogContent({
+  titleId,
+  videoRef,
+  imageInputRef,
+  cameraStatus,
+  scanningImage,
+  imageMissNotice,
+  onClose,
+  onDecodeFile,
+}: BarcodeScannerDialogContentProps) {
+  const { dict } = useI18n();
+  const s = dict.barcodeScanner;
+
+  return (
     <div
       data-testid="barcode-scanner-sheet"
       className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4"
     >
-      <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
-        onClick={onClose}
-      />
+      <div className="fixed inset-0 bg-black/45 backdrop-blur-[2px]" onClick={onClose} />
 
-      <div className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]"
+      >
         <div className="ios-glass flex items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]">
+            <h2
+              id={titleId}
+              className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]"
+            >
               <ScanBarcode className="h-4.5 w-4.5 shrink-0 text-[#007AFF]" />
               <span>{s.sheetTitle}</span>
             </h2>
@@ -310,9 +279,7 @@ export default function BarcodeScannerSheet({
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = '';
-              if (file) {
-                void decodeSingleImageFile(file);
-              }
+              if (file) void onDecodeFile(file);
             }}
             className="hidden"
           />
@@ -351,6 +318,100 @@ export default function BarcodeScannerSheet({
         </div>
       </div>
     </div>
+  );
+}
+
+export default function BarcodeScannerSheet({
+  open,
+  onClose,
+  onDetected,
+}: BarcodeScannerSheetProps) {
+  const titleId = useId();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const resolvedRef = useRef(false);
+  const sessionEpochRef = useRef(0);
+
+  const [scanningImage, setScanningImage] = useState(false);
+  const [imageMissNotice, setImageMissNotice] = useState(false);
+
+  useModalStackRegistration(open, onClose);
+
+  useEffect(() => {
+    sessionEpochRef.current += 1;
+    if (!open) {
+      resolvedRef.current = true;
+      setScanningImage(false);
+      return;
+    }
+    resolvedRef.current = false;
+    setImageMissNotice(false);
+    setScanningImage(false);
+    return () => {
+      sessionEpochRef.current += 1;
+      resolvedRef.current = true;
+    };
+  }, [open]);
+
+  const commitDetection = useCallback(
+    (result: ParsedShippingBarcode) => {
+      if (resolvedRef.current) return;
+      resolvedRef.current = true;
+      stopMediaStream(streamRef.current);
+      streamRef.current = null;
+      triggerHapticFeedback();
+      onDetected(result);
+      onClose();
+    },
+    [onClose, onDetected],
+  );
+
+  const cameraStatus = useLiveBarcodeCamera({
+    open,
+    videoRef,
+    streamRef,
+    resolvedRef,
+    onCommitDetection: commitDetection,
+  });
+
+  const decodeSingleImageFile = useCallback(
+    async (file: File) => {
+      const startEpoch = sessionEpochRef.current;
+      setImageMissNotice(false);
+      setScanningImage(true);
+      try {
+        const hit = await scanShippingBarcodeFromImageFile(file);
+        if (sessionEpochRef.current !== startEpoch || resolvedRef.current) return;
+        if (hit) {
+          commitDetection(hit);
+        } else {
+          setImageMissNotice(true);
+        }
+      } finally {
+        if (sessionEpochRef.current === startEpoch) {
+          setScanningImage(false);
+        }
+      }
+    },
+    [commitDetection],
+  );
+
+  useScannerPasteCapture(open, decodeSingleImageFile);
+
+  if (!open) return null;
+
+  const content = (
+    <BarcodeScannerDialogContent
+      titleId={titleId}
+      videoRef={videoRef}
+      imageInputRef={imageInputRef}
+      cameraStatus={cameraStatus}
+      scanningImage={scanningImage}
+      imageMissNotice={imageMissNotice}
+      onClose={onClose}
+      onDecodeFile={decodeSingleImageFile}
+    />
   );
 
   if (typeof document !== 'undefined' && document.body) {

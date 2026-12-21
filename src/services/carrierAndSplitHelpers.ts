@@ -136,11 +136,37 @@ export function resolveCarrierEntityMutation(params: {
   };
 }
 
+export function resolveLiveItemBindings(
+  bindings: ReadonlyArray<{ item: ItemRecord; bindQty: number }> | undefined,
+  currentSnapshot?: DatabaseSnapshot,
+  orderId?: string,
+): Array<{ item: ItemRecord; bindQty: number }> {
+  if (!bindings || bindings.length === 0) return [];
+  const liveById = currentSnapshot
+    ? new Map(currentSnapshot.items.map((it) => [it.item_id, it]))
+    : null;
+  const seenIds = new Set<string>();
+  const resolved: Array<{ item: ItemRecord; bindQty: number }> = [];
+
+  for (const entry of bindings) {
+    const itemId = entry.item.item_id;
+    if (!itemId || seenIds.has(itemId)) continue;
+    const liveItem = liveById?.get(itemId) ?? entry.item;
+    if (orderId && liveItem.order_id !== orderId) continue;
+    seenIds.add(itemId);
+    resolved.push({ item: liveItem, bindQty: entry.bindQty });
+  }
+  return resolved;
+}
+
 export function splitAndBindItemsForCreate(params: {
   bindings: ReadonlyArray<{ item: ItemRecord; bindQty: number }>;
+  targetFkField: 'shipment_id' | 'return_id';
   boundFields: Partial<Pick<ItemRecord, 'shipment_id' | 'decision' | 'return_id'>>;
   boundCells: Record<string, SheetCellValue>;
   splitRemainderFields: Partial<Pick<ItemRecord, 'shipment_id' | 'return_id'>>;
+  currentSnapshot?: DatabaseSnapshot;
+  orderId?: string;
   now: string;
 }): {
   updatedItems: ItemRecord[];
@@ -148,15 +174,28 @@ export function splitAndBindItemsForCreate(params: {
   splitLineage: Record<string, string>;
   itemCellPatches: CellPatchById[];
 } {
-  const { bindings, boundFields, boundCells, splitRemainderFields, now } = params;
+  const {
+    boundFields,
+    boundCells,
+    splitRemainderFields,
+    targetFkField,
+    currentSnapshot,
+    orderId,
+    now,
+  } = params;
+  const liveBindings = resolveLiveItemBindings(params.bindings, currentSnapshot, orderId);
   const updatedItems: ItemRecord[] = [];
   const splitNewItems: ItemRecord[] = [];
   const splitLineage: Record<string, string> = {};
   const itemCellPatches: CellPatchById[] = [];
 
-  for (const { item, bindQty } of bindings) {
+  for (const { item, bindQty } of liveBindings) {
+    const roundedDesired = Math.round(bindQty);
+    if (roundedDesired <= 0) continue;
+    if (item[targetFkField]) continue;
+
     const qty = Math.max(1, item.quantity);
-    const take = Math.min(qty, Math.max(1, Math.round(bindQty)));
+    const take = Math.min(qty, roundedDesired);
     if (take < qty) {
       updatedItems.push({ ...item, quantity: take, ...boundFields, updated_at: now });
       itemCellPatches.push({

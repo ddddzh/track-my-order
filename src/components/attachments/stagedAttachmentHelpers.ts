@@ -200,7 +200,7 @@ export function resolveSmartAttachmentTarget(
 export function computeRetaggedDrafts(
   currentDrafts: readonly StagedAttachmentDraft[],
   resolveNextCategory: (draft: StagedAttachmentDraft) => CanonicalAttachmentTag,
-  options?: { respectPinned?: boolean },
+  options?: { respectPinned?: boolean; onlyDraftId?: string; pinMatched?: boolean },
 ): {
   updatedDrafts: StagedAttachmentDraft[];
   recompressJobs: Array<{
@@ -211,6 +211,8 @@ export function computeRetaggedDrafts(
   }>;
 } {
   const respectPinned = Boolean(options?.respectPinned);
+  const onlyDraftId = options?.onlyDraftId;
+  const pinMatched = Boolean(options?.pinMatched);
   const recompressJobs: Array<{
     id: string;
     file: File;
@@ -219,10 +221,13 @@ export function computeRetaggedDrafts(
   }> = [];
 
   const updatedDrafts = currentDrafts.map((draft) => {
+    if (onlyDraftId && draft.id !== onlyDraftId) {
+      return draft;
+    }
     if (respectPinned && draft.tagPinned) {
       return draft;
     }
-    const nextPinned = respectPinned ? draft.tagPinned : false;
+    const nextPinned = pinMatched ? true : respectPinned ? draft.tagPinned : false;
     const nextCategory = resolveNextCategory(draft);
     if (nextCategory === draft.category) {
       return nextPinned === draft.tagPinned ? draft : { ...draft, tagPinned: nextPinned };

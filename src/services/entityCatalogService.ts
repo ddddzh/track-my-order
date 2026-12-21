@@ -380,8 +380,9 @@ export async function deduplicatePhysicalEntityIdRowsInSheet(
   spreadsheetId: string,
   rawEntitiesRows: unknown[][] | undefined,
   currentSnapshot: DatabaseSnapshot,
+  precomputedPlan?: ReturnType<typeof planEntityRowDeduplication>,
 ): Promise<DatabaseSnapshot> {
-  const plan = planEntityRowDeduplication(rawEntitiesRows);
+  const plan = precomputedPlan ?? planEntityRowDeduplication(rawEntitiesRows);
   if (plan.plannedDeletes.length === 0) {
     return {
       ...currentSnapshot,

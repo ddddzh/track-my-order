@@ -4,6 +4,7 @@ import {
   detectCarrier,
   normalizeTrackingUrl,
   resolveTracking,
+  sanitizeTrackingUrlCell,
 } from '../carrier';
 
 describe('carrier offline recognition & URL resolution', () => {
@@ -47,5 +48,30 @@ describe('carrier offline recognition & URL resolution', () => {
   it('detects UPS 1Z and FedEx 12-digit tracking numbers offline', () => {
     expect(detectCarrier('1Z999AA10123456784')).toBe('UPS');
     expect(detectCarrier('383162322307')).toBe('FedEx');
+  });
+
+  it('rejects javascript:, data:, and non-http(s) tracking URLs and matches carrier URLs strictly on hostname boundaries', () => {
+    expect(normalizeTrackingUrl('javascript:alert(document.domain)')).toBe('');
+    expect(normalizeTrackingUrl('JAVASCRIPT://ups.com/%0aalert(1)')).toBe('');
+    expect(normalizeTrackingUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+    expect(sanitizeTrackingUrlCell('javascript:fetch("https://evil.tld")')).toBe('');
+    expect(sanitizeTrackingUrlCell('data:text/html,xss')).toBe('');
+    expect(sanitizeTrackingUrlCell('fedex.com/fedextrack/?trknbr=123')).toBe(
+      'fedex.com/fedextrack/?trknbr=123',
+    );
+
+    const malicious = resolveTracking({
+      carrier: 'UPS',
+      trackingNumber: '',
+      trackingUrl: 'javascript:alert(1)',
+    });
+    expect(malicious.url).toBeNull();
+    expect(malicious.urlSource).toBe('none');
+
+    // Unrelated domains containing carrier substrings or query params must NOT match
+    expect(detectCarrier('', 'https://startups.com/promo?number=12345')).toBe('');
+    expect(detectCarrier('', 'https://cups.com/orders/99')).toBe('');
+    expect(detectCarrier('', 'https://shop.example.com/callback?ref=ups.com')).toBe('');
+    expect(detectCarrier('', 'https://www.ups.com/track?tracknum=1Z999AA10123456784')).toBe('UPS');
   });
 });

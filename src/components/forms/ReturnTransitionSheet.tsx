@@ -1,29 +1,289 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Mail, Store, Truck } from 'lucide-react';
-import type { ReturnRecord } from '../../types/domain';
+import { CheckCircle2, Mail, Store } from 'lucide-react';
+import type { EntityRecord, ReturnRecord, ReturnStatus } from '../../types/domain';
+import type { TranslationDict } from '../../i18n/en';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import {
   getDefaultTagForReturnTransition,
   resolveReturnDropoffCodeTag,
 } from '../../lib/attachmentTags';
 import { detectCarrier } from '../../lib/carrier';
+import { resolveReturnCarrier } from '../../lib/google/schema';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
-import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
+import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
 import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
+import { TrackingFieldsGroup } from './TrackingFieldsGroup';
+
+type ActiveReturnTransitionKind = Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'>;
+
+function resolveInitialReturnTransitionDate(
+  ret: ReturnRecord,
+  dialogKind: ActiveReturnTransitionKind,
+): string {
+  switch (dialogKind) {
+    case 'requested':
+      return ret.requested_date || '';
+    case 'shipped':
+      return ret.ship_date || todayDateString();
+    case 'delivered':
+      return ret.deliver_date || todayDateString();
+    case 'return_completed':
+      return ret.completed_date || '';
+    case 'in_store_completed':
+      return ret.completed_date || todayDateString();
+  }
+}
+
+function resolveTransitionDetectedCarrier(
+  ret: ReturnRecord | null,
+  trackingNumber: string,
+  trackingUrl: string,
+  entities: readonly EntityRecord[],
+): string {
+  const fromTracking = detectCarrier(trackingNumber, trackingUrl);
+  if (fromTracking) return fromTracking;
+  if (!ret) return '';
+  const canonical = resolveReturnCarrier(ret, entities);
+  return canonical.groupKey !== 'unknown' ? canonical.displayName : ret.carrier || '';
+}
+
+function getReturnTransitionCopy(
+  dialogKind: ActiveReturnTransitionKind,
+  t: TranslationDict['transitions']['ret'],
+): { title: string; submitLabel: string; dateLabel: string; isDateOptional: boolean } {
+  switch (dialogKind) {
+    case 'requested':
+      return {
+        title: t.requestedTitle,
+        submitLabel: t.requestedSubmit,
+        dateLabel: t.requestedDateLabel,
+        isDateOptional: true,
+      };
+    case 'shipped':
+      return {
+        title: t.shippedTitle,
+        submitLabel: t.shippedSubmit,
+        dateLabel: t.shipDateLabel,
+        isDateOptional: false,
+      };
+    case 'delivered':
+      return {
+        title: t.deliveredTitle,
+        submitLabel: t.deliveredSubmit,
+        dateLabel: t.deliverDateLabel,
+        isDateOptional: false,
+      };
+    case 'return_completed':
+      return {
+        title: t.completedTitle,
+        submitLabel: t.completedSubmit,
+        dateLabel: t.completedDateLabel,
+        isDateOptional: true,
+      };
+    case 'in_store_completed':
+      return {
+        title: t.inStoreCompletedTitle,
+        submitLabel: t.inStoreCompletedSubmit,
+        dateLabel: t.inStoreDateLabel,
+        isDateOptional: false,
+      };
+  }
+}
+
+type UpdateReturnStatusFn = (
+  returnId: string,
+  status: ReturnStatus,
+  meta?: {
+    date?: string;
+    recordDate?: boolean;
+    rma_number?: string;
+    tracking_number?: string;
+    tracking_url?: string;
+  },
+  options?: { awaitRemotePersist?: boolean },
+) => Promise<boolean>;
+
+async function commitReturnTransitionStatus(params: {
+  retId: string;
+  dialogKind: ActiveReturnTransitionKind;
+  date: string;
+  rmaNumber: string;
+  trackingNumber: string;
+  trackingUrl: string;
+  awaitRemotePersist: boolean;
+  updateReturnStatus: UpdateReturnStatusFn;
+}): Promise<boolean> {
+  const { retId, dialogKind, date, rmaNumber, trackingNumber, trackingUrl, updateReturnStatus } =
+    params;
+  const persistOpts = { awaitRemotePersist: params.awaitRemotePersist };
+
+  switch (dialogKind) {
+    case 'requested':
+      return updateReturnStatus(
+        retId,
+        'requested',
+        {
+          date,
+          recordDate: Boolean(date),
+          rma_number: rmaNumber,
+          tracking_number: trackingNumber,
+          tracking_url: trackingUrl,
+        },
+        persistOpts,
+      );
+    case 'shipped':
+      return updateReturnStatus(
+        retId,
+        'shipped',
+        { date, tracking_number: trackingNumber, tracking_url: trackingUrl },
+        persistOpts,
+      );
+    case 'delivered':
+      return updateReturnStatus(retId, 'delivered', { date }, persistOpts);
+    case 'return_completed':
+      return updateReturnStatus(
+        retId,
+        'return_completed',
+        { date, recordDate: Boolean(date) },
+        persistOpts,
+      );
+    case 'in_store_completed':
+      return updateReturnStatus(
+        retId,
+        'return_completed',
+        { date, rma_number: rmaNumber },
+        persistOpts,
+      );
+  }
+}
+
+interface ReturnTransitionFieldsCardProps {
+  ret: ReturnRecord;
+  dialogKind: ActiveReturnTransitionKind;
+  dateLabel: string;
+  isDateOptional: boolean;
+  date: string;
+  onDateChange: (val: string) => void;
+  rmaNumber: string;
+  onRmaNumberChange: (val: string) => void;
+  trackingNumber: string;
+  onTrackingNumberChange: (val: string) => void;
+  trackingUrl: string;
+  onTrackingUrlChange: (val: string) => void;
+  detectedCarrier: string;
+  statusCommitted: boolean;
+  isBusy: boolean;
+}
+
+function ReturnTransitionFieldsCard({
+  ret,
+  dialogKind,
+  dateLabel,
+  isDateOptional,
+  date,
+  onDateChange,
+  rmaNumber,
+  onRmaNumberChange,
+  trackingNumber,
+  onTrackingNumberChange,
+  trackingUrl,
+  onTrackingUrlChange,
+  detectedCarrier,
+  statusCommitted,
+  isBusy,
+}: ReturnTransitionFieldsCardProps) {
+  const { dict } = useI18n();
+  const t = dict.transitions.ret;
+  const isInStore = ret.return_method === 'in_store';
+
+  return (
+    <>
+      <div className="flex items-center gap-2.5 rounded-2xl bg-[#5856D6]/10 px-4 py-3 text-[13px] text-[#5856D6]">
+        {isInStore ? <Store className="h-4 w-4 shrink-0" /> : <Mail className="h-4 w-4 shrink-0" />}
+        <span className="font-semibold">
+          {isInStore ? dict.status.returnMethod.in_store : dict.status.returnMethod.mail}
+        </span>
+      </div>
+
+      <fieldset
+        disabled={statusCommitted}
+        className={
+          statusCommitted
+            ? 'ios-card divide-y divide-black/[0.07] overflow-hidden opacity-60'
+            : 'ios-card divide-y divide-black/[0.07] overflow-hidden'
+        }
+      >
+        <div className="p-3.5">
+          <label className="block text-[12px] font-medium text-[#8E8E93]">{dateLabel}</label>
+          <input
+            type="date"
+            required={!isDateOptional}
+            value={date}
+            onChange={(e) => onDateChange(e.target.value)}
+            className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
+          />
+        </div>
+
+        {dialogKind === 'requested' && (
+          <div className="p-3.5">
+            <label className="block text-[12px] font-medium text-[#8E8E93]">{t.rmaOptional}</label>
+            <input
+              type="text"
+              value={rmaNumber}
+              onChange={(e) => onRmaNumberChange(e.target.value)}
+              placeholder="RMA-..."
+              className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+            />
+          </div>
+        )}
+
+        {(dialogKind === 'shipped' || dialogKind === 'requested') && (
+          <TrackingFieldsGroup
+            trackingNumberLabel={t.trackingOptional}
+            trackingNumberPlaceholder={dict.forms.ret.trackingNumberPlaceholder}
+            trackingNumber={trackingNumber}
+            onTrackingNumberChange={onTrackingNumberChange}
+            trackingUrlLabel={t.trackingUrlOptional}
+            trackingUrl={trackingUrl}
+            onTrackingUrlChange={onTrackingUrlChange}
+            detectedCarrierBadge={detectedCarrier || undefined}
+            scanDisabled={statusCommitted || isBusy}
+            scanTestId="return-transition-scan-barcode-btn"
+          />
+        )}
+
+        {dialogKind === 'in_store_completed' && (
+          <div className="p-3.5">
+            <label className="block text-[12px] font-medium text-[#8E8E93]">
+              {t.storeReceiptOptional}
+            </label>
+            <input
+              type="text"
+              value={rmaNumber}
+              onChange={(e) => onRmaNumberChange(e.target.value)}
+              placeholder={dict.forms.ret.storeFieldPlaceholder}
+              className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
+            />
+          </div>
+        )}
+      </fieldset>
+    </>
+  );
+}
 
 interface ReturnTransitionSheetProps {
   open: boolean;
   onClose: () => void;
   ret: ReturnRecord | null;
-  dialogKind: Exclude<ReturnTransitionDialogKind, 'none' | 'refunded'> | null;
+  dialogKind: ActiveReturnTransitionKind | null;
   orderTitle?: string;
 }
 
@@ -35,11 +295,7 @@ export function ReturnTransitionSheet({
   orderTitle,
 }: ReturnTransitionSheetProps) {
   const { dict, fmt } = useI18n();
-  const {
-    busyMessage,
-    updateReturnStatus,
-    uploadAttachments,
-  } = useAppStore();
+  const { entities, busyMessage, updateReturnStatus, uploadAttachments } = useAppStore();
 
   const [date, setDate] = useState(todayDateString());
   const [trackingNumber, setTrackingNumber] = useState('');
@@ -47,299 +303,129 @@ export function ReturnTransitionSheet({
   const [rmaNumber, setRmaNumber] = useState('');
   const [statusCommitted, setStatusCommitted] = useState(false);
   const staged = useStagedAttachments();
+  const modalGuard = useAsyncModalGuard(open, `${ret?.return_id ?? ''}:${dialogKind ?? ''}`);
+  const guardedClose = modalGuard.createGuardedClose(onClose);
+  const isBusy = Boolean(busyMessage) || modalGuard.submitting;
 
   useEffect(() => {
     staged.reset();
     setStatusCommitted(false);
-    if (!open || !ret || !dialogKind) {
-      return;
-    }
+    if (!open || !ret || !dialogKind) return;
     setTrackingNumber(ret.tracking_number);
     setTrackingUrl(ret.tracking_url);
     setRmaNumber(ret.rma_number);
-    // Align with statusTransitions (`recordDate: false` on mail `requested` & `return_completed`):
-    // leave optional dates blank unless already recorded or entered by the user.
-    if (dialogKind === 'requested') {
-      setDate(ret.requested_date || '');
-    } else if (dialogKind === 'shipped') {
-      setDate(ret.ship_date || todayDateString());
-    } else if (dialogKind === 'delivered') {
-      setDate(ret.deliver_date || todayDateString());
-    } else if (dialogKind === 'return_completed') {
-      setDate(ret.completed_date || '');
-    } else {
-      setDate(ret.completed_date || todayDateString());
-    }
+    setDate(resolveInitialReturnTransitionDate(ret, dialogKind));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, ret?.return_id, dialogKind]);
 
   const detectedCarrier = useMemo(
-    () => detectCarrier(trackingNumber, trackingUrl) || ret?.carrier || '',
-    [trackingNumber, trackingUrl, ret?.carrier],
+    () => resolveTransitionDetectedCarrier(ret, trackingNumber, trackingUrl, entities),
+    [trackingNumber, trackingUrl, ret, entities],
   );
 
   if (!ret || !dialogKind) return null;
 
-  const t = dict.transitions.ret;
-  const isDateOptional = dialogKind === 'requested' || dialogKind === 'return_completed';
+  const { title, submitLabel, dateLabel, isDateOptional } = getReturnTransitionCopy(
+    dialogKind,
+    dict.transitions.ret,
+  );
   const { drafts, hasCompressingDrafts } = staged;
-
-  const title =
-    dialogKind === 'requested'
-      ? t.requestedTitle
-      : dialogKind === 'shipped'
-        ? t.shippedTitle
-        : dialogKind === 'delivered'
-          ? t.deliveredTitle
-          : dialogKind === 'return_completed'
-            ? t.completedTitle
-            : t.inStoreCompletedTitle;
-  const submitLabel =
-    dialogKind === 'requested'
-      ? t.requestedSubmit
-      : dialogKind === 'shipped'
-        ? t.shippedSubmit
-        : dialogKind === 'delivered'
-          ? t.deliveredSubmit
-          : dialogKind === 'return_completed'
-            ? t.completedSubmit
-            : t.inStoreCompletedSubmit;
-  const dateLabel =
-    dialogKind === 'requested'
-      ? t.requestedDateLabel
-      : dialogKind === 'shipped'
-        ? t.shipDateLabel
-        : dialogKind === 'delivered'
-          ? t.deliverDateLabel
-          : dialogKind === 'return_completed'
-            ? t.completedDateLabel
-            : t.inStoreDateLabel;
-
-  const primaryTag = getDefaultTagForReturnTransition(dialogKind);
+  const isMissingRequiredDate = !statusCommitted && !isDateOptional && !date;
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!statusCommitted && !isDateOptional && !date) || hasCompressingDrafts) return;
+    if (isMissingRequiredDate || hasCompressingDrafts) return;
 
-    const persistOpts = { awaitRemotePersist: drafts.length > 0 };
+    await modalGuard.runGuardedAsync(async (isCurrent) => {
+      staged.setUploadError(null);
 
-    staged.setUploadError(null);
-    if (!statusCommitted) {
-      let ok = false;
-      if (dialogKind === 'requested') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'requested',
-          {
-            date,
-            recordDate: Boolean(date),
-            rma_number: rmaNumber,
-            tracking_number: trackingNumber,
-            tracking_url: trackingUrl,
-          },
-          persistOpts,
-        );
-      } else if (dialogKind === 'shipped') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'shipped',
-          {
-            date,
-            tracking_number: trackingNumber,
-            tracking_url: trackingUrl,
-          },
-          persistOpts,
-        );
-      } else if (dialogKind === 'delivered') {
-        ok = await updateReturnStatus(ret.return_id, 'delivered', { date }, persistOpts);
-      } else if (dialogKind === 'return_completed') {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'return_completed',
-          {
-            date,
-            recordDate: Boolean(date),
-          },
-          persistOpts,
-        );
-      } else {
-        ok = await updateReturnStatus(
-          ret.return_id,
-          'return_completed',
-          {
-            date,
-            rma_number: rmaNumber,
-          },
-          persistOpts,
-        );
+      if (!statusCommitted) {
+        const ok = await commitReturnTransitionStatus({
+          retId: ret.return_id,
+          dialogKind,
+          date,
+          rmaNumber,
+          trackingNumber,
+          trackingUrl,
+          awaitRemotePersist: drafts.length > 0,
+          updateReturnStatus,
+        });
+        if (!ok || !isCurrent()) return;
+        setStatusCommitted(true);
       }
 
-      if (!ok) return;
-      setStatusCommitted(true);
-    }
-
-    const uploadedOk = await flushStagedAttachments({
-      staged,
-      orderId: ret.order_id,
-      targetType: 'return',
-      targetId: ret.return_id,
-      dateStr: date || todayDateString(),
-      uploadAttachments,
-      formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      const uploadedOk = await flushStagedAttachments({
+        staged,
+        orderId: ret.order_id,
+        targetType: 'return',
+        targetId: ret.return_id,
+        dateStr: date || todayDateString(),
+        uploadAttachments,
+        formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
+      });
+      if (!uploadedOk || !isCurrent()) return;
+      onClose();
     });
-    if (!uploadedOk) return;
-    onClose();
   };
+
+  const footerPrimaryLabel = statusCommitted
+    ? drafts.length > 0
+      ? fmt(dict.attachments.retryUploadSubmit, { count: drafts.length })
+      : dict.app.close
+    : submitLabel;
 
   return (
     <SheetModal
       open={open}
-      onClose={onClose}
+      onClose={guardedClose}
+      dismissDisabled={modalGuard.submitting}
       title={title}
       subtitle={orderTitle}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05]"
+            disabled={modalGuard.submitting}
+            onClick={guardedClose}
+            className="rounded-xl px-4 py-2.5 text-[15px] font-medium text-[#6E6E73] hover:bg-black/[0.05] disabled:opacity-40"
           >
             {statusCommitted ? dict.attachments.doneSkipAttachments : dict.app.cancel}
           </button>
           <button
             type="submit"
             form="return-transition-form"
-            disabled={
-              (!statusCommitted && !isDateOptional && !date) ||
-              Boolean(busyMessage) ||
-              hasCompressingDrafts
-            }
+            disabled={isMissingRequiredDate || isBusy || hasCompressingDrafts}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#5856D6] px-5 py-2.5 text-[15px] font-semibold text-white shadow-sm transition hover:bg-[#4947C4] disabled:opacity-40 sm:flex-none"
           >
             <CheckCircle2 className="h-4.5 w-4.5" />
-            {statusCommitted
-              ? drafts.length > 0
-                ? fmt(dict.attachments.retryUploadSubmit, { count: drafts.length })
-                : dict.app.close
-              : submitLabel}
+            {footerPrimaryLabel}
           </button>
         </div>
       }
     >
       <form id="return-transition-form" onSubmit={handleConfirm} className="space-y-4">
-        <div className="flex items-center gap-2.5 rounded-2xl bg-[#5856D6]/10 px-4 py-3 text-[13px] text-[#5856D6]">
-          {ret.return_method === 'in_store' ? (
-            <Store className="h-4 w-4 shrink-0" />
-          ) : (
-            <Mail className="h-4 w-4 shrink-0" />
-          )}
-          <span className="font-semibold">
-            {ret.return_method === 'in_store'
-              ? dict.status.returnMethod.in_store
-              : dict.status.returnMethod.mail}
-          </span>
-        </div>
-
-        <fieldset
-          disabled={statusCommitted}
-          className={statusCommitted ? 'ios-card divide-y divide-black/[0.07] overflow-hidden opacity-60' : 'ios-card divide-y divide-black/[0.07] overflow-hidden'}
-        >
-          <div className="p-3.5">
-            <label className="block text-[12px] font-medium text-[#8E8E93]">{dateLabel}</label>
-            <input
-              type="date"
-              required={!isDateOptional}
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="mt-1 w-full bg-transparent text-[#1C1C1E] focus:outline-none"
-            />
-          </div>
-
-          {dialogKind === 'requested' && (
-            <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">
-                {t.rmaOptional}
-              </label>
-              <input
-                type="text"
-                value={rmaNumber}
-                onChange={(e) => setRmaNumber(e.target.value)}
-                placeholder="RMA-..."
-                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-              />
-            </div>
-          )}
-
-          {(dialogKind === 'shipped' || dialogKind === 'requested') && (
-            <>
-              <div className="p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[12px] font-medium text-[#8E8E93]">
-                    {t.trackingOptional}
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {detectedCarrier && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                        <Truck className="h-3 w-3" />
-                        {detectedCarrier}
-                      </span>
-                    )}
-                    <TrackingBarcodeScanButton
-                      disabled={statusCommitted || Boolean(busyMessage)}
-                      testId="return-transition-scan-barcode-btn"
-                      onDetected={(res) => {
-                        setTrackingNumber(res.trackingNumber);
-                        if (!trackingUrl.trim() && res.trackingUrl) {
-                          setTrackingUrl(res.trackingUrl);
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={trackingNumber}
-                  onChange={(e) => setTrackingNumber(e.target.value)}
-                  placeholder={dict.forms.ret.trackingNumberPlaceholder}
-                  className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-
-              <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {t.trackingUrlOptional}
-                </label>
-                <input
-                  type="text"
-                  value={trackingUrl}
-                  onChange={(e) => setTrackingUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-            </>
-          )}
-
-          {dialogKind === 'in_store_completed' && (
-            <div className="p-3.5">
-              <label className="block text-[12px] font-medium text-[#8E8E93]">
-                {t.storeReceiptOptional}
-              </label>
-              <input
-                type="text"
-                value={rmaNumber}
-                onChange={(e) => setRmaNumber(e.target.value)}
-                placeholder={dict.forms.ret.storeFieldPlaceholder}
-                className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-              />
-            </div>
-          )}
-        </fieldset>
+        <ReturnTransitionFieldsCard
+          ret={ret}
+          dialogKind={dialogKind}
+          dateLabel={dateLabel}
+          isDateOptional={isDateOptional}
+          date={date}
+          onDateChange={setDate}
+          rmaNumber={rmaNumber}
+          onRmaNumberChange={setRmaNumber}
+          trackingNumber={trackingNumber}
+          onTrackingNumberChange={setTrackingNumber}
+          trackingUrl={trackingUrl}
+          onTrackingUrlChange={setTrackingUrl}
+          detectedCarrier={detectedCarrier}
+          statusCommitted={statusCommitted}
+          isBusy={isBusy}
+        />
 
         <ContextualAttachmentDropzone
           active={open}
           controller={staged}
-          primaryTag={primaryTag}
+          primaryTag={getDefaultTagForReturnTransition(dialogKind)}
           resolveTagForFile={dialogKind === 'requested' ? resolveReturnDropoffCodeTag : undefined}
           trackingAutoDetect={buildTrackingAutoDetect({
             enabled: (dialogKind === 'shipped' || dialogKind === 'requested') && !statusCommitted,
@@ -350,7 +436,7 @@ export function ReturnTransitionSheet({
           })}
           allowPdf
           pdfAutoNote={dialogKind === 'requested'}
-          disabled={Boolean(busyMessage)}
+          disabled={isBusy}
           testId="return-transition-attachments"
         />
       </form>

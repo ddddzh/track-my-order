@@ -1,3 +1,5 @@
+import { inferMediaExtensionFromMime } from './attachmentNaming';
+
 const GENERIC_CAMERA_STEM_RE = /^(image|photo|capture|camera|blob|照片|图片|拍照)(?:[-_ ]?\d{0,3})?$/i;
 const ANDROID_EPOCH_CAMERA_STEM_RE = /^\d{10,16}$/;
 const FRESH_CAPTURE_WINDOW_MS = 60_000;
@@ -17,15 +19,8 @@ function splitNameAndExt(rawName: string): { stem: string; ext: string } {
 function inferImageExtension(mimeType: string | undefined, existingExt: string): string {
   const cleanExt = existingExt.replace(/[^a-z0-9]/g, '');
   if (cleanExt) return cleanExt === 'jpeg' ? 'jpg' : cleanExt;
-
-  const mime = (mimeType || '').trim().toLowerCase();
-  if (mime === 'image/png') return 'png';
-  if (mime === 'image/webp') return 'webp';
-  if (mime === 'image/heic') return 'heic';
-  if (mime === 'image/heif') return 'heif';
-  if (mime === 'image/gif') return 'gif';
-  if (mime === 'image/avif') return 'avif';
-  return 'jpg';
+  const fromMime = inferMediaExtensionFromMime(mimeType);
+  return fromMime && fromMime !== 'pdf' ? fromMime : 'jpg';
 }
 
 function formatCompactTimestamp(date: Date): string {

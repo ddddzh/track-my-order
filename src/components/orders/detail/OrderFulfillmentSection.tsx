@@ -72,6 +72,7 @@ function UnshippedItemsCard({
             actionLabel={d.addShipment}
             actionBg={SHIPMENT_STAGE_THEMES.shipped.pillBg}
             actionColor={SHIPMENT_STAGE_THEMES.shipped.pillText}
+            disabled={busy}
             onAction={() => onAddShipmentForUnshipped(unshippedItems.map((i) => i.item_id))}
           />
         )}
@@ -190,16 +191,18 @@ function ActiveShipmentCard({
               <div className="hairline-box inline-flex shrink-0 items-center overflow-hidden rounded-[7px] bg-transparent divide-x divide-black/[0.13]">
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => onEditShipment(shipment)}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E] disabled:opacity-45"
                   title={d.editParcelTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => onDeleteShipment(shipment.shipment_id)}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30] disabled:opacity-45"
                   title={d.deleteParcelTooltip}
                 >
                   <Trash2 className="h-3.5 w-3.5" />

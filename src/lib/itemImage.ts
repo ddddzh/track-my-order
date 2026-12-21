@@ -1,4 +1,9 @@
 import type { ItemRecord } from '../types/domain';
+import {
+  canvasToBlob,
+  loadImageElementFromObjectUrl,
+  shouldSkipAttachmentCompression,
+} from './attachmentCompression';
 
 function norm(s: string | undefined): string {
   return (s ?? '').trim().toLowerCase();
@@ -66,54 +71,81 @@ export function resolveItemImageUrl(item: ItemRecord, allItems: readonly ItemRec
   return crossOrderFallback;
 }
 
-/**
- * Compresses an uploaded image file to a lightweight JPEG data URL (~8–20 KB) for Demo mode
- * so local previews persist safely in localStorage without hitting quota limits.
- */
-export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.78): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported image format.'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
+function computeScaledDimensions(
+  img: HTMLImageElement,
+  maxDim: number,
+): { width: number; height: number } {
+  const naturalWidth = img.naturalWidth || img.width || 1;
+  const naturalHeight = img.naturalHeight || img.height || 1;
+  const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
+  return {
+    width: Math.max(1, Math.round(naturalWidth * scale)),
+    height: Math.max(1, Math.round(naturalHeight * scale)),
+  };
 }
 
-function canvasToBlob(
-  canvas: HTMLCanvasElement,
-  mimeType: string,
-  quality: number,
-): Promise<Blob | null> {
-  return new Promise((resolve) => {
-    if (typeof canvas.toBlob !== 'function') {
-      resolve(null);
-      return;
-    }
+function releaseCanvasAndImage(
+  canvas: HTMLCanvasElement | null,
+  img: HTMLImageElement | null,
+  objectUrl: string,
+): void {
+  if (img) {
+    img.src = '';
+  }
+  if (canvas) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     try {
-      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+      URL.revokeObjectURL(objectUrl);
     } catch {
-      resolve(null);
+      // ignore
     }
-  });
+  }
+}
+
+/**
+ * Compresses an uploaded image file to a lightweight JPEG data URL (~8–20 KB) for Demo mode
+ * using `URL.createObjectURL` (avoiding multi-MB base64 strings in JS heap on iOS PWA)
+ * and releasing Canvas backing memory immediately after encoding.
+ */
+export async function compressImageToDataUrl(
+  file: File,
+  maxDim = 320,
+  quality = 0.78,
+): Promise<string> {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    throw new Error('Image compression requires a browser environment.');
+  }
+
+  let objectUrl = '';
+  let img: HTMLImageElement | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    objectUrl = URL.createObjectURL(file);
+    img = await loadImageElementFromObjectUrl(objectUrl);
+    const { width, height } = computeScaledDimensions(img, maxDim);
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to acquire 2D canvas context for image preview.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', quality);
+  } finally {
+    releaseCanvasAndImage(canvas, img, objectUrl);
+  }
 }
 
 /**
@@ -122,7 +154,7 @@ function canvasToBlob(
  * Scales down proportionally to `maxDim` (never upscales) and keeps the original file
  * if compression is unavailable, unsupported, or does not reduce file size.
  */
-export function compressImageToFile(
+export async function compressImageToFile(
   file: File,
   options?: { maxDim?: number; quality?: number },
 ): Promise<File> {
@@ -131,65 +163,53 @@ export function compressImageToFile(
 
   if (
     typeof window === 'undefined' ||
-    typeof FileReader === 'undefined' ||
     typeof Image === 'undefined' ||
     typeof document === 'undefined' ||
     typeof document.createElement !== 'function' ||
-    !file.type.startsWith('image/')
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function' ||
+    shouldSkipAttachmentCompression(file)
   ) {
-    return Promise.resolve(file);
+    return file;
   }
 
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onerror = () => resolve(file);
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => resolve(file);
-      img.onload = async () => {
-        try {
-          const naturalWidth = img.naturalWidth || img.width || 1;
-          const naturalHeight = img.naturalHeight || img.height || 1;
-          const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
-          const width = Math.max(1, Math.round(naturalWidth * scale));
-          const height = Math.max(1, Math.round(naturalHeight * scale));
+  let objectUrl = '';
+  let img: HTMLImageElement | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    objectUrl = URL.createObjectURL(file);
+    img = await loadImageElementFromObjectUrl(objectUrl);
+    const { width, height } = computeScaledDimensions(img, maxDim);
 
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(file);
-            return;
-          }
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return file;
+    }
 
-          // Fill white background before drawing so transparent PNGs convert cleanly to JPEG
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
 
-          let blob = await canvasToBlob(canvas, 'image/webp', quality);
-          let ext = '.webp';
+    let blob = await canvasToBlob(canvas, 'image/webp', quality);
+    let ext = '.webp';
 
-          if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
-            blob = await canvasToBlob(canvas, 'image/jpeg', quality);
-            ext = '.jpg';
-          }
+    if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      ext = '.jpg';
+    }
 
-          if (!blob || blob.size === 0 || blob.size >= file.size) {
-            resolve(file);
-            return;
-          }
+    if (!blob || blob.size === 0 || blob.size >= file.size) {
+      return file;
+    }
 
-          const baseName = file.name.replace(/\.[^.]+$/, '') || 'item-image';
-          const cleanName = `${baseName}${ext}`;
-          resolve(new File([blob], cleanName, { type: blob.type }));
-        } catch {
-          resolve(file);
-        }
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'item-image';
+    return new File([blob], `${baseName}${ext}`, { type: blob.type });
+  } catch {
+    return file;
+  } finally {
+    releaseCanvasAndImage(canvas, img, objectUrl);
+  }
 }
