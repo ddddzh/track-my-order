@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Trash2 } from 'lucide-react';
 import type {
+  AttachmentRecord,
   CanonicalAttachmentTag,
+  DatabaseSnapshot,
   ItemRecord,
+  OrderRecord,
+  ReturnRecord,
+  ShipmentRecord,
   ShipmentStatus,
+  WorkspaceDescriptor,
 } from '../../types/domain';
 import {
   buildEntityMap,
@@ -25,20 +31,54 @@ import { AttachmentUploadSheet } from '../attachments/AttachmentUploadSheet';
 import { AttachmentListSection } from '../attachments/AttachmentListSection';
 import { ShipmentDetailParcelCard } from './detail/ShipmentDetailParcelCard';
 
-export function ShipmentDetailSheet() {
-  const { dict, fmt } = useI18n();
-  const {
-    activeWorkspace,
-    snapshot,
-    activeShipmentId,
-    busyMessage,
-    closeShipmentDetail,
-    pendingAttachmentRecords,
-    openOrderDetail,
-    setItemsDecision,
-    deleteShipment,
-  } = useAppStore();
+function resolveShipmentDetailData(
+  snapshot: DatabaseSnapshot | null,
+  pendingAttachmentRecords: readonly AttachmentRecord[] | undefined,
+  activeShipmentId: string | null,
+  unknownMerchant: string,
+) {
+  if (!snapshot || !activeShipmentId) return null;
+  const shipment = snapshot.shipments.find((s) => s.shipment_id === activeShipmentId);
+  if (!shipment) return null;
+  const order = snapshot.orders.find((o) => o.order_id === shipment.order_id);
+  if (!order) return null;
 
+  const orderItems = snapshot.items.filter((i) => i.order_id === order.order_id);
+  const parcelItems = orderItems.filter((i) => i.shipment_id === shipment.shipment_id);
+  const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
+  const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
+  const isParcelScoped = (a: { order_id: string; target_type: string; target_id: string }) =>
+    a.order_id === order.order_id &&
+    a.target_type === 'shipment' &&
+    a.target_id === shipment.shipment_id;
+  const parcelAttachments = [
+    ...snapshot.attachments.filter(isParcelScoped),
+    ...(pendingAttachmentRecords ?? []).filter(isParcelScoped),
+  ];
+
+  const entityMap = buildEntityMap(snapshot.entities ?? []);
+  const merchantGroup = resolveOrderMerchant(order, entityMap, unknownMerchant);
+  const resolvedCarrier = resolveShipmentCarrier(shipment, entityMap);
+  const carrierName =
+    resolvedCarrier.groupKey !== 'unknown' ? resolvedCarrier.displayName : shipment.carrier;
+  const seq = orderShipments.findIndex((s) => s.shipment_id === shipment.shipment_id) + 1;
+
+  return {
+    shipment,
+    order,
+    orderItems,
+    parcelItems,
+    orderShipments,
+    orderReturns,
+    parcelAttachments,
+    orderShipmentsCount: orderShipments.length,
+    carrierName,
+    seq: seq > 0 ? seq : 1,
+    orderTitle: buildCanonicalOrderTitle(order, orderItems, merchantGroup),
+  };
+}
+
+function useShipmentDetailModals(activeShipmentId: string | null) {
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [transitionTarget, setTransitionTarget] = useState<
     Extract<ShipmentStatus, 'shipped' | 'delivered'> | null
@@ -59,51 +99,139 @@ export function ShipmentDetailSheet() {
     setUploadPresetTag(null);
   }, [activeShipmentId]);
 
-  const data = useMemo(() => {
-    if (!snapshot || !activeShipmentId) return null;
-    const shipment = snapshot.shipments.find((s) => s.shipment_id === activeShipmentId);
-    if (!shipment) return null;
-    const order = snapshot.orders.find((o) => o.order_id === shipment.order_id);
-    if (!order) return null;
-    const orderItems = snapshot.items.filter((i) => i.order_id === order.order_id);
-    const parcelItems = orderItems.filter((i) => i.shipment_id === shipment.shipment_id);
-    const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
-    const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
-    const parcelAttachments = [
-      ...snapshot.attachments.filter(
-        (a) =>
-          a.order_id === order.order_id &&
-          a.target_type === 'shipment' &&
-          a.target_id === shipment.shipment_id,
+  const toggleSelectItem = (id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  return {
+    selectedItemIds,
+    setSelectedItemIds,
+    toggleSelectItem,
+    transitionTarget,
+    setTransitionTarget,
+    editShipmentOpen,
+    setEditShipmentOpen,
+    editingItem,
+    setEditingItem,
+    returnSheetPreselected,
+    setReturnSheetPreselected,
+    previewAttachmentId,
+    setPreviewAttachmentId,
+    uploadPresetTag,
+    setUploadPresetTag,
+  };
+}
+
+interface ShipmentDetailNestedSheetsProps {
+  order: OrderRecord;
+  shipment: ShipmentRecord;
+  orderTitle: string;
+  seq: number;
+  orderItems: ItemRecord[];
+  orderShipments: ShipmentRecord[];
+  orderReturns: ReturnRecord[];
+  orderShipmentsCount: number;
+  canEdit: boolean;
+  workspaceMode: WorkspaceDescriptor['mode'];
+  modals: ReturnType<typeof useShipmentDetailModals>;
+  previewAttachment: AttachmentRecord | null;
+}
+
+function ShipmentDetailNestedSheets({
+  order,
+  shipment,
+  orderTitle,
+  seq,
+  orderItems,
+  orderShipments,
+  orderReturns,
+  orderShipmentsCount,
+  canEdit,
+  workspaceMode,
+  modals,
+  previewAttachment,
+}: ShipmentDetailNestedSheetsProps) {
+  const { dict, fmt } = useI18n();
+
+  return (
+    <>
+      <ShipmentTransitionSheet
+        open={Boolean(modals.transitionTarget)}
+        onClose={() => modals.setTransitionTarget(null)}
+        shipment={shipment}
+        targetStatus={modals.transitionTarget}
+        orderTitle={orderTitle}
+      />
+      <ShipmentFormSheet
+        open={modals.editShipmentOpen}
+        onClose={() => modals.setEditShipmentOpen(false)}
+        orderId={order.order_id}
+        orderItems={orderItems}
+        existingShipmentsCount={orderShipmentsCount}
+        editingShipment={shipment}
+      />
+      <ItemFormSheet
+        open={Boolean(modals.editingItem)}
+        onClose={() => modals.setEditingItem(null)}
+        orderId={order.order_id}
+        editingItem={modals.editingItem}
+      />
+      <ReturnFormSheet
+        open={Boolean(modals.returnSheetPreselected)}
+        onClose={() => modals.setReturnSheetPreselected(null)}
+        order={order}
+        orderItems={orderItems}
+        preselectedItemIds={modals.returnSheetPreselected ?? undefined}
+      />
+      <AttachmentUploadSheet
+        open={Boolean(modals.uploadPresetTag)}
+        onClose={() => modals.setUploadPresetTag(null)}
+        order={order}
+        shipments={orderShipments}
+        returns={orderReturns}
+        initialTag={modals.uploadPresetTag ?? 'shipment_proof'}
+        initialTargetType="shipment"
+        initialTargetId={shipment.shipment_id}
+      />
+      <AttachmentLightbox
+        attachment={previewAttachment}
+        onClose={() => modals.setPreviewAttachmentId(null)}
+        canEdit={canEdit}
+        workspaceMode={workspaceMode}
+        targetLabel={fmt(dict.attachments.scopeParcel, { seq })}
+      />
+    </>
+  );
+}
+
+export function ShipmentDetailSheet() {
+  const { dict, fmt } = useI18n();
+  const {
+    activeWorkspace,
+    snapshot,
+    activeShipmentId,
+    busyMessage,
+    closeShipmentDetail,
+    pendingAttachmentRecords,
+    openOrderDetail,
+    setItemsDecision,
+    deleteShipment,
+  } = useAppStore();
+
+  const modals = useShipmentDetailModals(activeShipmentId);
+
+  const data = useMemo(
+    () =>
+      resolveShipmentDetailData(
+        snapshot,
+        pendingAttachmentRecords,
+        activeShipmentId,
+        dict.app.unknownMerchant,
       ),
-      ...(pendingAttachmentRecords ?? []).filter(
-        (a) =>
-          a.order_id === order.order_id &&
-          a.target_type === 'shipment' &&
-          a.target_id === shipment.shipment_id,
-      ),
-    ];
-    const entityMap = buildEntityMap(snapshot.entities ?? []);
-    const merchantGroup = resolveOrderMerchant(order, entityMap, dict.app.unknownMerchant);
-    const resolvedCarrier = resolveShipmentCarrier(shipment, entityMap);
-    const carrierName =
-      resolvedCarrier.groupKey !== 'unknown' ? resolvedCarrier.displayName : shipment.carrier;
-    const seq = orderShipments.findIndex((s) => s.shipment_id === shipment.shipment_id) + 1;
-    const orderTitle = buildCanonicalOrderTitle(order, orderItems, merchantGroup);
-    return {
-      shipment,
-      order,
-      orderItems,
-      parcelItems,
-      orderShipments,
-      orderReturns,
-      parcelAttachments,
-      orderShipmentsCount: orderShipments.length,
-      carrierName,
-      seq: seq > 0 ? seq : 1,
-      orderTitle,
-    };
-  }, [snapshot, pendingAttachmentRecords, activeShipmentId, dict.app.unknownMerchant]);
+    [snapshot, pendingAttachmentRecords, activeShipmentId, dict.app.unknownMerchant],
+  );
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
@@ -120,10 +248,13 @@ export function ShipmentDetailSheet() {
     seq,
     orderTitle,
   } = data;
-  const previewAttachment = previewAttachmentId
-    ? parcelAttachments.find((a) => a.attachment_id === previewAttachmentId) ??
-      snapshot.attachments.find((a) => a.attachment_id === previewAttachmentId) ??
-      (pendingAttachmentRecords ?? []).find((a) => a.attachment_id === previewAttachmentId) ??
+
+  const previewAttachment = modals.previewAttachmentId
+    ? parcelAttachments.find((a) => a.attachment_id === modals.previewAttachmentId) ??
+      snapshot.attachments.find((a) => a.attachment_id === modals.previewAttachmentId) ??
+      (pendingAttachmentRecords ?? []).find(
+        (a) => a.attachment_id === modals.previewAttachmentId,
+      ) ??
       null
     : null;
   const quickUploadTags: CanonicalAttachmentTag[] =
@@ -132,12 +263,6 @@ export function ShipmentDetailSheet() {
       : ['shipment_proof', 'delivery_proof', 'received_photo'];
   const canEdit = activeWorkspace.canEdit;
   const d = dict.detail;
-
-  const toggleSelectItem = (id: string) => {
-    setSelectedItemIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
-  };
 
   return (
     <>
@@ -151,7 +276,7 @@ export function ShipmentDetailSheet() {
           canEdit ? (
             <button
               type="button"
-              onClick={() => setEditShipmentOpen(true)}
+              onClick={() => modals.setEditShipmentOpen(true)}
               className="rounded-full bg-[#007AFF]/10 px-3 py-1.5 text-[13px] font-semibold text-[#007AFF] hover:bg-[#007AFF]/15"
               title={d.editParcelTooltip}
             >
@@ -188,13 +313,13 @@ export function ShipmentDetailSheet() {
             allItems={snapshot.items}
             canEdit={canEdit}
             busyMessage={busyMessage}
-            selectedItemIds={selectedItemIds}
-            onToggleSelectItem={toggleSelectItem}
-            onClearSelectedItems={() => setSelectedItemIds([])}
-            onOpenTransition={setTransitionTarget}
-            onStartReturnForSelected={setReturnSheetPreselected}
+            selectedItemIds={modals.selectedItemIds}
+            onToggleSelectItem={modals.toggleSelectItem}
+            onClearSelectedItems={() => modals.setSelectedItemIds([])}
+            onOpenTransition={modals.setTransitionTarget}
+            onStartReturnForSelected={modals.setReturnSheetPreselected}
             onSetItemsDecision={setItemsDecision}
-            onEditItem={setEditingItem}
+            onEditItem={modals.setEditingItem}
           />
 
           <AttachmentListSection
@@ -209,9 +334,9 @@ export function ShipmentDetailSheet() {
             returns={orderReturns}
             orderFolderId={order.attachments_folder_id}
             quickUploadTags={quickUploadTags}
-            onPreview={(att) => setPreviewAttachmentId(att.attachment_id)}
+            onPreview={(att) => modals.setPreviewAttachmentId(att.attachment_id)}
             onOpenUpload={(preset) =>
-              setUploadPresetTag(
+              modals.setUploadPresetTag(
                 preset ?? (shipment.status === 'delivered' ? 'delivery_proof' : 'shipment_proof'),
               )
             }
@@ -233,50 +358,19 @@ export function ShipmentDetailSheet() {
         </div>
       </SheetModal>
 
-      <ShipmentTransitionSheet
-        open={Boolean(transitionTarget)}
-        onClose={() => setTransitionTarget(null)}
+      <ShipmentDetailNestedSheets
+        order={order}
         shipment={shipment}
-        targetStatus={transitionTarget}
         orderTitle={orderTitle}
-      />
-      <ShipmentFormSheet
-        open={editShipmentOpen}
-        onClose={() => setEditShipmentOpen(false)}
-        orderId={order.order_id}
+        seq={seq}
         orderItems={orderItems}
-        existingShipmentsCount={orderShipmentsCount}
-        editingShipment={shipment}
-      />
-      <ItemFormSheet
-        open={Boolean(editingItem)}
-        onClose={() => setEditingItem(null)}
-        orderId={order.order_id}
-        editingItem={editingItem}
-      />
-      <ReturnFormSheet
-        open={Boolean(returnSheetPreselected)}
-        onClose={() => setReturnSheetPreselected(null)}
-        order={order}
-        orderItems={orderItems}
-        preselectedItemIds={returnSheetPreselected ?? undefined}
-      />
-      <AttachmentUploadSheet
-        open={Boolean(uploadPresetTag)}
-        onClose={() => setUploadPresetTag(null)}
-        order={order}
-        shipments={orderShipments}
-        returns={orderReturns}
-        initialTag={uploadPresetTag ?? 'shipment_proof'}
-        initialTargetType="shipment"
-        initialTargetId={shipment.shipment_id}
-      />
-      <AttachmentLightbox
-        attachment={previewAttachment}
-        onClose={() => setPreviewAttachmentId(null)}
+        orderShipments={orderShipments}
+        orderReturns={orderReturns}
+        orderShipmentsCount={orderShipmentsCount}
         canEdit={canEdit}
         workspaceMode={activeWorkspace.mode}
-        targetLabel={fmt(dict.attachments.scopeParcel, { seq })}
+        modals={modals}
+        previewAttachment={previewAttachment}
       />
     </>
   );

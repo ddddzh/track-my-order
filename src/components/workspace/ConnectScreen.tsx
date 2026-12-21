@@ -39,7 +39,7 @@ const WorkspaceDeleteModal = lazyComponent(() =>
   import('./WorkspaceActionModals').then((m) => m.WorkspaceDeleteModal),
 );
 
-function useConnectWorkspaceModals() {
+function useConnectWorkspaceModals(activeAuthIdentity: string) {
   const [infoWorkspace, setInfoWorkspace] = useState<WorkspaceDescriptor | null>(null);
   const [renamingWorkspace, setRenamingWorkspace] = useState<WorkspaceDescriptor | null>(null);
   const [movingWorkspace, setMovingWorkspace] = useState<WorkspaceDescriptor | null>(null);
@@ -47,6 +47,13 @@ function useConnectWorkspaceModals() {
     workspace: WorkspaceDescriptor;
     mode: 'trash' | 'remove-recent';
   } | null>(null);
+
+  useEffect(() => {
+    setInfoWorkspace(null);
+    setRenamingWorkspace(null);
+    setMovingWorkspace(null);
+    setDeletingState(null);
+  }, [activeAuthIdentity]);
 
   return {
     infoWorkspace,
@@ -57,6 +64,41 @@ function useConnectWorkspaceModals() {
     setMovingWorkspace,
     deletingState,
     setDeletingState,
+  };
+}
+
+function useConnectCreateFlowState(activeAuthIdentity: string) {
+  const [showCreateView, setShowCreateView] = useState(false);
+  const [createMode, setCreateMode] = useState<'guided' | 'advanced'>('guided');
+  const [guidedStep, setGuidedStep] = useState<1 | 2 | 3>(1);
+  const [folderDbName, setFolderDbName] = useState(DEFAULT_DB_FOLDER_NAME);
+  const [locationMode, setLocationMode] = useState<'applications' | 'custom'>('applications');
+  const [customParent, setCustomParent] = useState<{ id: string; name: string } | null>(null);
+  const [includeReadme, setIncludeReadme] = useState(true);
+
+  useEffect(() => {
+    setShowCreateView(false);
+    setGuidedStep(1);
+    setFolderDbName(DEFAULT_DB_FOLDER_NAME);
+    setLocationMode('applications');
+    setCustomParent(null);
+  }, [activeAuthIdentity]);
+
+  return {
+    showCreateView,
+    setShowCreateView,
+    createMode,
+    setCreateMode,
+    guidedStep,
+    setGuidedStep,
+    folderDbName,
+    setFolderDbName,
+    locationMode,
+    setLocationMode,
+    customParent,
+    setCustomParent,
+    includeReadme,
+    setIncludeReadme,
   };
 }
 
@@ -126,40 +168,9 @@ export function ConnectScreen() {
     openShareModal,
   } = useAppStore();
 
-  const [showCreateView, setShowCreateView] = useState(false);
-  const [createMode, setCreateMode] = useState<'guided' | 'advanced'>('guided');
-  const [guidedStep, setGuidedStep] = useState<1 | 2 | 3>(1);
-  const [folderDbName, setFolderDbName] = useState(DEFAULT_DB_FOLDER_NAME);
-  const [locationMode, setLocationMode] = useState<'applications' | 'custom'>('applications');
-  const [customParent, setCustomParent] = useState<{ id: string; name: string } | null>(null);
-  const [includeReadme, setIncludeReadme] = useState(true);
-
-  const modals = useConnectWorkspaceModals();
-  const {
-    setInfoWorkspace,
-    setRenamingWorkspace,
-    setMovingWorkspace,
-    setDeletingState,
-  } = modals;
   const activeAuthIdentity = isAuthenticated ? (userProfile?.email ?? '__auth__') : '__unauth__';
-
-  useEffect(() => {
-    setInfoWorkspace(null);
-    setRenamingWorkspace(null);
-    setMovingWorkspace(null);
-    setDeletingState(null);
-    setShowCreateView(false);
-    setGuidedStep(1);
-    setFolderDbName(DEFAULT_DB_FOLDER_NAME);
-    setLocationMode('applications');
-    setCustomParent(null);
-  }, [
-    activeAuthIdentity,
-    setDeletingState,
-    setInfoWorkspace,
-    setMovingWorkspace,
-    setRenamingWorkspace,
-  ]);
+  const modals = useConnectWorkspaceModals(activeAuthIdentity);
+  const createFlow = useConnectCreateFlowState(activeAuthIdentity);
 
   const creds = getGoogleCredentials();
   const hasGoogleConfig = Boolean(creds.clientId && creds.apiKey);
@@ -167,9 +178,7 @@ export function ConnectScreen() {
   const busy = Boolean(busyMessage);
 
   useEffect(() => {
-    if (pendingLink) {
-      syncDynamicWebAppManifest(pendingLink, pendingLink.name);
-    }
+    if (pendingLink) syncDynamicWebAppManifest(pendingLink, pendingLink.name);
   }, [pendingLink]);
 
   const confirmAccountDiscardIfNeeded = (): boolean => {
@@ -194,7 +203,7 @@ export function ConnectScreen() {
     [discoveredWorkspaces, recentWorkspaces],
   );
   const hasExistingDbs = mergedWorkspaces.length > 0;
-  const isShowingCreate = !hasExistingDbs || showCreateView;
+  const isShowingCreate = !hasExistingDbs || createFlow.showCreateView;
   const handleOpenWorkspaceRow = (ws: WorkspaceDescriptor) =>
     void openGoogleWorkspaceByLink(buildWorkspaceLinkParams(ws));
 
@@ -212,13 +221,12 @@ export function ConnectScreen() {
           busy={busy}
           onClearPendingLink={clearPendingLink}
           onPrimarySignIn={() => {
-            if (!hasGoogleConfig) return;
-            void signInWithGoogle({ switchAccount: false });
+            if (hasGoogleConfig) void signInWithGoogle({ switchAccount: false });
           }}
           onSwitchAccountSignIn={() => {
-            if (!hasGoogleConfig) return;
-            if (!confirmAccountDiscardIfNeeded()) return;
-            void signInWithGoogle({ switchAccount: true });
+            if (hasGoogleConfig && confirmAccountDiscardIfNeeded()) {
+              void signInWithGoogle({ switchAccount: true });
+            }
           }}
         />
       ) : (
@@ -228,12 +236,10 @@ export function ConnectScreen() {
             sessionExpired={sessionExpired && !missingDriveScope}
             busy={busy}
             onSwitchAccount={() => {
-              if (!confirmAccountDiscardIfNeeded()) return;
-              void signInWithGoogle({ switchAccount: true });
+              if (confirmAccountDiscardIfNeeded()) void signInWithGoogle({ switchAccount: true });
             }}
             onSignOut={() => {
-              if (!confirmAccountDiscardIfNeeded()) return;
-              signOut();
+              if (confirmAccountDiscardIfNeeded()) signOut();
             }}
             onReconnect={() => void reconnectGoogle()}
           />
@@ -253,8 +259,8 @@ export function ConnectScreen() {
               onRefresh={() => void refreshDiscoveredWorkspaces()}
               onOpenWorkspace={handleOpenWorkspaceRow}
               onStartNewDbFlow={() => {
-                setGuidedStep(1);
-                setShowCreateView(true);
+                createFlow.setGuidedStep(1);
+                createFlow.setShowCreateView(true);
               }}
               onOpenViaPicker={() => void openWorkspaceViaPicker()}
               onInspectInfo={modals.setInfoWorkspace}
@@ -266,21 +272,21 @@ export function ConnectScreen() {
           ) : (
             <ConnectCreateDbView
               hasExistingDbs={hasExistingDbs}
-              guidedStep={guidedStep}
-              setGuidedStep={setGuidedStep}
-              createMode={createMode}
-              setCreateMode={setCreateMode}
-              folderDbName={folderDbName}
-              setFolderDbName={setFolderDbName}
-              locationMode={locationMode}
-              setLocationMode={setLocationMode}
-              customParent={customParent}
-              setCustomParent={setCustomParent}
-              includeReadme={includeReadme}
-              setIncludeReadme={setIncludeReadme}
+              guidedStep={createFlow.guidedStep}
+              setGuidedStep={createFlow.setGuidedStep}
+              createMode={createFlow.createMode}
+              setCreateMode={createFlow.setCreateMode}
+              folderDbName={createFlow.folderDbName}
+              setFolderDbName={createFlow.setFolderDbName}
+              locationMode={createFlow.locationMode}
+              setLocationMode={createFlow.setLocationMode}
+              customParent={createFlow.customParent}
+              setCustomParent={createFlow.setCustomParent}
+              includeReadme={createFlow.includeReadme}
+              setIncludeReadme={createFlow.setIncludeReadme}
               applicationsFolder={applicationsFolder}
               busy={busy}
-              onBackToDatabases={() => setShowCreateView(false)}
+              onBackToDatabases={() => createFlow.setShowCreateView(false)}
               onBindExistingAppsFolder={() => void bindExistingApplicationsFolder()}
               onCreateWorkspace={createWorkspace}
               onOpenViaPicker={() => void openWorkspaceViaPicker()}

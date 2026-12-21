@@ -185,15 +185,148 @@ function useLiveBarcodeCamera(params: {
   return cameraStatus;
 }
 
+function useScannerPasteCapture(
+  open: boolean,
+  onDecodeFile: (file: File) => Promise<void>,
+): void {
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const handlePaste = (event: ClipboardEvent) => {
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        if (items[i].kind === 'file') {
+          const file = items[i].getAsFile();
+          if (file && isImageFileLike(file)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void onDecodeFile(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste, true);
+    return () => window.removeEventListener('paste', handlePaste, true);
+  }, [onDecodeFile, open]);
+}
+
+interface BarcodeScannerDialogContentProps {
+  titleId: string;
+  videoRef: React.RefObject<HTMLVideoElement>;
+  imageInputRef: React.RefObject<HTMLInputElement>;
+  cameraStatus: CameraStatus;
+  scanningImage: boolean;
+  imageMissNotice: boolean;
+  onClose: () => void;
+  onDecodeFile: (file: File) => Promise<void>;
+}
+
+function BarcodeScannerDialogContent({
+  titleId,
+  videoRef,
+  imageInputRef,
+  cameraStatus,
+  scanningImage,
+  imageMissNotice,
+  onClose,
+  onDecodeFile,
+}: BarcodeScannerDialogContentProps) {
+  const { dict } = useI18n();
+  const s = dict.barcodeScanner;
+
+  return (
+    <div
+      data-testid="barcode-scanner-sheet"
+      className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4"
+    >
+      <div className="fixed inset-0 bg-black/45 backdrop-blur-[2px]" onClick={onClose} />
+
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]"
+      >
+        <div className="ios-glass flex items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3">
+          <div className="min-w-0">
+            <h2
+              id={titleId}
+              className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]"
+            >
+              <ScanBarcode className="h-4.5 w-4.5 shrink-0 text-[#007AFF]" />
+              <span>{s.sheetTitle}</span>
+            </h2>
+            <p className="truncate text-[11.5px] text-[#8E8E93]">{s.sheetSubtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={dict.app.close}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] hover:bg-black/[0.1]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-3 p-4">
+          <ScannerCameraViewport videoRef={videoRef} cameraStatus={cameraStatus} />
+
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void onDecodeFile(file);
+            }}
+            className="hidden"
+          />
+
+          {imageMissNotice && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-[#FF9500]/12 px-3 py-2 text-[12px] text-[#9A5B00]"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{s.noBarcodeInImage}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="scan-barcode-from-image-btn"
+            disabled={scanningImage}
+            onClick={() => imageInputRef.current?.click()}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13.5px] font-semibold text-[#007AFF] shadow-xs ring-1 ring-black/[0.08] transition hover:bg-[#007AFF]/[0.04] active:scale-[0.99] disabled:opacity-50"
+          >
+            {scanningImage ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>{s.scanningImage}</span>
+              </>
+            ) : (
+              <>
+                <ImageUp className="h-4 w-4" />
+                <span>{s.scanFromImageBtn}</span>
+              </>
+            )}
+          </button>
+
+          <p className="text-center text-[11px] text-[#8E8E93]">{s.pasteHint}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function BarcodeScannerSheet({
   open,
   onClose,
   onDetected,
 }: BarcodeScannerSheetProps) {
-  const { dict } = useI18n();
-  const s = dict.barcodeScanner;
   const titleId = useId();
-
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -249,9 +382,7 @@ export default function BarcodeScannerSheet({
       setScanningImage(true);
       try {
         const hit = await scanShippingBarcodeFromImageFile(file);
-        if (sessionEpochRef.current !== startEpoch || resolvedRef.current) {
-          return;
-        }
+        if (sessionEpochRef.current !== startEpoch || resolvedRef.current) return;
         if (hit) {
           commitDetection(hit);
         } else {
@@ -266,118 +397,21 @@ export default function BarcodeScannerSheet({
     [commitDetection],
   );
 
-  // Capture-phase clipboard paste so Cmd/Ctrl+V inside scanner reads barcode without staging an attachment behind it
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
-    const handlePaste = (event: ClipboardEvent) => {
-      const items = event.clipboardData?.items;
-      if (!items) return;
-      for (let i = 0; i < items.length; i += 1) {
-        if (items[i].kind === 'file') {
-          const file = items[i].getAsFile();
-          if (file && isImageFileLike(file)) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            void decodeSingleImageFile(file);
-            return;
-          }
-        }
-      }
-    };
-    window.addEventListener('paste', handlePaste, true);
-    return () => window.removeEventListener('paste', handlePaste, true);
-  }, [decodeSingleImageFile, open]);
+  useScannerPasteCapture(open, decodeSingleImageFile);
 
   if (!open) return null;
 
   const content = (
-    <div
-      data-testid="barcode-scanner-sheet"
-      className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4"
-    >
-      <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-[2px]"
-        onClick={onClose}
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]"
-      >
-        <div className="ios-glass flex items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3">
-          <div className="min-w-0">
-            <h2
-              id={titleId}
-              className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]"
-            >
-              <ScanBarcode className="h-4.5 w-4.5 shrink-0 text-[#007AFF]" />
-              <span>{s.sheetTitle}</span>
-            </h2>
-            <p className="truncate text-[11.5px] text-[#8E8E93]">{s.sheetSubtitle}</p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={dict.app.close}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/[0.06] text-[#6E6E73] hover:bg-black/[0.1]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 p-4">
-          <ScannerCameraViewport videoRef={videoRef} cameraStatus={cameraStatus} />
-
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/*"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              if (file) {
-                void decodeSingleImageFile(file);
-              }
-            }}
-            className="hidden"
-          />
-
-          {imageMissNotice && (
-            <div
-              role="status"
-              className="flex items-start gap-2 rounded-xl bg-[#FF9500]/12 px-3 py-2 text-[12px] text-[#9A5B00]"
-            >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{s.noBarcodeInImage}</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            data-testid="scan-barcode-from-image-btn"
-            disabled={scanningImage}
-            onClick={() => imageInputRef.current?.click()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13.5px] font-semibold text-[#007AFF] shadow-xs ring-1 ring-black/[0.08] transition hover:bg-[#007AFF]/[0.04] active:scale-[0.99] disabled:opacity-50"
-          >
-            {scanningImage ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>{s.scanningImage}</span>
-              </>
-            ) : (
-              <>
-                <ImageUp className="h-4 w-4" />
-                <span>{s.scanFromImageBtn}</span>
-              </>
-            )}
-          </button>
-
-          <p className="text-center text-[11px] text-[#8E8E93]">{s.pasteHint}</p>
-        </div>
-      </div>
-    </div>
+    <BarcodeScannerDialogContent
+      titleId={titleId}
+      videoRef={videoRef}
+      imageInputRef={imageInputRef}
+      cameraStatus={cameraStatus}
+      scanningImage={scanningImage}
+      imageMissNotice={imageMissNotice}
+      onClose={onClose}
+      onDecodeFile={decodeSingleImageFile}
+    />
   );
 
   if (typeof document !== 'undefined' && document.body) {

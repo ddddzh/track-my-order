@@ -1,6 +1,60 @@
 import { Globe, Info, Loader2, RefreshCw, Trash2, Users } from 'lucide-react';
 import type { DrivePermission } from '../../../services/workspaceShareService';
+import type { TranslationDict } from '../../../i18n/en';
 import { useI18n } from '../../../i18n';
+
+function deriveShareMemberRowView(
+  perm: DrivePermission,
+  currentUserEmail: string,
+  dict: TranslationDict,
+) {
+  const isOwner = perm.role === 'owner';
+  const isOrganizer = perm.role === 'organizer' || perm.role === 'fileOrganizer';
+  const isProtectedRole = isOwner || isOrganizer;
+  const isAnyone = perm.type === 'anyone';
+  const isSelf = Boolean(
+    currentUserEmail &&
+      perm.emailAddress &&
+      perm.emailAddress.trim().toLowerCase() === currentUserEmail,
+  );
+  const isInherited = Boolean(
+    perm.permissionDetails?.some((detail) => detail.inherited === true),
+  );
+  const canMutateRow = !isProtectedRole && !isSelf && !isInherited;
+  const primaryLabel = isAnyone
+    ? dict.shareModal.anyoneRole
+    : perm.displayName || perm.emailAddress || perm.id;
+  const secondaryLabel =
+    !isAnyone && perm.displayName && perm.emailAddress ? perm.emailAddress : null;
+  const isWriter = perm.role === 'writer' || isOrganizer;
+
+  const avatarClass = isAnyone
+    ? 'bg-[#34C759]/12 text-[#1E8739]'
+    : isProtectedRole
+      ? 'bg-[#FF9500]/12 text-[#B86800]'
+      : 'bg-[#007AFF]/10 text-[#007AFF]';
+
+  const roleBadgeLabel = isOwner
+    ? dict.shareModal.ownerRole
+    : isOrganizer
+      ? dict.shareModal.organizerRole
+      : isWriter
+        ? dict.app.readWrite
+        : dict.app.readOnly;
+
+  return {
+    isAnyone,
+    isSelf,
+    isInherited,
+    isProtectedRole,
+    canMutateRow,
+    isWriter,
+    primaryLabel,
+    secondaryLabel,
+    avatarClass,
+    roleBadgeLabel,
+  };
+}
 
 interface ShareMemberRowProps {
   perm: DrivePermission;
@@ -22,81 +76,57 @@ function ShareMemberRow({
   onRemovePermission,
 }: ShareMemberRowProps) {
   const { dict, fmt } = useI18n();
-  const isOwner = perm.role === 'owner';
-  const isOrganizer = perm.role === 'organizer' || perm.role === 'fileOrganizer';
-  const isProtectedRole = isOwner || isOrganizer;
-  const isAnyone = perm.type === 'anyone';
-  const isSelf = Boolean(
-    currentUserEmail &&
-      perm.emailAddress &&
-      perm.emailAddress.trim().toLowerCase() === currentUserEmail,
-  );
-  const isInherited = Boolean(
-    perm.permissionDetails?.some((detail) => detail.inherited === true),
-  );
-  const canMutateRow = !isProtectedRole && !isSelf && !isInherited;
-  const primaryLabel = isAnyone
-    ? dict.shareModal.anyoneRole
-    : perm.displayName || perm.emailAddress || perm.id;
-  const secondaryLabel =
-    !isAnyone && perm.displayName && perm.emailAddress ? perm.emailAddress : null;
+  const view = deriveShareMemberRowView(perm, currentUserEmail, dict);
   const isRowBusy = busyPermissionId === perm.id;
   const isConfirmingRemove = confirmRemoveId === perm.id;
-  const isWriter = perm.role === 'writer' || isOrganizer;
-
-  const avatarClass = isAnyone
-    ? 'bg-[#34C759]/12 text-[#1E8739]'
-    : isProtectedRole
-      ? 'bg-[#FF9500]/12 text-[#B86800]'
-      : 'bg-[#007AFF]/10 text-[#007AFF]';
-
-  const roleBadgeLabel = isOwner
-    ? dict.shareModal.ownerRole
-    : isOrganizer
-      ? dict.shareModal.organizerRole
-      : isWriter
-        ? dict.app.readWrite
-        : dict.app.readOnly;
 
   return (
     <div className="px-3.5 py-3">
       <div className="flex items-center justify-between gap-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${avatarClass}`}
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[12px] font-bold ${view.avatarClass}`}
           >
-            {isAnyone ? <Globe className="h-4 w-4" /> : (primaryLabel[0] || '?').toUpperCase()}
+            {view.isAnyone ? (
+              <Globe className="h-4 w-4" />
+            ) : (
+              (view.primaryLabel[0] || '?').toUpperCase()
+            )}
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-[13.5px] font-semibold text-[#1C1C1E]">
-                {primaryLabel}
+                {view.primaryLabel}
               </span>
-              {isSelf && (
+              {view.isSelf && (
                 <span className="rounded-full bg-[#007AFF]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#007AFF]">
                   {dict.shareModal.selfBadge}
                 </span>
               )}
-              {isInherited && (
+              {view.isInherited && (
                 <span className="rounded-full bg-black/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-[#6E6E73]">
                   {dict.shareModal.inheritedBadge}
                 </span>
               )}
             </div>
-            {secondaryLabel && (
-              <div className="truncate font-mono text-[11px] text-[#8E8E93]">{secondaryLabel}</div>
+            {view.secondaryLabel && (
+              <div className="truncate font-mono text-[11px] text-[#8E8E93]">
+                {view.secondaryLabel}
+              </div>
             )}
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {!canMutateRow ? (
+          {!view.canMutateRow ? (
             <span
               className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                isProtectedRole ? 'bg-[#FF9500]/12 text-[#B86800]' : 'bg-[#F2F2F7] text-[#6E6E73]'
+                view.isProtectedRole
+                  ? 'bg-[#FF9500]/12 text-[#B86800]'
+                  : 'bg-[#F2F2F7] text-[#6E6E73]'
               }`}
             >
-              {roleBadgeLabel}
+              {view.roleBadgeLabel}
             </span>
           ) : (
             <>
@@ -106,7 +136,7 @@ function ShareMemberRow({
                   disabled={isRowBusy}
                   onClick={() => void onRoleUpdate(perm, 'reader')}
                   className={`rounded-md px-2 py-1 transition ${
-                    !isWriter
+                    !view.isWriter
                       ? 'bg-white text-[#1C1C1E] shadow-sm'
                       : 'text-[#8E8E93] hover:text-[#1C1C1E]'
                   }`}
@@ -118,7 +148,7 @@ function ShareMemberRow({
                   disabled={isRowBusy}
                   onClick={() => void onRoleUpdate(perm, 'writer')}
                   className={`rounded-md px-2 py-1 transition ${
-                    isWriter
+                    view.isWriter
                       ? 'bg-white text-[#007AFF] shadow-sm'
                       : 'text-[#8E8E93] hover:text-[#1C1C1E]'
                   }`}
@@ -146,11 +176,11 @@ function ShareMemberRow({
         </div>
       </div>
 
-      {canMutateRow && isConfirmingRemove && (
+      {view.canMutateRow && isConfirmingRemove && (
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FF3B30]/[0.08] px-3 py-2 text-[12px]">
           <span className="min-w-0 font-medium text-[#C62828]">
             {fmt(dict.shareModal.removeMemberConfirm, {
-              email: perm.emailAddress || primaryLabel,
+              email: perm.emailAddress || view.primaryLabel,
             })}
           </span>
           <div className="flex shrink-0 items-center gap-1.5">

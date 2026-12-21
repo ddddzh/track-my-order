@@ -5,6 +5,7 @@ import {
   classifyOrdersForView,
   groupArchivedByMonth,
   ORDERS_SECTION_ORDER,
+  type ClassifiedOrderEntry,
   type OrdersSectionKey,
 } from '../../lib/statusEngine';
 import {
@@ -43,35 +44,24 @@ interface OrdersViewProps {
   nowMs?: number;
 }
 
-export function OrdersView({
-  initialSubView,
-  initialQuery,
-  initialArchiveQuery,
-  initialCollapsedSections,
-  initialCollapsedArchiveMonths,
-  nowMs,
-}: OrdersViewProps) {
-  const { locale, dict, fmt } = useI18n();
-  const { activeWorkspace, snapshot, openOrderDetail, setNewOrderSheetOpen } = useAppStore();
-
-  const workspaceId = activeWorkspace?.id ?? '';
+function useOrdersViewSession(workspaceId: string, props: OrdersViewProps) {
   const savedSession = workspaceId ? getOrdersViewSessionState(workspaceId) : undefined;
 
   const [subView, setSubView] = useState<OrdersSubView>(
-    () => initialSubView ?? savedSession?.subView ?? 'main',
+    () => props.initialSubView ?? savedSession?.subView ?? 'main',
   );
-  const [query, setQuery] = useState<string>(() => initialQuery ?? savedSession?.query ?? '');
+  const [query, setQuery] = useState<string>(() => props.initialQuery ?? savedSession?.query ?? '');
   const [archiveQuery, setArchiveQuery] = useState<string>(
-    () => initialArchiveQuery ?? savedSession?.archiveQuery ?? '',
+    () => props.initialArchiveQuery ?? savedSession?.archiveQuery ?? '',
   );
   const [collapsedSections, setCollapsedSections] = useState<
     Partial<Record<OrdersSectionKey, boolean>>
-  >(() => initialCollapsedSections ?? savedSession?.collapsedSections ?? {});
+  >(() => props.initialCollapsedSections ?? savedSession?.collapsedSections ?? {});
   const [searchCollapsedSections, setSearchCollapsedSections] = useState<
     Partial<Record<OrdersSectionKey, boolean>>
   >(() => savedSession?.searchCollapsedSections ?? {});
   const [collapsedArchiveMonths, setCollapsedArchiveMonths] = useState<Record<string, boolean>>(
-    () => initialCollapsedArchiveMonths ?? savedSession?.collapsedArchiveMonths ?? {},
+    () => props.initialCollapsedArchiveMonths ?? savedSession?.collapsedArchiveMonths ?? {},
   );
   const [archiveSearchCollapsed, setArchiveSearchCollapsed] = useState<Record<string, boolean>>(
     () => savedSession?.archiveSearchCollapsed ?? {},
@@ -91,66 +81,12 @@ export function OrdersView({
     setArchiveSearchCollapsed(next?.archiveSearchCollapsed ?? {});
   }, [workspaceId]);
 
-  const entityMap = useMemo(() => buildEntityMap(snapshot?.entities ?? []), [snapshot?.entities]);
-
-  const classification = useMemo(() => {
-    if (!snapshot) return null;
-    return classifyOrdersForView(
-      snapshot.orders,
-      snapshot.items,
-      snapshot.shipments,
-      snapshot.returns,
-      { nowMs, locale, entities: snapshot.entities },
-    );
-  }, [snapshot, locale, nowMs]);
+  const persistSessionPatch = (patch: Partial<OrdersViewSessionState>) => {
+    if (workspaceId) setOrdersViewSessionState(workspaceId, patch);
+  };
 
   const isSearching = query.trim().length > 0;
   const isArchiveSearching = archiveQuery.trim().length > 0;
-
-  const filteredSections = useMemo(() => {
-    if (!classification) return null;
-    if (!isSearching) return classification.sections;
-    return {
-      deliveries: classification.sections.deliveries.filter((e) =>
-        matchesOrderSearch(e, query, entityMap),
-      ),
-      keep_or_return: classification.sections.keep_or_return.filter((e) =>
-        matchesOrderSearch(e, query, entityMap),
-      ),
-      return_dropoff: classification.sections.return_dropoff.filter((e) =>
-        matchesOrderSearch(e, query, entityMap),
-      ),
-      return_processing: classification.sections.return_processing.filter((e) =>
-        matchesOrderSearch(e, query, entityMap),
-      ),
-      completed: classification.sections.completed.filter((e) =>
-        matchesOrderSearch(e, query, entityMap),
-      ),
-    };
-  }, [classification, isSearching, query, entityMap]);
-
-  const matchingArchivedForMainSearch = useMemo(() => {
-    if (!classification) return [];
-    if (!isSearching) return classification.archived;
-    return classification.archived.filter((e) => matchesOrderSearch(e, query, entityMap));
-  }, [classification, isSearching, query, entityMap]);
-
-  const archiveMonthGroups = useMemo(() => {
-    if (!classification) return [];
-    if (!isArchiveSearching) return classification.archivedByMonth;
-    const filtered = classification.archived.filter((e) =>
-      matchesOrderSearch(e, archiveQuery, entityMap),
-    );
-    return groupArchivedByMonth(filtered, (entry) => entry.completedDate || entry.order.order_date);
-  }, [classification, isArchiveSearching, archiveQuery, entityMap]);
-
-  if (!activeWorkspace || !snapshot || !classification || !filteredSections) return null;
-
-  const persistSessionPatch = (patch: Partial<OrdersViewSessionState>) => {
-    if (workspaceId) {
-      setOrdersViewSessionState(workspaceId, patch);
-    }
-  };
 
   const handleMainQueryChange = (next: string) => {
     setQuery(next);
@@ -200,42 +136,75 @@ export function OrdersView({
     });
   };
 
-  if (subView === 'archive') {
-    return (
-      <OrdersArchiveSubView
-        archiveQuery={archiveQuery}
-        isArchiveSearching={isArchiveSearching}
-        archiveMonthGroups={archiveMonthGroups}
-        collapsedArchiveMonths={collapsedArchiveMonths}
-        archiveSearchCollapsed={archiveSearchCollapsed}
-        entityMap={entityMap}
-        onCloseArchive={() => {
-          setSubView('main');
-          persistSessionPatch({ subView: 'main' });
-        }}
-        onArchiveQueryChange={handleArchiveQueryChange}
-        onToggleArchiveMonth={toggleArchiveMonth}
-        onOpenOrder={openOrderDetail}
-      />
-    );
-  }
+  const handleCloseArchive = () => {
+    setSubView('main');
+    persistSessionPatch({ subView: 'main' });
+  };
 
+  return {
+    subView,
+    query,
+    archiveQuery,
+    isSearching,
+    isArchiveSearching,
+    collapsedSections,
+    searchCollapsedSections,
+    collapsedArchiveMonths,
+    archiveSearchCollapsed,
+    handleMainQueryChange,
+    handleArchiveQueryChange,
+    toggleMainSection,
+    toggleArchiveMonth,
+    handleOpenArchive,
+    handleCloseArchive,
+  };
+}
+
+interface OrdersMainSubViewProps {
+  canEdit: boolean;
+  query: string;
+  isSearching: boolean;
+  filteredSections: Record<OrdersSectionKey, ClassifiedOrderEntry[]>;
+  collapsedSections: Partial<Record<OrdersSectionKey, boolean>>;
+  searchCollapsedSections: Partial<Record<OrdersSectionKey, boolean>>;
+  archivedLinkCount: number;
+  entityMap: ReturnType<typeof buildEntityMap>;
+  onNewOrder: () => void;
+  onMainQueryChange: (next: string) => void;
+  onToggleSection: (key: OrdersSectionKey) => void;
+  onOpenOrder: (orderId: string) => void;
+  onOpenArchive: () => void;
+}
+
+function OrdersMainSubView({
+  canEdit,
+  query,
+  isSearching,
+  filteredSections,
+  collapsedSections,
+  searchCollapsedSections,
+  archivedLinkCount,
+  entityMap,
+  onNewOrder,
+  onMainQueryChange,
+  onToggleSection,
+  onOpenOrder,
+  onOpenArchive,
+}: OrdersMainSubViewProps) {
+  const { dict, fmt } = useI18n();
   const totalMainMatches = ORDERS_SECTION_ORDER.reduce(
     (sum, key) => sum + filteredSections[key].length,
     0,
   );
-  const archivedLinkCount = isSearching
-    ? matchingArchivedForMainSearch.length
-    : classification.archived.length;
 
   return (
     <div data-orders-subview="main" className="space-y-4">
       <div className="hidden lg:flex lg:items-center lg:justify-between">
         <h1 className="text-[28px] font-bold tracking-tight text-[#1C1C1E]">{dict.nav.orders}</h1>
-        {activeWorkspace.canEdit && (
+        {canEdit && (
           <button
             type="button"
-            onClick={() => setNewOrderSheetOpen(true)}
+            onClick={onNewOrder}
             className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF] px-4 py-2 text-[14px] font-semibold text-white shadow-sm hover:bg-[#0066D6]"
           >
             <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
@@ -252,7 +221,7 @@ export function OrdersView({
         <input
           type="search"
           value={query}
-          onChange={(e) => handleMainQueryChange(e.target.value)}
+          onChange={(e) => onMainQueryChange(e.target.value)}
           placeholder={dict.orders.searchPlaceholder}
           aria-label={dict.orders.searchPlaceholder}
           className="w-full rounded-[12px] bg-black/[0.06] py-2.5 pl-10 pr-9 text-[#1C1C1E] placeholder:text-[#8E8E93] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#007AFF]/30"
@@ -260,7 +229,7 @@ export function OrdersView({
         {query && (
           <button
             type="button"
-            onClick={() => handleMainQueryChange('')}
+            onClick={() => onMainQueryChange('')}
             aria-label={dict.app.cancel}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full bg-black/[0.12] p-0.5 text-white hover:bg-black/[0.2]"
           >
@@ -277,9 +246,7 @@ export function OrdersView({
         <div className="space-y-5">
           {ORDERS_SECTION_ORDER.map((sectionKey) => {
             const entries = filteredSections[sectionKey];
-            if (isSearching && entries.length === 0) {
-              return null;
-            }
+            if (isSearching && entries.length === 0) return null;
             const controlsId = `orders-section-${sectionKey}`;
             const collapsed = resolveSectionCollapsed(
               sectionKey,
@@ -296,7 +263,7 @@ export function OrdersView({
                   collapsible
                   collapsed={collapsed}
                   controlsId={controlsId}
-                  onToggleCollapse={() => toggleMainSection(sectionKey)}
+                  onToggleCollapse={() => onToggleSection(sectionKey)}
                 />
                 {entries.length > 0 && !collapsed && (
                   <div
@@ -310,7 +277,7 @@ export function OrdersView({
                         section={sectionKey}
                         entityMap={entityMap}
                         query={query}
-                        onOpenOrder={openOrderDetail}
+                        onOpenOrder={onOpenOrder}
                       />
                     ))}
                   </div>
@@ -326,7 +293,7 @@ export function OrdersView({
           <button
             type="button"
             data-orders-archive-link="true"
-            onClick={handleOpenArchive}
+            onClick={onOpenArchive}
             className="rounded text-[13px] font-medium text-[#8E8E93] underline decoration-[#C7C7CC] underline-offset-4 transition-colors hover:text-[#007AFF] hover:decoration-[#007AFF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]/40"
           >
             {fmt(dict.orders.archive.viewArchivedLink, { count: archivedLinkCount })}
@@ -334,5 +301,93 @@ export function OrdersView({
         </div>
       )}
     </div>
+  );
+}
+
+export function OrdersView(props: OrdersViewProps) {
+  const { locale } = useI18n();
+  const { activeWorkspace, snapshot, openOrderDetail, setNewOrderSheetOpen } = useAppStore();
+  const workspaceId = activeWorkspace?.id ?? '';
+  const session = useOrdersViewSession(workspaceId, props);
+
+  const entityMap = useMemo(() => buildEntityMap(snapshot?.entities ?? []), [snapshot?.entities]);
+
+  const classification = useMemo(() => {
+    if (!snapshot) return null;
+    return classifyOrdersForView(
+      snapshot.orders,
+      snapshot.items,
+      snapshot.shipments,
+      snapshot.returns,
+      { nowMs: props.nowMs, locale, entities: snapshot.entities },
+    );
+  }, [snapshot, locale, props.nowMs]);
+
+  const filteredSections = useMemo(() => {
+    if (!classification) return null;
+    if (!session.isSearching) return classification.sections;
+    const filterList = (list: ClassifiedOrderEntry[]) =>
+      list.filter((e) => matchesOrderSearch(e, session.query, entityMap));
+    return {
+      deliveries: filterList(classification.sections.deliveries),
+      keep_or_return: filterList(classification.sections.keep_or_return),
+      return_dropoff: filterList(classification.sections.return_dropoff),
+      return_processing: filterList(classification.sections.return_processing),
+      completed: filterList(classification.sections.completed),
+    };
+  }, [classification, session.isSearching, session.query, entityMap]);
+
+  const matchingArchivedForMainSearch = useMemo(() => {
+    if (!classification) return [];
+    if (!session.isSearching) return classification.archived;
+    return classification.archived.filter((e) => matchesOrderSearch(e, session.query, entityMap));
+  }, [classification, session.isSearching, session.query, entityMap]);
+
+  const archiveMonthGroups = useMemo(() => {
+    if (!classification) return [];
+    if (!session.isArchiveSearching) return classification.archivedByMonth;
+    const filtered = classification.archived.filter((e) =>
+      matchesOrderSearch(e, session.archiveQuery, entityMap),
+    );
+    return groupArchivedByMonth(filtered, (entry) => entry.completedDate || entry.order.order_date);
+  }, [classification, session.isArchiveSearching, session.archiveQuery, entityMap]);
+
+  if (!activeWorkspace || !snapshot || !classification || !filteredSections) return null;
+
+  if (session.subView === 'archive') {
+    return (
+      <OrdersArchiveSubView
+        archiveQuery={session.archiveQuery}
+        isArchiveSearching={session.isArchiveSearching}
+        archiveMonthGroups={archiveMonthGroups}
+        collapsedArchiveMonths={session.collapsedArchiveMonths}
+        archiveSearchCollapsed={session.archiveSearchCollapsed}
+        entityMap={entityMap}
+        onCloseArchive={session.handleCloseArchive}
+        onArchiveQueryChange={session.handleArchiveQueryChange}
+        onToggleArchiveMonth={session.toggleArchiveMonth}
+        onOpenOrder={openOrderDetail}
+      />
+    );
+  }
+
+  return (
+    <OrdersMainSubView
+      canEdit={activeWorkspace.canEdit}
+      query={session.query}
+      isSearching={session.isSearching}
+      filteredSections={filteredSections}
+      collapsedSections={session.collapsedSections}
+      searchCollapsedSections={session.searchCollapsedSections}
+      archivedLinkCount={
+        session.isSearching ? matchingArchivedForMainSearch.length : classification.archived.length
+      }
+      entityMap={entityMap}
+      onNewOrder={() => setNewOrderSheetOpen(true)}
+      onMainQueryChange={session.handleMainQueryChange}
+      onToggleSection={session.toggleMainSection}
+      onOpenOrder={openOrderDetail}
+      onOpenArchive={session.handleOpenArchive}
+    />
   );
 }

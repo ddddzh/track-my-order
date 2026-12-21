@@ -8,7 +8,7 @@ import {
   Link2,
   Paperclip,
 } from 'lucide-react';
-import type { WorkspaceDescriptor } from '../../types/domain';
+import type { DatabaseSnapshot, WorkspaceDescriptor } from '../../types/domain';
 import { deriveWorkspaceAccessSummary } from '../../lib/workspaceAccessState';
 import {
   buildWorkspaceAppUrl,
@@ -21,6 +21,215 @@ import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
 import { useCopyFeedback } from '../ui/useCopyFeedback';
 import { resolveWorkspaceDriveUrls } from './WorkspaceDriveLinks';
+
+interface WorkspaceDirectLinksSectionProps {
+  appUrl: string;
+  copiedAppUrl: boolean;
+  onCopyAppUrl: () => void;
+  folderUrl: string | null;
+  sheetUrl: string;
+  imagesUrl: string | null;
+  attachmentsUrl: string | null;
+}
+
+function WorkspaceDirectLinksSection({
+  appUrl,
+  copiedAppUrl,
+  onCopyAppUrl,
+  folderUrl,
+  sheetUrl,
+  imagesUrl,
+  attachmentsUrl,
+}: WorkspaceDirectLinksSectionProps) {
+  const { dict } = useI18n();
+
+  return (
+    <section>
+      <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+        {dict.dbInfoModal.secLinks}
+      </h3>
+      <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#007AFF]/10 text-[#007AFF]">
+              <Link2 className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
+                {dict.dbInfoModal.appLinkTitle}
+              </div>
+              <div className="truncate font-mono text-[11.5px] text-[#8E8E93]">{appUrl}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onCopyAppUrl}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[12px] font-semibold transition ${
+              copiedAppUrl
+                ? 'bg-[#34C759] text-white'
+                : 'bg-[#007AFF]/10 text-[#007AFF] hover:bg-[#007AFF]/15'
+            }`}
+          >
+            {copiedAppUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            <span>{copiedAppUrl ? dict.app.copied : dict.app.copy}</span>
+          </button>
+        </div>
+
+        {folderUrl && (
+          <a
+            href={folderUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FF9500]/12 text-[#FF9500]">
+                <Folder className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
+                  {dict.dbInfoModal.driveFolderLinkTitle}
+                </div>
+                <div className="truncate text-[11.5px] text-[#8E8E93]">
+                  {dict.dbInfoModal.driveFolderLinkSub}
+                </div>
+              </div>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+          </a>
+        )}
+
+        <a
+          href={sheetUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#34C759]/12 text-[#34C759]">
+              <FileSpreadsheet className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
+                {dict.dbInfoModal.sheetLinkTitle}
+              </div>
+              <div className="truncate text-[11.5px] text-[#8E8E93]">
+                {dict.dbInfoModal.sheetLinkSub}
+              </div>
+            </div>
+          </div>
+          <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+        </a>
+
+        {imagesUrl && (
+          <a
+            href={imagesUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#5856D6]/12 text-[#5856D6]">
+                <ImageIcon className="h-4 w-4" />
+              </div>
+              <span className="truncate text-[13.5px] font-medium text-[#1C1C1E]">
+                {dict.dbInfoModal.imagesLinkTitle}
+              </span>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+          </a>
+        )}
+
+        {attachmentsUrl && (
+          <a
+            href={attachmentsUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#30B0C7]/12 text-[#30B0C7]">
+                <Paperclip className="h-4 w-4" />
+              </div>
+              <span className="truncate text-[13.5px] font-medium text-[#1C1C1E]">
+                {dict.dbInfoModal.attachmentsLinkTitle}
+              </span>
+            </div>
+            <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+          </a>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function WorkspaceCapabilitiesAndStats({
+  capabilities,
+  activeSnapshot,
+}: {
+  capabilities: ReadonlyArray<{ label: string; allowed: boolean }>;
+  activeSnapshot: DatabaseSnapshot | null;
+}) {
+  const { dict } = useI18n();
+
+  return (
+    <>
+      <section>
+        <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+          {dict.dbInfoModal.secCapabilities}
+        </h3>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {capabilities.map((cap) => (
+            <div
+              key={cap.label}
+              className="flex items-center justify-between rounded-xl bg-white px-3 py-2.5 text-[12.5px] ring-1 ring-black/[0.06]"
+            >
+              <span className="text-[#3A3A3C]">{cap.label}</span>
+              <span
+                className={`inline-flex items-center font-bold ${
+                  cap.allowed ? 'text-[#34C759]' : 'text-[#C7C7CC]'
+                }`}
+              >
+                {cap.allowed ? (
+                  <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
+                ) : (
+                  '—'
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {activeSnapshot && (
+        <section>
+          <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+            {dict.dbInfoModal.secStats}
+          </h3>
+          <div className="grid grid-cols-5 gap-1.5 text-center">
+            {[
+              { label: dict.dbInfoModal.statOrders, value: activeSnapshot.orders.length },
+              { label: dict.dbInfoModal.statItems, value: activeSnapshot.items.length },
+              { label: dict.dbInfoModal.statShipments, value: activeSnapshot.shipments.length },
+              { label: dict.dbInfoModal.statReturns, value: activeSnapshot.returns.length },
+              { label: dict.dbInfoModal.statAttachments, value: activeSnapshot.attachments.length },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-xl bg-white px-2 py-2.5 ring-1 ring-black/[0.06]"
+              >
+                <div className="text-[15px] font-bold tabular-nums text-[#1C1C1E]">
+                  {stat.value}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#8E8E93]">{stat.label}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
 
 interface WorkspaceInfoModalProps {
   workspace: WorkspaceDescriptor | null;
@@ -53,21 +262,10 @@ export function WorkspaceInfoModal({
   const access = deriveWorkspaceAccessSummary(
     workspace,
     isActive ? snapshot?.schemaMigrationStatus : null,
-    {
-      isActiveWorkspace: isActive,
-      discoveredWorkspaces,
-    },
+    { isActiveWorkspace: isActive, discoveredWorkspaces },
   );
-  const isAutoDiscovered = access.isCloudVerified;
-  const isDedicatedFolder = access.isDedicatedFolder;
   const appUrl = buildWorkspaceAppUrl(buildWorkspaceLinkParams(workspace, activeMeta));
-  const { sheetUrl, folderUrl, imagesUrl, attachmentsUrl } = resolveWorkspaceDriveUrls(
-    workspace,
-    activeMeta,
-    isDedicatedFolder,
-  );
-
-  const { canRename, canMove, canShare, canTrash } = access;
+  const driveUrls = resolveWorkspaceDriveUrls(workspace, activeMeta, access.isDedicatedFolder);
 
   const accessText =
     access.accessMode === 'schema_locked_ro'
@@ -80,13 +278,11 @@ export function WorkspaceInfoModal({
 
   const capabilities = [
     { label: dict.dbInfoModal.capEditOrders, allowed: access.isEffectiveWritable },
-    { label: dict.dbInfoModal.capRename, allowed: canRename },
-    { label: dict.dbInfoModal.capMove, allowed: canMove },
-    { label: dict.dbInfoModal.capShare, allowed: canShare },
-    { label: dict.dbInfoModal.capTrash, allowed: canTrash },
+    { label: dict.dbInfoModal.capRename, allowed: access.canRename },
+    { label: dict.dbInfoModal.capMove, allowed: access.canMove },
+    { label: dict.dbInfoModal.capShare, allowed: access.canShare },
+    { label: dict.dbInfoModal.capTrash, allowed: access.canTrash },
   ];
-
-  const handleCopyAppUrl = () => copyWithFeedback('copied', appUrl);
 
   return (
     <SheetModal
@@ -121,7 +317,6 @@ export function WorkspaceInfoModal({
       }
     >
       <div className="space-y-5">
-        {/* 1. Storage Structure & Location */}
         <section>
           <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
             {dict.dbInfoModal.secOverview}
@@ -130,7 +325,7 @@ export function WorkspaceInfoModal({
             <div className="flex items-start justify-between gap-3 px-4 py-3">
               <span className="shrink-0 text-[#8E8E93]">{dict.dbInfoModal.typeLabel}</span>
               <span className="text-right font-medium text-[#1C1C1E]">
-                {isDedicatedFolder ? dict.dbInfoModal.typeFolder : dict.dbInfoModal.typeSheet}
+                {access.isDedicatedFolder ? dict.dbInfoModal.typeFolder : dict.dbInfoModal.typeSheet}
               </span>
             </div>
             <div className="flex items-start justify-between gap-3 px-4 py-3">
@@ -144,189 +339,26 @@ export function WorkspaceInfoModal({
             <div className="flex items-start justify-between gap-3 px-4 py-3">
               <span className="shrink-0 text-[#8E8E93]">{dict.dbInfoModal.sourceLabel}</span>
               <span className="text-right text-[#48484A]">
-                {isAutoDiscovered ? dict.dbInfoModal.sourceCloud : dict.dbInfoModal.sourceRecent}
+                {access.isCloudVerified ? dict.dbInfoModal.sourceCloud : dict.dbInfoModal.sourceRecent}
               </span>
             </div>
           </div>
         </section>
 
-        {/* 2. Exact Direct Links (Strictly Distinguishing App URL vs Drive Folder vs Google Sheet) */}
-        <section>
-          <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            {dict.dbInfoModal.secLinks}
-          </h3>
-          <div className="ios-card divide-y divide-black/[0.06] overflow-hidden">
-            {/* App Direct Link (#/open/<token>) */}
-            <div className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#007AFF]/10 text-[#007AFF]">
-                  <Link2 className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
-                    {dict.dbInfoModal.appLinkTitle}
-                  </div>
-                  <div className="truncate font-mono text-[11.5px] text-[#8E8E93]">{appUrl}</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyAppUrl()}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-[12px] font-semibold transition ${
-                  copiedAppUrl
-                    ? 'bg-[#34C759] text-white'
-                    : 'bg-[#007AFF]/10 text-[#007AFF] hover:bg-[#007AFF]/15'
-                }`}
-              >
-                {copiedAppUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copiedAppUrl ? dict.app.copied : dict.app.copy}</span>
-              </button>
-            </div>
+        <WorkspaceDirectLinksSection
+          appUrl={appUrl}
+          copiedAppUrl={copiedAppUrl}
+          onCopyAppUrl={() => void copyWithFeedback('copied', appUrl)}
+          folderUrl={driveUrls.folderUrl}
+          sheetUrl={driveUrls.sheetUrl}
+          imagesUrl={driveUrls.imagesUrl}
+          attachmentsUrl={driveUrls.attachmentsUrl}
+        />
 
-            {/* Google Drive Dedicated Folder Link (ONLY when truly a dedicated folder DB!) */}
-            {folderUrl && (
-              <a
-                href={folderUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FF9500]/12 text-[#FF9500]">
-                    <Folder className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
-                      {dict.dbInfoModal.driveFolderLinkTitle}
-                    </div>
-                    <div className="truncate text-[11.5px] text-[#8E8E93]">
-                      {dict.dbInfoModal.driveFolderLinkSub}
-                    </div>
-                  </div>
-                </div>
-                <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-              </a>
-            )}
-
-            {/* Google Sheets Spreadsheet Link */}
-            <a
-              href={sheetUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#34C759]/12 text-[#34C759]">
-                  <FileSpreadsheet className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-semibold text-[#1C1C1E]">
-                    {dict.dbInfoModal.sheetLinkTitle}
-                  </div>
-                  <div className="truncate text-[11.5px] text-[#8E8E93]">
-                    {dict.dbInfoModal.sheetLinkSub}
-                  </div>
-                </div>
-              </div>
-              <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-            </a>
-
-            {/* Subfolders (images/ & attachments/) when available */}
-            {imagesUrl && (
-              <a
-                href={imagesUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#5856D6]/12 text-[#5856D6]">
-                    <ImageIcon className="h-4 w-4" />
-                  </div>
-                  <span className="truncate text-[13.5px] font-medium text-[#1C1C1E]">
-                    {dict.dbInfoModal.imagesLinkTitle}
-                  </span>
-                </div>
-                <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-              </a>
-            )}
-
-            {attachmentsUrl && (
-              <a
-                href={attachmentsUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center justify-between gap-3 px-4 py-3 transition hover:bg-black/[0.02]"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#30B0C7]/12 text-[#30B0C7]">
-                    <Paperclip className="h-4 w-4" />
-                  </div>
-                  <span className="truncate text-[13.5px] font-medium text-[#1C1C1E]">
-                    {dict.dbInfoModal.attachmentsLinkTitle}
-                  </span>
-                </div>
-                <ExternalLink className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
-              </a>
-            )}
-          </div>
-        </section>
-
-        {/* 3. Account Permissions Matrix */}
-        <section>
-          <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            {dict.dbInfoModal.secCapabilities}
-          </h3>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {capabilities.map((cap) => (
-              <div
-                key={cap.label}
-                className="flex items-center justify-between rounded-xl bg-white px-3 py-2.5 text-[12.5px] ring-1 ring-black/[0.06]"
-              >
-                <span className="text-[#3A3A3C]">{cap.label}</span>
-                <span
-                  className={`inline-flex items-center font-bold ${
-                    cap.allowed ? 'text-[#34C759]' : 'text-[#C7C7CC]'
-                  }`}
-                >
-                  {cap.allowed ? (
-                    <Check className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
-                  ) : (
-                    '—'
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 4. Data Counts (shown when this workspace is currently open) */}
-        {isActive && snapshot && (
-          <section>
-            <h3 className="mb-1.5 px-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-              {dict.dbInfoModal.secStats}
-            </h3>
-            <div className="grid grid-cols-5 gap-1.5 text-center">
-              {[
-                { label: dict.dbInfoModal.statOrders, value: snapshot.orders.length },
-                { label: dict.dbInfoModal.statItems, value: snapshot.items.length },
-                { label: dict.dbInfoModal.statShipments, value: snapshot.shipments.length },
-                { label: dict.dbInfoModal.statReturns, value: snapshot.returns.length },
-                { label: dict.dbInfoModal.statAttachments, value: snapshot.attachments.length },
-              ].map((stat) => (
-                <div
-                  key={stat.label}
-                  className="rounded-xl bg-white px-2 py-2.5 ring-1 ring-black/[0.06]"
-                >
-                  <div className="text-[15px] font-bold tabular-nums text-[#1C1C1E]">
-                    {stat.value}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#8E8E93]">{stat.label}</div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        <WorkspaceCapabilitiesAndStats
+          capabilities={capabilities}
+          activeSnapshot={isActive ? snapshot : null}
+        />
       </div>
     </SheetModal>
   );

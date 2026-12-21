@@ -268,6 +268,63 @@ function createDetailEntityResolvers(
   return { getCanonicalShipmentCarrier, getCanonicalReturnCarrier, getOriginShipmentTag };
 }
 
+function useOrderDetailUiState(selectedOrderId: string | null) {
+  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
+  const [keptExpanded, setKeptExpanded] = useState(true);
+  const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
+  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedItemIds([]);
+    setConfirmDeleteOrder(false);
+    setExpandedDeliveredIds({});
+  }, [selectedOrderId]);
+
+  const toggleSelectItem = (id: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleDeliveredExpand = (shipmentId: string) => {
+    setExpandedDeliveredIds((prev) => ({ ...prev, [shipmentId]: !prev[shipmentId] }));
+  };
+
+  return {
+    viewMode,
+    setViewMode,
+    selectedItemIds,
+    setSelectedItemIds,
+    confirmDeleteOrder,
+    setConfirmDeleteOrder,
+    keptExpanded,
+    setKeptExpanded,
+    expandedDeliveredIds,
+    setExpandedDeliveredIds,
+    highlightedKey,
+    setHighlightedKey,
+    toggleSelectItem,
+    toggleDeliveredExpand,
+  };
+}
+
+async function copyOrderNumberSafely(
+  order: OrderRecord,
+  markCopied: (key: 'copied') => void,
+): Promise<void> {
+  if (!order.order_number) return;
+  const targetOrderId = order.order_id;
+  try {
+    await navigator.clipboard.writeText(order.order_number);
+    if (useAppStore.getState().selectedOrderId !== targetOrderId) return;
+    markCopied('copied');
+  } catch {
+    // ignore
+  }
+}
+
 export function useOrderDetailSheet(nowMs?: number) {
   const { locale, dict, fmt } = useI18n();
   const {
@@ -287,16 +344,10 @@ export function useOrderDetailSheet(nowMs?: number) {
     deleteReturn,
   } = useAppStore();
 
-  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
-  const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
-  const [keptExpanded, setKeptExpanded] = useState(true);
-  const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const ui = useOrderDetailUiState(selectedOrderId);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { copiedKey, markCopied } = useCopyFeedback(1500, selectedOrderId);
   const copiedOrderNo = copiedKey === 'copied';
-
   const modals = useOrderDetailSheetModals(selectedOrderId);
 
   const data = useMemo(
@@ -321,12 +372,6 @@ export function useOrderDetailSheet(nowMs?: number) {
     ],
   );
 
-  useEffect(() => {
-    setSelectedItemIds([]);
-    setConfirmDeleteOrder(false);
-    setExpandedDeliveredIds({});
-  }, [selectedOrderId]);
-
   const lifecycleGroups = useMemo(
     () => (data ? deriveOrderDetailLifecycle(data.items, data.shipments, data.returns) : null),
     [data],
@@ -337,9 +382,9 @@ export function useOrderDetailSheet(nowMs?: number) {
     orderFocusTarget,
     lifecycleGroups,
     scrollContainerRef,
-    setViewMode,
-    setExpandedDeliveredIds,
-    setHighlightedKey,
+    setViewMode: ui.setViewMode,
+    setExpandedDeliveredIds: ui.setExpandedDeliveredIds,
+    setHighlightedKey: ui.setHighlightedKey,
     clearOrderFocusTarget,
   });
 
@@ -387,17 +432,8 @@ export function useOrderDetailSheet(nowMs?: number) {
     data,
     lifecycleGroups,
     slots: buildOrderDetailZoneSlots(dict.detail, summary, lifecycleGroups, returns),
-    viewMode,
-    setViewMode,
+    ...ui,
     copiedOrderNo,
-    selectedItemIds,
-    setSelectedItemIds,
-    confirmDeleteOrder,
-    setConfirmDeleteOrder,
-    keptExpanded,
-    setKeptExpanded,
-    expandedDeliveredIds,
-    highlightedKey,
     scrollContainerRef,
     ...modals,
     ...resolvers,
@@ -413,29 +449,11 @@ export function useOrderDetailSheet(nowMs?: number) {
     openAttachmentUpload,
     triggerReturnNextAction,
     handleClose: () => {
-      setSelectedItemIds([]);
-      setConfirmDeleteOrder(false);
+      ui.setSelectedItemIds([]);
+      ui.setConfirmDeleteOrder(false);
       setSelectedOrderId(null);
     },
-    toggleSelectItem: (id: string) => {
-      setSelectedItemIds((prev) =>
-        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-      );
-    },
-    toggleDeliveredExpand: (shipmentId: string) => {
-      setExpandedDeliveredIds((prev) => ({ ...prev, [shipmentId]: !prev[shipmentId] }));
-    },
-    copyOrderNo: async () => {
-      if (!order.order_number) return;
-      const targetOrderId = order.order_id;
-      try {
-        await navigator.clipboard.writeText(order.order_number);
-        if (useAppStore.getState().selectedOrderId !== targetOrderId) return;
-        markCopied('copied');
-      } catch {
-        // ignore
-      }
-    },
+    copyOrderNo: () => copyOrderNumberSafely(order, markCopied),
     deleteOrder,
     setItemsDecision,
     deleteItems,
