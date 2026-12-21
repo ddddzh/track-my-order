@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
@@ -87,6 +87,7 @@ export function SheetModal({
   children,
 }: SheetModalProps) {
   const { dict } = useI18n();
+  const titleId = useId();
   const handleDismiss = () => {
     if (dismissDisabled) return;
     onClose();
@@ -111,6 +112,9 @@ export function SheetModal({
       />
 
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className={`animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden bg-[#F2F2F7] shadow-2xl ${
           isDrawer
             ? 'h-[94dvh] rounded-t-[24px] sm:h-full sm:max-w-2xl sm:rounded-none sm:rounded-l-[22px] lg:max-w-[780px] xl:max-w-[840px]'
@@ -123,7 +127,10 @@ export function SheetModal({
 
         <div className="ios-glass flex shrink-0 items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3 sm:px-5">
           <div className="min-w-0">
-            <h2 className="truncate text-[17px] font-semibold tracking-tight text-[#1C1C1E]">
+            <h2
+              id={titleId}
+              className="truncate text-[17px] font-semibold tracking-tight text-[#1C1C1E]"
+            >
               {title}
             </h2>
             {subtitle && (

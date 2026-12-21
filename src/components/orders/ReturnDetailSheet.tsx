@@ -3,14 +3,20 @@ import { ArrowRight, CreditCard, Mail, Pencil, Store, Trash2 } from 'lucide-reac
 import type { CanonicalAttachmentTag, ItemRecord } from '../../types/domain';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
+import {
+  buildEntityMap,
+  resolveOrderMerchant,
+  resolveOrderPaymentCard,
+  resolveReturnCarrier,
+} from '../../lib/google/schema';
 import { resolveItemImageUrl } from '../../lib/itemImage';
-import { getOrderDisplayTitle } from '../../lib/orderTitle';
 import { isReturnSettled } from '../../lib/statusEngine';
 import { getReturnNextAction } from '../../lib/statusTransitions';
 import { getDefaultTagForReturnForm } from '../../lib/attachmentTags';
 import { RETURN_STAGE_THEMES, ZONE_RAILS } from '../../lib/stageStyles';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { buildCanonicalOrderTitle } from '../views/OrdersView';
 import { SheetModal } from '../ui/SheetModal';
 import { ItemThumbnail } from '../ui/ItemThumbnail';
 import { OrderTitleText } from '../ui/OrderTitleText';
@@ -73,22 +79,19 @@ export function ReturnDetailSheet() {
     const returnItems = orderItems.filter((i) => i.return_id === ret.return_id);
     const orderShipments = snapshot.shipments.filter((s) => s.order_id === order.order_id);
     const orderReturns = snapshot.returns.filter((r) => r.order_id === order.order_id);
+    const isReturnScoped = (a: { order_id: string; target_type: string; target_id: string }) =>
+      a.order_id === order.order_id && a.target_type === 'return' && a.target_id === ret.return_id;
     const returnAttachments = [
-      ...snapshot.attachments.filter(
-        (a) =>
-          a.order_id === order.order_id &&
-          a.target_type === 'return' &&
-          a.target_id === ret.return_id,
-      ),
-      ...(pendingAttachmentRecords ?? []).filter(
-        (a) =>
-          a.order_id === order.order_id &&
-          a.target_type === 'return' &&
-          a.target_id === ret.return_id,
-      ),
+      ...snapshot.attachments.filter(isReturnScoped),
+      ...(pendingAttachmentRecords ?? []).filter(isReturnScoped),
     ];
+    const entityMap = buildEntityMap(snapshot.entities ?? []);
+    const merchantGroup = resolveOrderMerchant(order, entityMap, dict.app.unknownMerchant);
+    const cardDisplayName = resolveOrderPaymentCard(order, entityMap, dict.app.unknownCard).displayName;
+    const resolvedCarrier = resolveReturnCarrier(ret, entityMap);
+    const carrierDisplayName = resolvedCarrier.groupKey !== 'unknown' ? resolvedCarrier.displayName : ret.carrier;
     const seq = orderReturns.findIndex((r) => r.return_id === ret.return_id) + 1;
-    const orderTitle = getOrderDisplayTitle(order, orderItems);
+    const orderTitle = buildCanonicalOrderTitle(order, orderItems, merchantGroup);
     return {
       ret,
       order,
@@ -97,10 +100,12 @@ export function ReturnDetailSheet() {
       orderShipments,
       orderReturns,
       returnAttachments,
+      cardDisplayName,
+      carrierDisplayName,
       seq: seq > 0 ? seq : 1,
       orderTitle,
     };
-  }, [snapshot, pendingAttachmentRecords, activeReturnId]);
+  }, [snapshot, pendingAttachmentRecords, activeReturnId, dict.app.unknownMerchant, dict.app.unknownCard]);
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
@@ -112,6 +117,8 @@ export function ReturnDetailSheet() {
     orderShipments,
     orderReturns,
     returnAttachments,
+    cardDisplayName,
+    carrierDisplayName,
     seq,
     orderTitle,
   } = data;
@@ -124,13 +131,7 @@ export function ReturnDetailSheet() {
   const quickUploadTags: CanonicalAttachmentTag[] =
     ret.return_method === 'in_store'
       ? ['return_qr', 'return_store_receipt', 'bank_refund']
-      : [
-          'return_qr',
-          'return_carrier_receipt',
-          'return_delivery_proof',
-          'return_completed',
-          'bank_refund',
-        ];
+      : ['return_qr', 'return_carrier_receipt', 'return_delivery_proof', 'return_completed', 'bank_refund'];
   const canEdit = activeWorkspace.canEdit;
   const d = dict.detail;
   const theme = RETURN_STAGE_THEMES[ret.status];
@@ -251,7 +252,7 @@ export function ReturnDetailSheet() {
 
               <div className="flex items-center gap-1.5 text-[12px] text-[#6E6E73]">
                 <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#8E8E93]" />
-                <span>{order.card || dict.app.unknownCard}</span>
+                <span>{cardDisplayName}</span>
                 {totalUnits > 0 && (
                   <span>· {fmt(dict.inbox.itemsCount, { count: totalUnits })}</span>
                 )}
@@ -259,7 +260,7 @@ export function ReturnDetailSheet() {
 
               {ret.return_method === 'mail' && (ret.tracking_number || ret.tracking_url) && (
                 <TrackingLinkWithCopy
-                  carrier={ret.carrier}
+                  carrier={carrierDisplayName}
                   trackingNumber={ret.tracking_number}
                   trackingUrl={ret.tracking_url}
                   linkColor={ZONE_RAILS.returns.accent}

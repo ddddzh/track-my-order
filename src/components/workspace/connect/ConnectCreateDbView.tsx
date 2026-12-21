@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronDown,
@@ -12,8 +12,8 @@ import {
   DEFAULT_APPLICATIONS_FOLDER_NAME,
   DEFAULT_DB_FOLDER_NAME,
 } from '../../../lib/google/config';
-import { pickDriveFolder } from '../../../lib/google/picker';
 import { useI18n } from '../../../i18n';
+import { useAppStore } from '../../../store/useAppStore';
 import { FolderStructurePreview } from '../FolderStructurePreview';
 import {
   ConnectGuidedCreateCard,
@@ -278,8 +278,17 @@ export function ConnectCreateDbView({
   onOpenViaPicker,
 }: ConnectCreateDbViewProps) {
   const { dict } = useI18n();
+  const pickCustomParentFolder = useAppStore((s) => s.pickCustomParentFolder);
   const [pickingCustomParent, setPickingCustomParent] = useState(false);
   const [customParentError, setCustomParentError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const effectiveFolderName = folderDbName.trim() || DEFAULT_DB_FOLDER_NAME;
   const appsFolderDisplayName = applicationsFolder?.name || DEFAULT_APPLICATIONS_FOLDER_NAME;
@@ -294,14 +303,18 @@ export function ConnectCreateDbView({
     setCustomParentError(null);
     setPickingCustomParent(true);
     try {
-      const picked = await pickDriveFolder();
-      if (picked) {
-        setCustomParent({ id: picked.id, name: picked.name });
+      const picked = await pickCustomParentFolder();
+      if (picked && mountedRef.current) {
+        setCustomParent(picked);
       }
     } catch (err) {
-      setCustomParentError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) {
+        setCustomParentError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setPickingCustomParent(false);
+      if (mountedRef.current) {
+        setPickingCustomParent(false);
+      }
     }
   };
 

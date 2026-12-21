@@ -25,6 +25,7 @@ const HAIRLINE_CARD_SHADOW =
 
 interface ShipmentDetailParcelCardProps {
   shipment: ShipmentRecord;
+  carrierName?: string;
   seq: number;
   parcelItems: readonly ItemRecord[];
   allItems: readonly ItemRecord[];
@@ -41,6 +42,7 @@ interface ShipmentDetailParcelCardProps {
 
 export function ShipmentDetailParcelCard({
   shipment,
+  carrierName,
   seq,
   parcelItems,
   allItems,
@@ -111,7 +113,7 @@ export function ShipmentDetailParcelCard({
         </div>
 
         <TrackingLinkWithCopy
-          carrier={shipment.carrier}
+          carrier={carrierName ?? shipment.carrier}
           trackingNumber={shipment.tracking_number}
           trackingUrl={shipment.tracking_url}
           linkColor={ZONE_RAILS.fulfillment.accent}

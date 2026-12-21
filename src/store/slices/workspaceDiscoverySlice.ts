@@ -23,6 +23,7 @@ import {
   listPendingAttachments,
   loadWorkspaceCacheBundle,
   normalizeCacheAccountEmail,
+  readFrame0HydrationCandidate,
   type WorkspaceSyncMeta,
 } from '../../lib/snapshotCache';
 import { countUnsyncedChanges } from '../../lib/syncMerge';
@@ -31,6 +32,7 @@ import {
   buildWorkspaceHash,
   buildWorkspaceLinkParams,
   getWorkspaceDisplayName,
+  parseWorkspaceLinkFromLocation,
   saveLastWorkspaceLink,
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
@@ -157,6 +159,8 @@ export function createWorkspaceDiscoverySlice(
   | 'refreshDiscoveredWorkspaces'
   | 'refreshApplicationsFolder'
   | 'bindExistingApplicationsFolder'
+  | 'pickCustomParentFolder'
+  | 'handleLocationHashChange'
   | 'createWorkspace'
   | 'openWorkspaceViaPicker'
   | 'openGoogleWorkspaceByLink'
@@ -247,6 +251,47 @@ export function createWorkspaceDiscoverySlice(
           set({ busyMessage: null });
         }
       }
+    },
+
+    pickCustomParentFolder: async () => {
+      const startEpoch = storeRuntime.syncEpoch;
+      const picked = await pickDriveFolder();
+      if (!picked || storeRuntime.syncEpoch !== startEpoch) return null;
+      return { id: picked.id, name: picked.name };
+    },
+
+    handleLocationHashChange: () => {
+      if (typeof window === 'undefined') return;
+      const hash = window.location.hash;
+      if (hash.includes('access_token=') || (!hash.startsWith('#/') && hash.includes('error='))) {
+        return;
+      }
+      const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
+      if (!link) return;
+      const state = get();
+      if (state.activeWorkspace?.id === link.sheetId) return;
+      syncDynamicWebAppManifest(link, link.name);
+      if (!state.isAuthenticated) {
+        set({ pendingLink: link });
+        return;
+      }
+      const email = state.userProfile?.email || state.rememberedAccount?.email;
+      const hasCachedTarget = Boolean(
+        readFrame0HydrationCandidate({
+          expectedAccountEmail: email,
+          targetSheetId: link.sheetId,
+          staySignedIn: state.staySignedIn,
+        }),
+      );
+      if ((!state.sessionExpired && !state.missingDriveScope) || hasCachedTarget) {
+        void state.openGoogleWorkspaceByLink(link);
+        return;
+      }
+      if (state.activeWorkspace) {
+        state.closeWorkspace();
+      }
+      set({ pendingLink: link });
+      syncDynamicWebAppManifest(link, link.name);
     },
 
     createWorkspace: async (options) => {

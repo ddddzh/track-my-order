@@ -14,6 +14,7 @@ import {
   resolveReturnDropoffCodeTag,
 } from '../../lib/attachmentTags';
 import { formatShipmentDisplayTitle } from '../../lib/stageStyles';
+import { resolveOrderMerchant } from '../../lib/google/schema';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -55,7 +56,12 @@ export function AttachmentUploadSheet({
   initialTargetId,
 }: AttachmentUploadSheetProps) {
   const { locale, dict, fmt } = useI18n();
-  const { busyMessage, uploadAttachments } = useAppStore();
+  const { entities, busyMessage, uploadAttachments } = useAppStore();
+  const merchantDisplayName = resolveOrderMerchant(
+    order,
+    entities,
+    dict.app.unknownMerchant,
+  ).displayName;
 
   const [selectedTag, setSelectedTag] = useState<CanonicalAttachmentTag>(initialTag);
   const [targetType, setTargetType] = useState<AttachmentTargetType>(initialTargetType ?? 'order');
@@ -248,7 +254,7 @@ export function AttachmentUploadSheet({
                 className="mt-1 w-full bg-transparent text-[14px] text-[#1C1C1E] focus:outline-none"
               >
                 <option value={`order:${order.order_id}`}>
-                  {a.scopeOrder} · {order.merchant}
+                  {a.scopeOrder} · {merchantDisplayName}
                   {order.order_number ? ` (${order.order_number})` : ''}
                 </option>
                 {shipments.map((s, idx) => (

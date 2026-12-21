@@ -11,6 +11,7 @@ import {
   isStaySignedInEnabled,
   setStaySignedInEnabled,
   signOutGoogle,
+  subscribeAuthStorageChanges,
   syncCachedSessionFromStorage,
 } from '../../lib/google/auth';
 import { getSavedApplicationsFolder } from '../../lib/google/config';
@@ -312,6 +313,7 @@ export function createAuthCrossTabSlice(
   | 'setStaySignedIn'
   | 'checkSessionStatus'
   | 'syncAuthFromOtherTab'
+  | 'subscribeCrossTabAuthEvents'
   | 'applyCrossTabCacheUpdate'
   | 'applyCrossTabCacheCleared'
   | 'signOut'
@@ -372,6 +374,12 @@ export function createAuthCrossTabSlice(
     checkSessionStatus: () => executeCheckSessionStatus(set, get),
 
     syncAuthFromOtherTab: (event) => executeSyncAuthFromOtherTab(set, get, event),
+
+    subscribeCrossTabAuthEvents: () =>
+      subscribeAuthStorageChanges({
+        onSessionRefreshed: (token) => get().syncAuthFromOtherTab({ kind: 'refreshed', token }),
+        onSignedOut: () => get().syncAuthFromOtherTab({ kind: 'signed_out' }),
+      }),
 
     applyCrossTabCacheUpdate: async (accountEmail, workspaceId, incomingRevision) => {
       const state = get();

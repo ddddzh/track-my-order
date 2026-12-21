@@ -20,17 +20,14 @@ import {
 function resolveArchivedHintText(
   archivedName: string | undefined,
   isCurrentlyLinkedArchived: boolean,
-  locale: string,
+  keepLinkTemplate: string,
+  reuseExistingTemplate: string,
+  fmt: (template: string, vars?: Record<string, string | number>) => string,
 ): string {
   if (!archivedName) return '';
-  if (isCurrentlyLinkedArchived) {
-    return locale === 'zh-CN'
-      ? `「${archivedName}」已归档 — 保存将保留当前关联（可在设置中恢复至活跃列表）。`
-      : `"${archivedName}" is archived — saving keeps this link (restore in Settings to show in active lists).`;
-  }
-  return locale === 'zh-CN'
-    ? `「${archivedName}」已归档 — 保存将关联至该归档项且不会重复新建（可在设置中恢复至活跃列表）。`
-    : `"${archivedName}" is archived — saving links to the existing archived record without creating a duplicate (restore in Settings to show in active lists).`;
+  return fmt(isCurrentlyLinkedArchived ? keepLinkTemplate : reuseExistingTemplate, {
+    name: archivedName,
+  });
 }
 
 interface UseMetadataComboboxControllerParams {
@@ -60,7 +57,7 @@ export function useMetadataComboboxController({
   readOnly,
   defaultOpen,
 }: UseMetadataComboboxControllerParams) {
-  const { locale, dict, fmt } = useI18n();
+  const { dict, fmt } = useI18n();
   const snapshot = useAppStore((s) => s.snapshot);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
 
@@ -122,8 +119,8 @@ export function useMetadataComboboxController({
         : dict.entities.combobox.selectOnlyPlaceholder,
       { type: typeSingular },
     );
-  const frequentPrefix = locale === 'zh-CN' ? '常用：' : 'Frequent:';
-  const savedWithFormHint = locale === 'zh-CN' ? '随单保存' : 'Saved with form';
+  const frequentPrefix = dict.entities.combobox.frequentPrefix;
+  const savedWithFormHint = dict.entities.combobox.savedWithFormHint;
   const totalOptions = state.filteredCandidates.length + (state.canStageCreate ? 1 : 0);
 
   const restoreBoundDisplayIfSelectOnly = () => {
@@ -336,7 +333,9 @@ export function useMetadataComboboxController({
   const archivedHintText = resolveArchivedHintText(
     state.exactArchivedMatch?.name,
     isCurrentlyLinkedArchived,
-    locale,
+    dict.entities.combobox.archivedKeepLinkHint,
+    dict.entities.combobox.archivedReuseExistingHint,
+    fmt,
   );
 
   return {

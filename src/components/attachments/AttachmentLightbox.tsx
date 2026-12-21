@@ -172,6 +172,7 @@ export function AttachmentLightbox({
 
   return (
     <div
+      role="dialog" aria-modal="true" aria-label={attachment.file_name}
       data-testid="attachment-lightbox"
       className="fixed inset-0 z-[80] flex flex-col bg-black/85 backdrop-blur-md"
       onClick={guardedClose}

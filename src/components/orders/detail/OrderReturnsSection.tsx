@@ -65,6 +65,7 @@ function UnfiledReturnsCard({
             actionLabel={d.createReturnRecord}
             actionBg={RETURN_STAGE_THEMES.pending.pillBg}
             actionColor={RETURN_STAGE_THEMES.pending.pillText}
+            disabled={busy}
             onAction={() => onCreateReturnForUnfiled(unfiledReturnItems.map((i) => i.item_id))}
           />
         )}
@@ -197,16 +198,18 @@ function ReturnGroupCard({
               <div className="hairline-box inline-flex shrink-0 items-center overflow-hidden rounded-[7px] bg-transparent divide-x divide-black/[0.13]">
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => onEditReturn(ret)}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-black/[0.05] hover:text-[#1C1C1E] disabled:opacity-45"
                   title={d.editReturnTooltip}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => onDeleteReturn(ret.return_id)}
-                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30]"
+                  className="px-1.5 py-1 text-[#6E6E73] transition hover:bg-[#FF3B30]/10 hover:text-[#FF3B30] disabled:opacity-45"
                   title={d.deleteReturnTooltip}
                 >
                   <Trash2 className="h-3.5 w-3.5" />

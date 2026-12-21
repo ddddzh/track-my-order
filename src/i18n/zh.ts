@@ -1244,7 +1244,13 @@ export const zh: TranslationDict = {
       selectOnlyPlaceholder: '搜索{type}...',
       createOption: '+ 新建「{name}」',
       stagedNewBadge: '待新建',
+      frequentPrefix: '常用：',
+      savedWithFormHint: '随单保存',
       archivedMatchNote: '「{name}」已归档，可在设置中恢复后使用。',
+      archivedKeepLinkHint:
+        '「{name}」已归档 — 保存将保留当前关联（可在设置中恢复至活跃列表）。',
+      archivedReuseExistingHint:
+        '「{name}」已归档 — 保存将关联至该归档项且不会重复新建（可在设置中恢复至活跃列表）。',
       noMatches: '无匹配的{category}',
       readOnlyLocked: '已锁定（只读）',
       clearSelection: '清空',

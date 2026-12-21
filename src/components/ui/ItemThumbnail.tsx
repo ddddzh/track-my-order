@@ -9,6 +9,8 @@ import {
   retainThumbnailMemoryKey,
   subscribeMediaAuthEpoch,
 } from '../../lib/thumbnailCache';
+import { useI18n } from '../../i18n';
+import { useModalStackRegistration } from './SheetModal';
 
 interface ItemThumbnailProps {
   imageUrl: string;
@@ -23,10 +25,13 @@ export function ItemThumbnail({
   size = 'md',
   previewable = true,
 }: ItemThumbnailProps) {
+  const { dict } = useI18n();
   const [resolvedSrc, setResolvedSrc] = useState<string>('');
   const [failed, setFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [authEpoch, setAuthEpoch] = useState<number>(() => getMediaAuthEpoch());
+
+  useModalStackRegistration(lightboxOpen, () => setLightboxOpen(false));
 
   useEffect(() => {
     return subscribeMediaAuthEpoch((nextEpoch) => {
@@ -113,13 +118,16 @@ export function ItemThumbnail({
 
       {lightboxOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={alt || dict.app.name}
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           onClick={() => setLightboxOpen(false)}
         >
           <button
             type="button"
             onClick={() => setLightboxOpen(false)}
-            aria-label="Close preview"
+            aria-label={dict.app.close}
             className="fixed right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur"
           >
             <X className="h-5 w-5" />

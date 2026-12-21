@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, CreditCard } from 'lucide-react';
 import type { OrderRecord, ReturnRecord } from '../../types/domain';
+import {
+  resolveOrderMerchant,
+  resolveOrderPaymentCard,
+} from '../../lib/google/schema';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -29,6 +33,7 @@ export function RefundConfirmSheet({
 }: RefundConfirmSheetProps) {
   const { dict, fmt } = useI18n();
   const {
+    entities,
     busyMessage,
     updateReturnStatus,
     uploadAttachments,
@@ -55,6 +60,8 @@ export function RefundConfirmSheet({
   if (!order || !ret) return null;
   const f = dict.forms.refundConfirm;
   const { drafts, hasCompressingDrafts } = staged;
+  const resolvedMerchant = resolveOrderMerchant(order, entities, dict.app.unknownMerchant);
+  const resolvedCard = resolveOrderPaymentCard(order, entities, dict.app.unknownCard);
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +107,7 @@ export function RefundConfirmSheet({
       onClose={guardedClose}
       dismissDisabled={modalGuard.submitting}
       title={f.title}
-      subtitle={orderTitle || `${order.merchant} · ${order.order_number}`}
+      subtitle={orderTitle || `${resolvedMerchant.displayName} · ${order.order_number}`}
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -131,7 +138,7 @@ export function RefundConfirmSheet({
         <div className="flex items-center gap-2.5 rounded-2xl bg-[#5856D6]/10 px-4 py-3 text-[13px] text-[#5856D6]">
           <CreditCard className="h-4 w-4 shrink-0" />
           <span>
-            {f.targetCard} <strong>{order.card || dict.app.unknownCard}</strong>
+            {f.targetCard} <strong>{resolvedCard.displayName}</strong>
           </span>
         </div>
 

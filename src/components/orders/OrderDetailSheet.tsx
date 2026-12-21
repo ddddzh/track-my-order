@@ -300,6 +300,7 @@ export function OrderDetailSheet({ nowMs }: OrderDetailSheetProps) {
           {canEdit && (
             <OrderDeleteSection
               confirmDeleteOrder={confirmDeleteOrder}
+              busy={busy}
               onRequestConfirm={() => setConfirmDeleteOrder(true)}
               onCancelConfirm={() => setConfirmDeleteOrder(false)}
               onConfirmDelete={() => deleteOrder(order.order_id)}

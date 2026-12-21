@@ -6,14 +6,7 @@ import {
   getShareTargetPlan,
   type WorkspaceLinkParams,
 } from '../../../lib/workspaceUrl';
-import {
-  grantWorkspaceAccessBatch,
-  isInheritedWorkspacePermissionError,
-  listWorkspacePermissions,
-  revokeWorkspaceMemberAccess,
-  updateWorkspaceMemberRole,
-  type DrivePermission,
-} from '../../../services/workspaceShareService';
+import type { DrivePermission } from '../../../services/workspaceShareService';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import { copyTextSafely } from '../copyTextSafely';
@@ -50,7 +43,11 @@ export function useShareWorkspaceController() {
     snapshot,
     userProfile,
     closeShareModal,
-    markWorkspaceShared,
+    listSharePermissions,
+    grantWorkspaceShareAccess,
+    updateWorkspaceShareRole,
+    removeWorkspaceShareAccess,
+    isInheritedSharePermissionError,
   } = useAppStore();
 
   const targetWs = shareTargetWorkspace ?? activeWorkspace;
@@ -104,6 +101,7 @@ export function useShareWorkspaceController() {
 
   const [copiedKey, setCopiedKey] = useState<'link' | 'message' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const shareSessionEpochRef = useRef(0);
 
   const canSystemShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -120,6 +118,7 @@ export function useShareWorkspaceController() {
 
   useEffect(() => {
     return () => {
+      shareSessionEpochRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -127,6 +126,9 @@ export function useShareWorkspaceController() {
   }, []);
 
   useEffect(() => {
+    shareSessionEpochRef.current += 1;
+    setSubmittingInvite(false);
+    setBusyPermissionId(null);
     if (!isOpen || !shareTargetId) return;
     setEmailInput('');
     setRole('writer');
@@ -147,19 +149,24 @@ export function useShareWorkspaceController() {
 
   const fetchPermissions = useCallback(async () => {
     if (!shareTargetId || !canManageSharing) return;
+    const reqEpoch = shareSessionEpochRef.current;
     setLoadingPermissions(true);
     setPermissionsUnavailable(false);
     setMemberActionError(null);
     try {
-      const list = await listWorkspacePermissions(shareTargetId);
+      const list = await listSharePermissions(shareTargetId);
+      if (shareSessionEpochRef.current !== reqEpoch || !list) return;
       setPermissions(list);
     } catch {
+      if (shareSessionEpochRef.current !== reqEpoch) return;
       setPermissions([]);
       setPermissionsUnavailable(true);
     } finally {
-      setLoadingPermissions(false);
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setLoadingPermissions(false);
+      }
     }
-  }, [shareTargetId, canManageSharing]);
+  }, [shareTargetId, canManageSharing, listSharePermissions]);
 
   useEffect(() => {
     if (!isOpen || !shareTargetId || !canManageSharing) {
@@ -172,9 +179,9 @@ export function useShareWorkspaceController() {
     setPermissionsUnavailable(false);
     setMemberActionError(null);
 
-    listWorkspacePermissions(shareTargetId)
+    listSharePermissions(shareTargetId)
       .then((list) => {
-        if (cancelled) return;
+        if (cancelled || !list) return;
         setPermissions(list);
       })
       .catch(() => {
@@ -191,7 +198,7 @@ export function useShareWorkspaceController() {
     return () => {
       cancelled = true;
     };
-  }, [isOpen, shareTargetId, canManageSharing]);
+  }, [isOpen, shareTargetId, canManageSharing, listSharePermissions]);
 
   const parsedEmailResult = useMemo(() => parseEmailList(emailInput), [emailInput]);
 
@@ -234,54 +241,58 @@ export function useShareWorkspaceController() {
     }
     if (parsedEmailResult.valid.length === 0) return;
 
+    const reqEpoch = shareSessionEpochRef.current;
     setSubmittingInvite(true);
     setInviteSuccess(null);
     setInviteError(null);
 
-    const expectedParentFolderId =
-      targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-    const {
-      succeeded,
-      failedEmails,
-      errorMessages,
-      companionFailedEmails,
-    } = await grantWorkspaceAccessBatch({
-      sharePlan,
-      emails: parsedEmailResult.valid,
-      role,
-      sendNotificationEmail,
-      emailMessage: inviteMessage,
-      expectedParentFolderId,
-    });
-    const companionWarnings = companionFailedEmails.map((email) =>
-      fmt(dict.shareModal.companionSyncWarnGrant, { email }),
-    );
+    try {
+      const expectedParentFolderId =
+        targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
+      const grantRes = await grantWorkspaceShareAccess({
+        workspaceId: targetWs.id,
+        sharePlan,
+        emails: parsedEmailResult.valid,
+        role,
+        sendNotificationEmail,
+        emailMessage: inviteMessage,
+        expectedParentFolderId,
+      });
+      if (!grantRes || shareSessionEpochRef.current !== reqEpoch) return;
 
-    if (succeeded.length > 0) {
-      markWorkspaceShared(targetWs.id);
-      const roleLabel =
-        role === 'writer' ? dict.shareModal.roleWriter : dict.shareModal.roleReader;
-      setInviteSuccess(
-        fmt(dict.shareModal.inviteSuccess, {
-          role: roleLabel,
-          email: succeeded.join(', '),
-        }),
+      const { succeeded, failedEmails, errorMessages, companionFailedEmails } = grantRes;
+      const companionWarnings = companionFailedEmails.map((email) =>
+        fmt(dict.shareModal.companionSyncWarnGrant, { email }),
       );
-      setEmailInput(failedEmails.join(', '));
-      await fetchPermissions();
-    }
 
-    const combinedWarnings = [...errorMessages, ...companionWarnings];
-    if (combinedWarnings.length > 0) {
-      setInviteError(combinedWarnings.join(' · '));
-    }
+      if (succeeded.length > 0) {
+        const roleLabel =
+          role === 'writer' ? dict.shareModal.roleWriter : dict.shareModal.roleReader;
+        setInviteSuccess(
+          fmt(dict.shareModal.inviteSuccess, {
+            role: roleLabel,
+            email: succeeded.join(', '),
+          }),
+        );
+        setEmailInput(failedEmails.join(', '));
+        await fetchPermissions();
+        if (shareSessionEpochRef.current !== reqEpoch) return;
+      }
 
-    setSubmittingInvite(false);
+      const combinedWarnings = [...errorMessages, ...companionWarnings];
+      if (combinedWarnings.length > 0) {
+        setInviteError(combinedWarnings.join(' · '));
+      }
+    } finally {
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setSubmittingInvite(false);
+      }
+    }
   };
 
   const formatMemberActionError = (err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err);
-    if (isInheritedWorkspacePermissionError(err)) {
+    if (isInheritedSharePermissionError(err)) {
       return `${dict.shareModal.inheritedActionError} (${raw})`;
     }
     return raw;
@@ -291,53 +302,65 @@ export function useShareWorkspaceController() {
     if (!targetWs || !sharePlan || !shareTargetId || busyPermissionId || perm.role === nextRole) {
       return;
     }
+    const reqEpoch = shareSessionEpochRef.current;
     setBusyPermissionId(perm.id);
     setMemberActionError(null);
     try {
       const expectedParentFolderId =
         targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-      const { updatedPermission, companionSyncFailed } = await updateWorkspaceMemberRole({
+      const res = await updateWorkspaceShareRole({
         sharePlan,
         permissionId: perm.id,
         emailAddress: perm.emailAddress,
         nextRole,
         expectedParentFolderId,
       });
+      if (!res || shareSessionEpochRef.current !== reqEpoch) return;
       setPermissions((prev) =>
-        prev.map((item) => (item.id === perm.id ? { ...item, ...updatedPermission } : item)),
+        prev.map((item) => (item.id === perm.id ? { ...item, ...res.updatedPermission } : item)),
       );
-      if (companionSyncFailed) {
+      if (res.companionSyncFailed) {
         setMemberActionError(dict.shareModal.companionSyncWarnMutate);
       }
     } catch (err) {
-      setMemberActionError(formatMemberActionError(err));
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setMemberActionError(formatMemberActionError(err));
+      }
     } finally {
-      setBusyPermissionId(null);
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setBusyPermissionId(null);
+      }
     }
   };
 
   const handleRemovePermission = async (perm: DrivePermission) => {
     if (!targetWs || !sharePlan || !shareTargetId || busyPermissionId) return;
+    const reqEpoch = shareSessionEpochRef.current;
     setBusyPermissionId(perm.id);
     setMemberActionError(null);
     try {
       const expectedParentFolderId =
         targetWs.rootFolderId || targetMeta?.root_folder_id || undefined;
-      const { companionSyncFailed } = await revokeWorkspaceMemberAccess({
+      const res = await removeWorkspaceShareAccess({
         sharePlan,
         permissionId: perm.id,
         emailAddress: perm.emailAddress,
         expectedParentFolderId,
       });
+      if (!res || shareSessionEpochRef.current !== reqEpoch) return;
       setPermissions((prev) => prev.filter((item) => item.id !== perm.id));
       setConfirmRemoveId(null);
-      if (companionSyncFailed) {
+      if (res.companionSyncFailed) {
         setMemberActionError(dict.shareModal.companionSyncWarnMutate);
       }
     } catch (err) {
-      setMemberActionError(formatMemberActionError(err));
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setMemberActionError(formatMemberActionError(err));
+      }
     } finally {
-      setBusyPermissionId(null);
+      if (shareSessionEpochRef.current === reqEpoch) {
+        setBusyPermissionId(null);
+      }
     }
   };
 

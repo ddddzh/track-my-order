@@ -201,11 +201,12 @@ export default tseslint.config(
       ],
     },
   },
-  // Architectural Layer 4: src/components/** must never import Google Sheets, Drive, or Auth clients directly
+  // Architectural Layer 4: UI components & top-level shell must delegate through useAppStore / pure lib helpers
   {
-    files: ['src/components/**/*.{ts,tsx}'],
+    files: ['src/components/**/*.{ts,tsx}', 'src/*.{ts,tsx}'],
     rules: {
-      'no-restricted-imports': [
+      'no-restricted-imports': 'off',
+      '@typescript-eslint/no-restricted-imports': [
         'error',
         {
           patterns: [
@@ -220,9 +221,16 @@ export default tseslint.config(
                 '**/lib/google/authSessionStore',
                 '**/lib/google/driveClient',
                 '**/lib/google/drive/*',
+                '**/lib/google/picker',
               ],
               message:
-                'Layer violation: UI components must read session/sync state via useAppStore or pure helpers in src/lib/ instead of importing Google auth/drive clients directly.',
+                'Layer violation: UI components must read session/sync state and trigger pickers via useAppStore instead of importing Google auth/drive/picker adapters directly.',
+            },
+            {
+              group: ['**/services/*', '**/services/**'],
+              allowTypeImports: true,
+              message:
+                'Layer violation: UI components must orchestrate remote service calls via useAppStore (type-only imports are allowed).',
             },
           ],
         },

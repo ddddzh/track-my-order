@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CameraOff, ImageUp, Loader2, ScanBarcode, X } from 'lucide-react';
 import { isImageFileLike } from '../../lib/attachmentTags';
@@ -192,6 +192,7 @@ export default function BarcodeScannerSheet({
 }: BarcodeScannerSheetProps) {
   const { dict } = useI18n();
   const s = dict.barcodeScanner;
+  const titleId = useId();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -299,10 +300,18 @@ export default function BarcodeScannerSheet({
         onClick={onClose}
       />
 
-      <div className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="animate-sheet-up relative z-10 flex w-full flex-col overflow-hidden rounded-t-[24px] bg-[#F2F2F7] shadow-2xl sm:max-w-md sm:rounded-[22px]"
+      >
         <div className="ios-glass flex items-center justify-between gap-3 border-b border-black/[0.08] px-4 py-3">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]">
+            <h2
+              id={titleId}
+              className="flex items-center gap-1.5 truncate text-[16px] font-semibold text-[#1C1C1E]"
+            >
               <ScanBarcode className="h-4.5 w-4.5 shrink-0 text-[#007AFF]" />
               <span>{s.sheetTitle}</span>
             </h2>

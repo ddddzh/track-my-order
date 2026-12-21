@@ -5,10 +5,15 @@ import type {
   ItemRecord,
   ShipmentStatus,
 } from '../../types/domain';
-import { getOrderDisplayTitle } from '../../lib/orderTitle';
+import {
+  buildEntityMap,
+  resolveOrderMerchant,
+  resolveShipmentCarrier,
+} from '../../lib/google/schema';
 import { formatShipmentDisplayTitle } from '../../lib/stageStyles';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import { buildCanonicalOrderTitle } from '../views/OrdersView';
 import { SheetModal } from '../ui/SheetModal';
 import { OrderTitleText } from '../ui/OrderTitleText';
 import { ShipmentFormSheet } from '../forms/ShipmentFormSheet';
@@ -78,8 +83,13 @@ export function ShipmentDetailSheet() {
           a.target_id === shipment.shipment_id,
       ),
     ];
+    const entityMap = buildEntityMap(snapshot.entities ?? []);
+    const merchantGroup = resolveOrderMerchant(order, entityMap, dict.app.unknownMerchant);
+    const resolvedCarrier = resolveShipmentCarrier(shipment, entityMap);
+    const carrierName =
+      resolvedCarrier.groupKey !== 'unknown' ? resolvedCarrier.displayName : shipment.carrier;
     const seq = orderShipments.findIndex((s) => s.shipment_id === shipment.shipment_id) + 1;
-    const orderTitle = getOrderDisplayTitle(order, orderItems);
+    const orderTitle = buildCanonicalOrderTitle(order, orderItems, merchantGroup);
     return {
       shipment,
       order,
@@ -89,10 +99,11 @@ export function ShipmentDetailSheet() {
       orderReturns,
       parcelAttachments,
       orderShipmentsCount: orderShipments.length,
+      carrierName,
       seq: seq > 0 ? seq : 1,
       orderTitle,
     };
-  }, [snapshot, pendingAttachmentRecords, activeShipmentId]);
+  }, [snapshot, pendingAttachmentRecords, activeShipmentId, dict.app.unknownMerchant]);
 
   if (!activeWorkspace || !snapshot || !data) return null;
 
@@ -105,6 +116,7 @@ export function ShipmentDetailSheet() {
     orderReturns,
     parcelAttachments,
     orderShipmentsCount,
+    carrierName,
     seq,
     orderTitle,
   } = data;
@@ -133,7 +145,7 @@ export function ShipmentDetailSheet() {
         open={Boolean(activeShipmentId)}
         onClose={closeShipmentDetail}
         variant="drawer"
-        title={formatShipmentDisplayTitle(shipment, seq)}
+        title={formatShipmentDisplayTitle({ ...shipment, carrier: carrierName }, seq)}
         subtitle={d.parcelDetailTitle}
         headerAction={
           canEdit ? (
@@ -170,6 +182,7 @@ export function ShipmentDetailSheet() {
 
           <ShipmentDetailParcelCard
             shipment={shipment}
+            carrierName={carrierName}
             seq={seq}
             parcelItems={parcelItems}
             allItems={snapshot.items}

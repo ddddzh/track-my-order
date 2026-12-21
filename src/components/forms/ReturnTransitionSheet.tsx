@@ -7,6 +7,7 @@ import {
   resolveReturnDropoffCodeTag,
 } from '../../lib/attachmentTags';
 import { detectCarrier } from '../../lib/carrier';
+import { resolveReturnCarrier } from '../../lib/google/schema';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -37,6 +38,7 @@ export function ReturnTransitionSheet({
 }: ReturnTransitionSheetProps) {
   const { dict, fmt } = useI18n();
   const {
+    entities,
     busyMessage,
     updateReturnStatus,
     uploadAttachments,
@@ -77,10 +79,13 @@ export function ReturnTransitionSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, ret?.return_id, dialogKind]);
 
-  const detectedCarrier = useMemo(
-    () => detectCarrier(trackingNumber, trackingUrl) || ret?.carrier || '',
-    [trackingNumber, trackingUrl, ret?.carrier],
-  );
+  const detectedCarrier = useMemo(() => {
+    const fromTracking = detectCarrier(trackingNumber, trackingUrl);
+    if (fromTracking) return fromTracking;
+    if (!ret) return '';
+    const canonical = resolveReturnCarrier(ret, entities);
+    return canonical.groupKey !== 'unknown' ? canonical.displayName : ret.carrier || '';
+  }, [trackingNumber, trackingUrl, ret, entities]);
 
   if (!ret || !dialogKind) return null;
 

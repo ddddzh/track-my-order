@@ -20,6 +20,7 @@ import { createOrdersItemsCrudSlice } from './slices/ordersItemsCrudSlice';
 import { createShipmentsReturnsCrudSlice } from './slices/shipmentsReturnsCrudSlice';
 import { createWorkspaceDiscoverySlice } from './slices/workspaceDiscoverySlice';
 import { createWorkspaceLifecycleSlice } from './slices/workspaceLifecycleSlice';
+import { createWorkspaceShareSlice } from './slices/workspaceShareSlice';
 import { createWorkspaceSyncSlice } from './slices/workspaceSyncSlice';
 import {
   computeFrame0BootState,
@@ -232,6 +233,7 @@ export const useAppStore = create<AppState>((rawSet, get) => {
       persistCurrentBundleToCache,
       executeOptimisticMutation,
     ),
+    ...createWorkspaceShareSlice(get),
     ...createWorkspaceSyncSlice(
       set,
       get,

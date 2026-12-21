@@ -6,6 +6,7 @@ import type {
   ShipmentStatus,
 } from '../../types/domain';
 import { detectCarrier } from '../../lib/carrier';
+import { resolveShipmentCarrier } from '../../lib/google/schema';
 import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -36,6 +37,7 @@ export function ShipmentTransitionSheet({
 }: ShipmentTransitionSheetProps) {
   const { dict, fmt } = useI18n();
   const {
+    entities,
     busyMessage,
     updateShipmentStatus,
     uploadAttachments,
@@ -70,9 +72,15 @@ export function ShipmentTransitionSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, shipment?.shipment_id, targetStatus]);
 
+  const canonicalShipmentCarrier = useMemo(() => {
+    if (!shipment) return '';
+    const canonical = resolveShipmentCarrier(shipment, entities);
+    return canonical.groupKey !== 'unknown' ? canonical.displayName : shipment.carrier || '';
+  }, [shipment, entities]);
+
   const detectedCarrier = useMemo(
-    () => detectCarrier(trackingNumber, trackingUrl) || shipment?.carrier || '',
-    [trackingNumber, trackingUrl, shipment?.carrier],
+    () => detectCarrier(trackingNumber, trackingUrl) || canonicalShipmentCarrier,
+    [trackingNumber, trackingUrl, canonicalShipmentCarrier],
   );
 
   if (!shipment || !targetStatus) return null;
@@ -167,9 +175,9 @@ export function ShipmentTransitionSheet({
             <span className="font-semibold">
               {shipment.label || dict.detail.parcelFallback}
             </span>
-            {(shipment.carrier || shipment.tracking_number) && (
+            {(canonicalShipmentCarrier || shipment.tracking_number) && (
               <span className="ml-2 font-mono text-[12px] opacity-85">
-                {[shipment.carrier, shipment.tracking_number].filter(Boolean).join(' · ')}
+                {[canonicalShipmentCarrier, shipment.tracking_number].filter(Boolean).join(' · ')}
               </span>
             )}
           </div>

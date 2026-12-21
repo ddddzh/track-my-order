@@ -1,9 +1,6 @@
 import { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
-import { subscribeAuthStorageChanges } from './lib/google/auth';
-import { syncDynamicWebAppManifest } from './lib/pwaManifest';
-import { readFrame0HydrationCandidate, subscribeCrossTabCacheChanges } from './lib/snapshotCache';
-import { parseWorkspaceLinkFromLocation } from './lib/workspaceUrl';
+import { subscribeCrossTabCacheChanges } from './lib/snapshotCache';
 import { useI18n } from './i18n';
 import { useAppStore } from './store/useAppStore';
 import { AppShell } from './components/layout/AppShell';
@@ -47,9 +44,10 @@ function useAppLifecycleEffects() {
   const {
     restoreSessionIfPresent,
     checkSessionStatus,
-    syncAuthFromOtherTab,
+    subscribeCrossTabAuthEvents,
     applyCrossTabCacheUpdate,
     applyCrossTabCacheCleared,
+    handleLocationHashChange,
   } = useAppStore();
 
   useEffect(() => {
@@ -57,11 +55,8 @@ function useAppLifecycleEffects() {
   }, [restoreSessionIfPresent]);
 
   useEffect(() => {
-    return subscribeAuthStorageChanges({
-      onSessionRefreshed: (token) => syncAuthFromOtherTab({ kind: 'refreshed', token }),
-      onSignedOut: () => syncAuthFromOtherTab({ kind: 'signed_out' }),
-    });
-  }, [syncAuthFromOtherTab]);
+    return subscribeCrossTabAuthEvents();
+  }, [subscribeCrossTabAuthEvents]);
 
   useEffect(() => {
     return subscribeCrossTabCacheChanges((event) => {
@@ -102,41 +97,9 @@ function useAppLifecycleEffects() {
   }, [checkSessionStatus]);
 
   useEffect(() => {
-    const handleHashChange = () => {
-      const hash = window.location.hash;
-      if (hash.includes('access_token=') || (!hash.startsWith('#/') && hash.includes('error='))) {
-        return;
-      }
-      const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
-      if (!link) return;
-      const state = useAppStore.getState();
-      if (state.activeWorkspace?.id === link.sheetId) return;
-      syncDynamicWebAppManifest(link, link.name);
-      if (state.isAuthenticated) {
-        const email = state.userProfile?.email || state.rememberedAccount?.email;
-        const hasCachedTarget = Boolean(
-          readFrame0HydrationCandidate({
-            expectedAccountEmail: email,
-            targetSheetId: link.sheetId,
-            staySignedIn: state.staySignedIn,
-          }),
-        );
-        if ((!state.sessionExpired && !state.missingDriveScope) || hasCachedTarget) {
-          void state.openGoogleWorkspaceByLink(link);
-        } else {
-          if (state.activeWorkspace) {
-            state.closeWorkspace();
-          }
-          useAppStore.setState({ pendingLink: link });
-          syncDynamicWebAppManifest(link, link.name);
-        }
-      } else {
-        useAppStore.setState({ pendingLink: link });
-      }
-    };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
-  }, []);
+    window.addEventListener('hashchange', handleLocationHashChange);
+    return () => window.removeEventListener('hashchange', handleLocationHashChange);
+  }, [handleLocationHashChange]);
 }
 
 export default function App() {

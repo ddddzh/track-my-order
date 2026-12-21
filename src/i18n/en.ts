@@ -1266,7 +1266,13 @@ export const en = {
       selectOnlyPlaceholder: 'Search {type}...',
       createOption: '+ Create "{name}"',
       stagedNewBadge: 'New',
+      frequentPrefix: 'Frequent:',
+      savedWithFormHint: 'Saved with form',
       archivedMatchNote: '"{name}" is archived — restore in Settings to reuse.',
+      archivedKeepLinkHint:
+        '"{name}" is archived — saving keeps this link (restore in Settings to show in active lists).',
+      archivedReuseExistingHint:
+        '"{name}" is archived — saving links to the existing archived record without creating a duplicate (restore in Settings to show in active lists).',
       noMatches: 'No matching {category}',
       readOnlyLocked: 'Locked (read-only)',
       clearSelection: 'Clear',
