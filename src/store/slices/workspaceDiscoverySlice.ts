@@ -29,9 +29,7 @@ import {
 import { countUnsyncedChanges } from '../../lib/syncMerge';
 import { clearNegativeItemThumbnailCache } from '../../lib/thumbnailCache';
 import {
-  buildWorkspaceHash,
   buildWorkspaceLinkParams,
-  getWorkspaceDisplayName,
   parseWorkspaceLinkFromLocation,
   saveLastWorkspaceLink,
   savePendingWorkspaceLink,
@@ -57,15 +55,41 @@ import {
   storeRuntime,
 } from '../storeRuntime';
 import {
+  applyWorkspaceAccessBlockedReset,
+  syncBrowserWorkspaceLocation,
+} from '../storeStateTransitions';
+import {
   buildSnapshotStatePatch,
   handleErrorMessage,
   isOnlineWithValidToken,
-  setBrowserHash,
   type AppState,
   type PersistBundleFn,
   type StoreGet,
   type StoreSet,
 } from '../storeTypes';
+
+function applyDiscoveryError(
+  err: unknown,
+  set: StoreSet,
+  get: StoreGet,
+  extraPatch?: Partial<AppState>,
+): void {
+  const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+  set({
+    errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
+    sessionExpired: isSessionExpired,
+    ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+    ...extraPatch,
+  });
+}
+
+function teardownPreviousWorkspaceCaches(prevWorkspaceId: string | undefined, get: StoreGet): number {
+  bumpSyncEpoch();
+  revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
+  clearAllAttachmentPreviewCaches();
+  clearWorkspaceFolderCaches(prevWorkspaceId);
+  return storeRuntime.syncEpoch;
+}
 
 async function trySwitchWorkspaceFromWarmCache(params: {
   set: StoreSet;
@@ -84,11 +108,7 @@ async function trySwitchWorkspaceFromWarmCache(params: {
 
   const prevWorkspaceId = get().activeWorkspace?.id;
   if (prevWorkspaceId && prevWorkspaceId !== link.sheetId) {
-    bumpSyncEpoch();
-    activeEpoch = storeRuntime.syncEpoch;
-    revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-    clearAllAttachmentPreviewCaches();
-    clearWorkspaceFolderCaches(prevWorkspaceId);
+    activeEpoch = teardownPreviousWorkspaceCaches(prevWorkspaceId, get);
   }
   storeRuntime.lastAppliedCacheRevision = Math.max(
     storeRuntime.lastAppliedCacheRevision,
@@ -109,14 +129,11 @@ async function trySwitchWorkspaceFromWarmCache(params: {
     cachedBundle.localSnapshot,
     mergedMeta,
   );
-  const linkParams = buildWorkspaceLinkParams(
-    cachedBundle.workspace,
-    cachedBundle.localSnapshot.meta,
-  );
   savePendingWorkspaceLink(null);
-  saveLastWorkspaceLink(linkParams, email);
-  setBrowserHash(buildWorkspaceHash(linkParams));
-  syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(cachedBundle.workspace));
+  syncBrowserWorkspaceLocation(cachedBundle.workspace, cachedBundle.localSnapshot.meta, {
+    staySignedIn: true,
+    email,
+  });
 
   set({
     activeWorkspace: cachedBundle.workspace,
@@ -148,6 +165,266 @@ async function trySwitchWorkspaceFromWarmCache(params: {
     void get().flushAndRevalidateWorkspace({ silent: true });
   }
   return true;
+}
+
+function executeHandleLocationHashChange(set: StoreSet, get: StoreGet): void {
+  if (typeof window === 'undefined') return;
+  const hash = window.location.hash;
+  if (hash.includes('access_token=') || (!hash.startsWith('#/') && hash.includes('error='))) {
+    return;
+  }
+  const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
+  if (!link) return;
+  const state = get();
+  if (state.activeWorkspace?.id === link.sheetId) return;
+  syncDynamicWebAppManifest(link, link.name);
+  if (!state.isAuthenticated) {
+    set({ pendingLink: link });
+    return;
+  }
+  const email = state.userProfile?.email || state.rememberedAccount?.email;
+  const hasCachedTarget = Boolean(
+    readFrame0HydrationCandidate({
+      expectedAccountEmail: email,
+      targetSheetId: link.sheetId,
+      staySignedIn: state.staySignedIn,
+    }),
+  );
+  if ((!state.sessionExpired && !state.missingDriveScope) || hasCachedTarget) {
+    void state.openGoogleWorkspaceByLink(link);
+    return;
+  }
+  if (state.activeWorkspace) state.closeWorkspace();
+  set({ pendingLink: link });
+  syncDynamicWebAppManifest(link, link.name);
+}
+
+async function executeCreateWorkspace(
+  set: StoreSet,
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+  options: Parameters<AppState['createWorkspace']>[0],
+): Promise<void> {
+  let activeEpoch = storeRuntime.syncEpoch;
+  const displayName = options.folderName.trim() || DEFAULT_DB_FOLDER_NAME;
+  set({
+    busyMessage: fmt(getDict().messages.creatingDb, { name: displayName }),
+    errorMessage: null,
+  });
+  try {
+    const email = get().userProfile?.email;
+    const { workspace, snapshot, parentFolder } = await createGoogleWorkspace({
+      ...options,
+      accountEmail: email,
+    });
+    if (storeRuntime.syncEpoch !== activeEpoch) return;
+    activeEpoch = teardownPreviousWorkspaceCaches(undefined, get);
+    syncBrowserWorkspaceLocation(workspace, snapshot.meta, {
+      staySignedIn: get().staySignedIn,
+      email,
+    });
+    const nextApps =
+      options.locationMode === 'applications' ? parentFolder : get().applicationsFolder;
+    const syncedAt = nowIso();
+    const emptyMeta = createEmptySyncMeta();
+    set({
+      activeWorkspace: workspace,
+      ...buildSnapshotStatePatch(snapshot),
+      baseSnapshot: cloneSnapshot(snapshot),
+      pendingAttachmentRecords: [],
+      syncMeta: emptyMeta,
+      unsyncedCount: 0,
+      syncState: 'idle',
+      lastSyncedAt: syncedAt,
+      isHydratingCache: false,
+      permissionDeniedRemoteSnapshot: null,
+      activeTab: 'inbox',
+      pendingLink: null,
+      accessBlocked: null,
+      selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
+      recentWorkspaces: loadRecentWorkspaces(),
+      applicationsFolder: nextApps,
+      toastMessage: fmt(getDict().messages.createdDb, { name: workspace.name }),
+      toastAction: null,
+    });
+    void persistCurrentBundleToCache({
+      workspace,
+      localSnapshot: snapshot,
+      baseSnapshot: snapshot,
+      syncMeta: emptyMeta,
+      lastSyncedAt: syncedAt,
+      activeTab: 'inbox',
+    });
+    void get().refreshDiscoveredWorkspaces(nextApps);
+  } catch (err) {
+    if (storeRuntime.syncEpoch === activeEpoch) applyDiscoveryError(err, set, get);
+  } finally {
+    if (storeRuntime.syncEpoch === activeEpoch) set({ busyMessage: null });
+  }
+}
+
+function handleOpenByLinkCatch(params: {
+  err: unknown;
+  set: StoreSet;
+  get: StoreGet;
+  isAutoRestore: boolean;
+  email: string | undefined;
+}): number {
+  const { err, set, get, isAutoRestore, email } = params;
+  if (err instanceof WorkspaceAccessError) {
+    if (isAutoRestore) {
+      saveLastWorkspaceLink(null, email);
+      clearActiveBootCache();
+      return storeRuntime.syncEpoch;
+    }
+    applyWorkspaceAccessBlockedReset({
+      err,
+      set,
+      get,
+      email,
+      keepPendingLink: true,
+      bumpEpoch: true,
+    });
+    return storeRuntime.syncEpoch;
+  }
+  applyDiscoveryError(err, set, get);
+  return storeRuntime.syncEpoch;
+}
+
+async function executeOpenGoogleWorkspaceByLink(
+  set: StoreSet,
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+  link: WorkspaceLinkParams,
+  options?: { isAutoRestore?: boolean },
+): Promise<void> {
+  let activeEpoch = storeRuntime.syncEpoch;
+  const isAutoRestore = Boolean(options?.isAutoRestore);
+  const email = get().userProfile?.email || get().rememberedAccount?.email;
+
+  if (await trySwitchWorkspaceFromWarmCache({ set, get, persistCurrentBundleToCache, email, link })) {
+    return;
+  }
+  if (storeRuntime.syncEpoch !== activeEpoch) return;
+
+  set({
+    busyMessage: getDict().messages.syncingDb,
+    errorMessage: null,
+    accessBlocked: null,
+    pendingLink: isAutoRestore ? get().pendingLink : link,
+  });
+  try {
+    const prevWorkspaceId = get().activeWorkspace?.id;
+    const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link, email);
+    if (storeRuntime.syncEpoch !== activeEpoch) return;
+    if (prevWorkspaceId && prevWorkspaceId !== workspace.id) {
+      activeEpoch = teardownPreviousWorkspaceCaches(prevWorkspaceId, get);
+    } else {
+      clearNegativeAttachmentPreviewCache();
+      clearNegativeItemThumbnailCache();
+    }
+    const pendingAtts = email ? await listPendingAttachments(email, workspace.id) : [];
+    if (storeRuntime.syncEpoch !== activeEpoch) return;
+    const nextPendingRecords = materializePendingAttachmentRecords(
+      pendingAtts,
+      get().pendingAttachmentRecords,
+    );
+    savePendingWorkspaceLink(null);
+    syncBrowserWorkspaceLocation(workspace, snapshot.meta, {
+      staySignedIn: get().staySignedIn,
+      email,
+    });
+
+    const syncedAt = nowIso();
+    storeRuntime.lastAutoSyncCompletedAtMs = Date.now();
+    const initialMeta: WorkspaceSyncMeta = {
+      ...createEmptySyncMeta(),
+      pendingAttachmentCount: pendingAtts.length,
+    };
+    const openToast = isAutoRestore
+      ? {}
+      : {
+          toastMessage: fmt(
+            workspace.canEdit ? getDict().messages.openedDb : getDict().messages.openedDbRo,
+            { name: workspace.name },
+          ),
+          toastAction: null,
+        };
+
+    set({
+      activeWorkspace: workspace,
+      ...buildSnapshotStatePatch(snapshot),
+      baseSnapshot: cloneSnapshot(snapshot),
+      pendingAttachmentRecords: nextPendingRecords,
+      syncMeta: initialMeta,
+      unsyncedCount: pendingAtts.length,
+      syncState: pendingAtts.length > 0 ? 'pending_push' : 'idle',
+      lastSyncedAt: syncedAt,
+      isHydratingCache: false,
+      permissionDeniedRemoteSnapshot: null,
+      pendingLink: null,
+      accessBlocked: null,
+      recentWorkspaces: loadRecentWorkspaces(),
+      selectedOrderId: null,
+      orderFocusTarget: null,
+      activeShipmentId: null,
+      activeReturnId: null,
+      ...openToast,
+    });
+
+    void persistCurrentBundleToCache({
+      workspace,
+      localSnapshot: snapshot,
+      baseSnapshot: snapshot,
+      syncMeta: initialMeta,
+      lastSyncedAt: syncedAt,
+    });
+  } catch (err) {
+    if (storeRuntime.syncEpoch !== activeEpoch) return;
+    activeEpoch = handleOpenByLinkCatch({ err, set, get, isAutoRestore, email });
+  } finally {
+    if (storeRuntime.syncEpoch === activeEpoch) set({ busyMessage: null });
+  }
+}
+
+async function executeUnlockBlockedWorkspaceViaPicker(set: StoreSet, get: StoreGet): Promise<void> {
+  const blocked = get().accessBlocked;
+  if (!blocked) return;
+  const startEpoch = storeRuntime.syncEpoch;
+  const ids = Array.from(
+    new Set(
+      [
+        blocked.link.sheetId,
+        blocked.link.folderId,
+        blocked.link.imagesFolderId,
+        blocked.link.attachmentsFolderId,
+      ].filter((v): v is string => Boolean(v)),
+    ),
+  );
+
+  set({ busyMessage: getDict().messages.unlockingShared, errorMessage: null });
+  try {
+    const picked = await pickSpecificDriveFiles(ids);
+    if (storeRuntime.syncEpoch !== startEpoch) return;
+    if (picked && picked.length > 0) {
+      clearNegativeAttachmentPreviewCache();
+      clearNegativeItemThumbnailCache();
+      await get().openGoogleWorkspaceByLink(blocked.link);
+      const stillBlocked = get().accessBlocked;
+      if (stillBlocked && stillBlocked.link.sheetId === blocked.link.sheetId) {
+        set({ accessBlocked: { ...stillBlocked, unlockAttempt: 'picked_still_blocked' } });
+      }
+    } else {
+      set({ accessBlocked: { ...blocked, unlockAttempt: 'empty_or_cancelled' } });
+    }
+  } catch (err) {
+    if (storeRuntime.syncEpoch === startEpoch) applyDiscoveryError(err, set, get);
+  } finally {
+    if (storeRuntime.syncEpoch === startEpoch) set({ busyMessage: null });
+  }
 }
 
 export function createWorkspaceDiscoverySlice(
@@ -228,9 +505,8 @@ export function createWorkspaceDiscoverySlice(
         const picked = await pickDriveFolder();
         if (!picked || storeRuntime.syncEpoch !== startEpoch) return;
         const email = get().userProfile?.email;
-        const prevBound = get().applicationsFolder;
         const bound: SavedApplicationsFolder = { id: picked.id, name: picked.name };
-        await retagGoogleApplicationsFolder(prevBound?.id, picked.id);
+        await retagGoogleApplicationsFolder(get().applicationsFolder?.id, picked.id);
         if (storeRuntime.syncEpoch !== startEpoch) return;
         saveApplicationsFolder(bound, email);
         set({
@@ -239,17 +515,9 @@ export function createWorkspaceDiscoverySlice(
           toastAction: null,
         });
       } catch (err) {
-        if (storeRuntime.syncEpoch !== startEpoch) return;
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
+        if (storeRuntime.syncEpoch === startEpoch) applyDiscoveryError(err, set, get);
       } finally {
-        if (storeRuntime.syncEpoch === startEpoch) {
-          set({ busyMessage: null });
-        }
+        if (storeRuntime.syncEpoch === startEpoch) set({ busyMessage: null });
       }
     },
 
@@ -260,113 +528,9 @@ export function createWorkspaceDiscoverySlice(
       return { id: picked.id, name: picked.name };
     },
 
-    handleLocationHashChange: () => {
-      if (typeof window === 'undefined') return;
-      const hash = window.location.hash;
-      if (hash.includes('access_token=') || (!hash.startsWith('#/') && hash.includes('error='))) {
-        return;
-      }
-      const link = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
-      if (!link) return;
-      const state = get();
-      if (state.activeWorkspace?.id === link.sheetId) return;
-      syncDynamicWebAppManifest(link, link.name);
-      if (!state.isAuthenticated) {
-        set({ pendingLink: link });
-        return;
-      }
-      const email = state.userProfile?.email || state.rememberedAccount?.email;
-      const hasCachedTarget = Boolean(
-        readFrame0HydrationCandidate({
-          expectedAccountEmail: email,
-          targetSheetId: link.sheetId,
-          staySignedIn: state.staySignedIn,
-        }),
-      );
-      if ((!state.sessionExpired && !state.missingDriveScope) || hasCachedTarget) {
-        void state.openGoogleWorkspaceByLink(link);
-        return;
-      }
-      if (state.activeWorkspace) {
-        state.closeWorkspace();
-      }
-      set({ pendingLink: link });
-      syncDynamicWebAppManifest(link, link.name);
-    },
-
-    createWorkspace: async (options) => {
-      let activeEpoch = storeRuntime.syncEpoch;
-      const displayName = options.folderName.trim() || DEFAULT_DB_FOLDER_NAME;
-      set({
-        busyMessage: fmt(getDict().messages.creatingDb, { name: displayName }),
-        errorMessage: null,
-      });
-      try {
-        const email = get().userProfile?.email;
-        const { workspace, snapshot, parentFolder } = await createGoogleWorkspace({
-          ...options,
-          accountEmail: email,
-        });
-        if (storeRuntime.syncEpoch !== activeEpoch) return;
-        bumpSyncEpoch();
-        activeEpoch = storeRuntime.syncEpoch;
-        revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-        clearAllAttachmentPreviewCaches();
-        clearWorkspaceFolderCaches();
-        const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
-        setBrowserHash(buildWorkspaceHash(linkParams));
-        syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(workspace));
-        if (get().staySignedIn) saveLastWorkspaceLink(linkParams, email);
-        const nextApps =
-          options.locationMode === 'applications' ? parentFolder : get().applicationsFolder;
-        const syncedAt = nowIso();
-        const emptyMeta = createEmptySyncMeta();
-        set({
-          activeWorkspace: workspace,
-          ...buildSnapshotStatePatch(snapshot),
-          baseSnapshot: cloneSnapshot(snapshot),
-          pendingAttachmentRecords: [],
-          syncMeta: emptyMeta,
-          unsyncedCount: 0,
-          syncState: 'idle',
-          lastSyncedAt: syncedAt,
-          isHydratingCache: false,
-          permissionDeniedRemoteSnapshot: null,
-          activeTab: 'inbox',
-          pendingLink: null,
-          accessBlocked: null,
-          selectedOrderId: null,
-          orderFocusTarget: null,
-          activeShipmentId: null,
-          activeReturnId: null,
-          recentWorkspaces: loadRecentWorkspaces(),
-          applicationsFolder: nextApps,
-          toastMessage: fmt(getDict().messages.createdDb, { name: workspace.name }),
-          toastAction: null,
-        });
-        void persistCurrentBundleToCache({
-          workspace,
-          localSnapshot: snapshot,
-          baseSnapshot: snapshot,
-          syncMeta: emptyMeta,
-          lastSyncedAt: syncedAt,
-          activeTab: 'inbox',
-        });
-        void get().refreshDiscoveredWorkspaces(nextApps);
-      } catch (err) {
-        if (storeRuntime.syncEpoch !== activeEpoch) return;
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
-      } finally {
-        if (storeRuntime.syncEpoch === activeEpoch) {
-          set({ busyMessage: null });
-        }
-      }
-    },
+    handleLocationHashChange: () => executeHandleLocationHashChange(set, get),
+    createWorkspace: (options) =>
+      executeCreateWorkspace(set, get, persistCurrentBundleToCache, options),
 
     openWorkspaceViaPicker: async () => {
       const startEpoch = storeRuntime.syncEpoch;
@@ -386,198 +550,14 @@ export function createWorkspaceDiscoverySlice(
           known ? buildWorkspaceLinkParams(known) : { sheetId: file.id, name: file.name },
         );
       } catch (err) {
-        if (storeRuntime.syncEpoch !== startEpoch) return;
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-          busyMessage: null,
-        });
-      }
-    },
-
-    openGoogleWorkspaceByLink: async (link, options) => {
-      let activeEpoch = storeRuntime.syncEpoch;
-      const isAutoRestore = Boolean(options?.isAutoRestore);
-      const email = get().userProfile?.email || get().rememberedAccount?.email;
-
-      if (
-        await trySwitchWorkspaceFromWarmCache({
-          set,
-          get,
-          persistCurrentBundleToCache,
-          email,
-          link,
-        })
-      ) {
-        return;
-      }
-      if (storeRuntime.syncEpoch !== activeEpoch) return;
-
-      set({
-        busyMessage: getDict().messages.syncingDb,
-        errorMessage: null,
-        accessBlocked: null,
-        pendingLink: isAutoRestore ? get().pendingLink : link,
-      });
-      try {
-        const prevWorkspaceId = get().activeWorkspace?.id;
-        const { workspace, snapshot } = await openGoogleWorkspace(link.sheetId, link, email);
-        if (storeRuntime.syncEpoch !== activeEpoch) return;
-        if (prevWorkspaceId && prevWorkspaceId !== workspace.id) {
-          bumpSyncEpoch();
-          activeEpoch = storeRuntime.syncEpoch;
-          revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-          clearAllAttachmentPreviewCaches();
-          clearWorkspaceFolderCaches(prevWorkspaceId);
-        } else {
-          clearNegativeAttachmentPreviewCache();
-          clearNegativeItemThumbnailCache();
-        }
-        const pendingAtts = email ? await listPendingAttachments(email, workspace.id) : [];
-        if (storeRuntime.syncEpoch !== activeEpoch) return;
-        const nextPendingRecords = materializePendingAttachmentRecords(
-          pendingAtts,
-          get().pendingAttachmentRecords,
-        );
-        const linkParams = buildWorkspaceLinkParams(workspace, snapshot.meta);
-        savePendingWorkspaceLink(null);
-        if (get().staySignedIn) saveLastWorkspaceLink(linkParams, email);
-        setBrowserHash(buildWorkspaceHash(linkParams));
-        syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(workspace));
-
-        const syncedAt = nowIso();
-        storeRuntime.lastAutoSyncCompletedAtMs = Date.now();
-        const initialMeta: WorkspaceSyncMeta = {
-          ...createEmptySyncMeta(),
-          pendingAttachmentCount: pendingAtts.length,
-        };
-
-        set({
-          activeWorkspace: workspace,
-          ...buildSnapshotStatePatch(snapshot),
-          baseSnapshot: cloneSnapshot(snapshot),
-          pendingAttachmentRecords: nextPendingRecords,
-          syncMeta: initialMeta,
-          unsyncedCount: pendingAtts.length,
-          syncState: pendingAtts.length > 0 ? 'pending_push' : 'idle',
-          lastSyncedAt: syncedAt,
-          isHydratingCache: false,
-          permissionDeniedRemoteSnapshot: null,
-          pendingLink: null,
-          accessBlocked: null,
-          recentWorkspaces: loadRecentWorkspaces(),
-          selectedOrderId: null,
-          orderFocusTarget: null,
-          activeShipmentId: null,
-          activeReturnId: null,
-          ...(isAutoRestore
-            ? {}
-            : {
-                toastMessage: workspace.canEdit
-                  ? fmt(getDict().messages.openedDb, { name: workspace.name })
-                  : fmt(getDict().messages.openedDbRo, { name: workspace.name }),
-                toastAction: null,
-              }),
-        });
-
-        void persistCurrentBundleToCache({
-          workspace,
-          localSnapshot: snapshot,
-          baseSnapshot: snapshot,
-          syncMeta: initialMeta,
-          lastSyncedAt: syncedAt,
-        });
-      } catch (err) {
-        if (storeRuntime.syncEpoch !== activeEpoch) return;
-        if (err instanceof WorkspaceAccessError) {
-          if (isAutoRestore) {
-            saveLastWorkspaceLink(null, email);
-            clearActiveBootCache();
-            return;
-          }
-          bumpSyncEpoch();
-          activeEpoch = storeRuntime.syncEpoch;
-          revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-          set({
-            accessBlocked: {
-              link: err.link,
-              code: err.code,
-              status: err.status,
-              rawMessage: err.message,
-              unlockAttempt: 'none',
-            },
-            activeWorkspace: null,
-            ...buildSnapshotStatePatch(null),
-            baseSnapshot: null,
-            pendingAttachmentRecords: [],
-            syncMeta: createEmptySyncMeta(),
-            unsyncedCount: 0,
-            syncState: 'idle',
-            permissionDeniedRemoteSnapshot: null,
-            pendingLink: err.link,
-            errorMessage: null,
-          });
-          return;
-        }
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
-      } finally {
-        if (storeRuntime.syncEpoch === activeEpoch) {
-          set({ busyMessage: null });
-        }
-      }
-    },
-
-    unlockBlockedWorkspaceViaPicker: async () => {
-      const blocked = get().accessBlocked;
-      if (!blocked) return;
-      const startEpoch = storeRuntime.syncEpoch;
-
-      const ids = Array.from(
-        new Set(
-          [
-            blocked.link.sheetId,
-            blocked.link.folderId,
-            blocked.link.imagesFolderId,
-            blocked.link.attachmentsFolderId,
-          ].filter((v): v is string => Boolean(v)),
-        ),
-      );
-
-      set({ busyMessage: getDict().messages.unlockingShared, errorMessage: null });
-      try {
-        const picked = await pickSpecificDriveFiles(ids);
-        if (storeRuntime.syncEpoch !== startEpoch) return;
-        if (picked && picked.length > 0) {
-          clearNegativeAttachmentPreviewCache();
-          clearNegativeItemThumbnailCache();
-          await get().openGoogleWorkspaceByLink(blocked.link);
-          const stillBlocked = get().accessBlocked;
-          if (stillBlocked && stillBlocked.link.sheetId === blocked.link.sheetId) {
-            set({ accessBlocked: { ...stillBlocked, unlockAttempt: 'picked_still_blocked' } });
-          }
-        } else {
-          set({ accessBlocked: { ...blocked, unlockAttempt: 'empty_or_cancelled' } });
-        }
-      } catch (err) {
-        if (storeRuntime.syncEpoch !== startEpoch) return;
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: get().activeWorkspace || !isMissingDriveScope ? message : null,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
-      } finally {
         if (storeRuntime.syncEpoch === startEpoch) {
-          set({ busyMessage: null });
+          applyDiscoveryError(err, set, get, { busyMessage: null });
         }
       }
     },
+
+    openGoogleWorkspaceByLink: (link, options) =>
+      executeOpenGoogleWorkspaceByLink(set, get, persistCurrentBundleToCache, link, options),
+    unlockBlockedWorkspaceViaPicker: () => executeUnlockBlockedWorkspaceViaPicker(set, get),
   };
 }

@@ -6,15 +6,12 @@ import {
   MISSING_DRIVE_SCOPE_ERROR_PREFIX,
 } from '../lib/google/networkError';
 import { nowIso } from '../lib/id';
-import { syncDynamicWebAppManifest } from '../lib/pwaManifest';
 import {
-  clearActiveBootCache,
   cloneSnapshot,
   cloneSyncMeta,
   createEmptySyncMeta,
   listPendingAttachments,
   purgeTemporaryRedirectCaches,
-  purgeWorkspaceCache,
   removePendingAttachmentById,
   subtractConsumedDriveOps,
   type QueuedPendingAttachment,
@@ -26,12 +23,6 @@ import {
   type MergeUxNotice,
 } from '../lib/syncMerge';
 import {
-  buildWorkspaceHash,
-  buildWorkspaceLinkParams,
-  getWorkspaceDisplayName,
-  saveLastWorkspaceLink,
-} from '../lib/workspaceUrl';
-import {
   loadRecentWorkspaces,
   persistUploadOrderAttachments,
   WorkspaceAccessError,
@@ -41,15 +32,19 @@ import { getDict } from '../i18n';
 import {
   formatMergeNoticesForToast,
   materializePendingAttachmentRecords,
-  revokeAllPendingAttachmentRecordUrls,
   storeRuntime,
 } from './storeRuntime';
+import {
+  applyWorkspaceAccessBlockedReset,
+  downgradeWorkspaceToReadOnly,
+  patchSnapshotWithOrderUpload,
+  syncBrowserWorkspaceLocation,
+} from './storeStateTransitions';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
   isForbiddenWorkspaceOrApiError,
   isOnlineWithValidToken,
-  setBrowserHash,
   type PersistBundleFn,
   type StoreGet,
   type StoreSet,
@@ -80,12 +75,10 @@ export async function commitFastNoDiffFlush(params: {
   );
   const syncedAt = nowIso();
   storeRuntime.lastAutoSyncCompletedAtMs = Date.now();
-  const linkParams = buildWorkspaceLinkParams(remoteWs, remoteSnap.meta);
-  setBrowserHash(buildWorkspaceHash(linkParams));
-  syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(remoteWs));
-  if (get().staySignedIn) {
-    saveLastWorkspaceLink(linkParams, email);
-  }
+  syncBrowserWorkspaceLocation(remoteWs, remoteSnap.meta, {
+    staySignedIn: get().staySignedIn,
+    email,
+  });
 
   set({
     activeWorkspace: remoteWs,
@@ -153,35 +146,6 @@ export function rebaseOptimisticWindowPostStep1(params: {
   return {
     nextLocal: rebased.mergedSnapshot,
     nextMeta: deltaMeta,
-  };
-}
-
-function patchSnapshotWithOrderUpload(
-  snap: DatabaseSnapshot,
-  orderId: string,
-  uploadRes: Awaited<ReturnType<typeof persistUploadOrderAttachments>>,
-  requireOrderPresent: boolean,
-): DatabaseSnapshot {
-  const hasOrder = snap.orders.some((o) => o.order_id === orderId);
-  return {
-    ...snap,
-    meta: uploadRes.updatedMeta ?? snap.meta,
-    orders:
-      uploadRes.updatedOrder && hasOrder
-        ? snap.orders.map((o) =>
-            o.order_id === orderId
-              ? {
-                  ...o,
-                  attachments_folder_id: uploadRes.updatedOrder!.attachments_folder_id,
-                  updated_at: uploadRes.updatedOrder!.updated_at,
-                }
-              : o,
-          )
-        : snap.orders,
-    attachments:
-      !requireOrderPresent || hasOrder
-        ? [...snap.attachments, ...uploadRes.uploaded]
-        : snap.attachments,
   };
 }
 
@@ -383,13 +347,10 @@ export async function finalizeFlushStateAndNotices(params: {
   );
   const syncedAt = nowIso();
   storeRuntime.lastAutoSyncCompletedAtMs = Date.now();
-
-  const linkParams = buildWorkspaceLinkParams(finalWs, confirmedRemoteSnap.meta);
-  setBrowserHash(buildWorkspaceHash(linkParams));
-  syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(finalWs));
-  if (get().staySignedIn) {
-    saveLastWorkspaceLink(linkParams, params.email);
-  }
+  syncBrowserWorkspaceLocation(finalWs, confirmedRemoteSnap.meta, {
+    staySignedIn: get().staySignedIn,
+    email: params.email,
+  });
 
   const curSelectedOrder = get().selectedOrderId;
   const curActiveShipment = get().activeShipmentId;
@@ -505,43 +466,14 @@ export async function handleFlushError(params: {
   }
 
   if (isForbiddenWorkspaceOrApiError(err) && get().unsyncedCount > 0) {
-    const curWs = get().activeWorkspace ?? liveWs;
-    const roWs: WorkspaceDescriptor = {
-      ...curWs,
-      canEdit: false,
-      canRename: false,
-      canTrash: false,
-      canShare: false,
-    };
+    const roWs = downgradeWorkspaceToReadOnly(get().activeWorkspace ?? liveWs);
     set({ activeWorkspace: roWs, syncState: 'permission_denied' });
     await persistCurrentBundleToCache({ workspace: roWs });
     return;
   }
 
   if (err instanceof WorkspaceAccessError && get().unsyncedCount === 0) {
-    clearActiveBootCache();
-    saveLastWorkspaceLink(null, email);
-    if (err.code === 'NOT_FOUND') {
-      void purgeWorkspaceCache(email, wsId);
-    }
-    revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-    set({
-      accessBlocked: {
-        link: err.link,
-        code: err.code,
-        status: err.status,
-        rawMessage: err.message,
-        unlockAttempt: 'none',
-      },
-      activeWorkspace: null,
-      ...buildSnapshotStatePatch(null),
-      baseSnapshot: null,
-      pendingAttachmentRecords: [],
-      syncMeta: createEmptySyncMeta(),
-      unsyncedCount: 0,
-      syncState: 'idle',
-      errorMessage: null,
-    });
+    applyWorkspaceAccessBlockedReset({ err, set, get, email, wsId });
     return;
   }
 

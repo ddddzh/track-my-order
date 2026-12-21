@@ -1,12 +1,5 @@
 import type { DatabaseSnapshot } from '../../types/domain';
-import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import { cloneSnapshot, type PendingDriveOp } from '../../lib/snapshotCache';
-import {
-  buildWorkspaceHash,
-  buildWorkspaceLinkParams,
-  getWorkspaceDisplayName,
-  saveLastWorkspaceLink,
-} from '../../lib/workspaceUrl';
 import {
   persistAddItemsToOrder,
   persistDeleteItems,
@@ -25,11 +18,11 @@ import {
 } from '../../services/workspaceSyncService';
 import { fmt, getDict } from '../../i18n';
 import { runWorkspaceExclusive, storeRuntime } from '../storeRuntime';
+import { syncBrowserWorkspaceLocation } from '../storeStateTransitions';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
   mergeCreatedEntities,
-  setBrowserHash,
   type AppState,
   type ExecuteOptimisticMutationFn,
   type PersistBundleFn,
@@ -37,26 +30,13 @@ import {
   type StoreSet,
 } from '../storeTypes';
 
-export function createOrdersItemsCrudSlice(
-  set: StoreSet,
+function createOrderCrudActions(
   get: StoreGet,
-  persistCurrentBundleToCache: PersistBundleFn,
   executeOptimisticMutation: ExecuteOptimisticMutationFn,
-  ensureOnlineReadyForCatalogOp: () => Promise<boolean>,
-): Pick<
-  AppState,
-  | 'addOrder'
-  | 'updateOrder'
-  | 'deleteOrder'
-  | 'addItemsToOrder'
-  | 'updateItem'
-  | 'uploadItemImage'
-  | 'deleteItems'
-  | 'setItemsDecision'
-> {
+): Pick<AppState, 'addOrder' | 'updateOrder' | 'deleteOrder'> {
   return {
-    addOrder: async (input, options) => {
-      return executeOptimisticMutation<string>({
+    addOrder: async (input, options) =>
+      executeOptimisticMutation<string>({
         awaitRemote: options?.awaitRemotePersist ?? true,
         computeLocal: async (memWs, currentSnap) => {
           const { order, items, nextMeta, createdEntities } = await persistNewOrder(
@@ -83,8 +63,7 @@ export function createOrdersItemsCrudSlice(
         executeDirectRemote: async (googleWs, preSnap, orderId, nextSnap) => {
           await persistDirectNewOrderRemote(googleWs.id, preSnap, nextSnap, orderId);
         },
-      });
-    },
+      }),
 
     updateOrder: async (orderId, patch) => {
       if (Object.keys(patch).length === 0) return;
@@ -152,13 +131,7 @@ export function createOrdersItemsCrudSlice(
             attachments: currentSnap.attachments.filter((a) => a.order_id !== orderId),
           };
           const addedDriveOps: PendingDriveOp[] = targetOrder.attachments_folder_id
-            ? [
-                {
-                  kind: 'trash_order_folder',
-                  orderId,
-                  folderId: targetOrder.attachments_folder_id,
-                },
-              ]
+            ? [{ kind: 'trash_order_folder', orderId, folderId: targetOrder.attachments_folder_id }]
             : currentSnap.attachments
                 .filter((a) => a.order_id === orderId && a.drive_file_id)
                 .map((a) => ({
@@ -185,18 +158,143 @@ export function createOrdersItemsCrudSlice(
         },
       });
     },
+  };
+}
 
+async function executeUploadItemImage(
+  set: StoreSet,
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+  ensureOnlineReadyForCatalogOp: () => Promise<boolean>,
+  file: File,
+  orderId?: string,
+): Promise<string | null> {
+  const { activeWorkspace, snapshot } = get();
+  if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
+  if (!(await ensureOnlineReadyForCatalogOp())) return null;
+
+  const wsId = activeWorkspace.id;
+  const startEpoch = storeRuntime.syncEpoch;
+  set({
+    busyMessage:
+      activeWorkspace.mode === 'google'
+        ? getDict().messages.compressingImage
+        : getDict().messages.uploadingImage,
+    errorMessage: null,
+  });
+
+  try {
+    return await runWorkspaceExclusive(wsId, async () => {
+      const latestSnap = get().snapshot;
+      const latestWs = get().activeWorkspace;
+      if (
+        storeRuntime.syncEpoch !== startEpoch ||
+        !latestSnap ||
+        !latestWs ||
+        latestWs.id !== wsId ||
+        !latestWs.canEdit
+      ) {
+        return null;
+      }
+
+      const order = orderId ? latestSnap.orders.find((o) => o.order_id === orderId) : undefined;
+      const { imageUrl, updatedOrder, updatedMeta } = await persistUploadItemImage(
+        latestWs,
+        latestSnap.meta,
+        file,
+        order,
+      );
+
+      const postSnap = get().snapshot;
+      const postWs = get().activeWorkspace;
+      if (storeRuntime.syncEpoch !== startEpoch || !postSnap || !postWs || postWs.id !== wsId) {
+        return null;
+      }
+
+      if (updatedOrder || updatedMeta) {
+        const applyFolderPatch = (snap: DatabaseSnapshot): DatabaseSnapshot => ({
+          ...snap,
+          meta: updatedMeta ?? snap.meta,
+          orders: updatedOrder
+            ? snap.orders.map((o) =>
+                o.order_id === updatedOrder.order_id
+                  ? {
+                      ...o,
+                      attachments_folder_id: updatedOrder.attachments_folder_id,
+                      updated_at: updatedOrder.updated_at,
+                    }
+                  : o,
+              )
+            : snap.orders,
+        });
+
+        const nextSnapshot = applyFolderPatch(postSnap);
+        const prevBase = get().baseSnapshot;
+        const nextBase = prevBase ? applyFolderPatch(prevBase) : cloneSnapshot(nextSnapshot);
+
+        let nextWorkspace = postWs;
+        const folderIdsChanged =
+          Boolean(updatedMeta) &&
+          (updatedMeta!.images_folder_id !== postWs.imagesFolderId ||
+            updatedMeta!.attachments_folder_id !== postWs.attachmentsFolderId);
+        if (folderIdsChanged && updatedMeta) {
+          nextWorkspace = {
+            ...postWs,
+            imagesFolderId: updatedMeta.images_folder_id || postWs.imagesFolderId,
+            attachmentsFolderId: updatedMeta.attachments_folder_id || postWs.attachmentsFolderId,
+          };
+          if (nextWorkspace.mode === 'google') {
+            syncBrowserWorkspaceLocation(nextWorkspace, nextSnapshot.meta, {
+              staySignedIn: get().staySignedIn,
+              email: get().userProfile?.email,
+            });
+          }
+        }
+
+        set({
+          ...buildSnapshotStatePatch(nextSnapshot),
+          baseSnapshot: nextBase,
+          activeWorkspace: nextWorkspace,
+        });
+        await persistCurrentBundleToCache({
+          workspace: nextWorkspace,
+          localSnapshot: nextSnapshot,
+          baseSnapshot: nextBase,
+        });
+      }
+      set({ toastMessage: getDict().messages.imageReady, toastAction: null });
+      return imageUrl;
+    });
+  } catch (err) {
+    if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) {
+      return null;
+    }
+    const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
+    set({
+      errorMessage: message,
+      sessionExpired: isSessionExpired,
+      ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
+    });
+    return null;
+  } finally {
+    if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
+      set({ busyMessage: null });
+    }
+  }
+}
+
+function createItemCrudActions(
+  get: StoreGet,
+  executeOptimisticMutation: ExecuteOptimisticMutationFn,
+): Pick<AppState, 'addItemsToOrder' | 'updateItem' | 'deleteItems' | 'setItemsDecision'> {
+  return {
     addItemsToOrder: async (orderId, newItems) => {
       await executeOptimisticMutation({
         awaitRemote: true,
         computeLocal: async (memWs, currentSnap) => {
           const created = await persistAddItemsToOrder(memWs, orderId, newItems);
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            items: [...currentSnap.items, ...created],
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: { ...currentSnap, items: [...currentSnap.items, ...created] },
             result: created,
             toastMessage: fmt(getDict().messages.addedItems, { count: created.length }),
           };
@@ -220,12 +318,11 @@ export function createOrdersItemsCrudSlice(
           const siblings = currentSnap.items.filter((i) => siblingIdSet.has(i.item_id));
           const updatedRows = await persistUpdateItem(memWs, curExisting, patch, siblings);
           const updatedMap = new Map(updatedRows.map((u) => [u.item_id, u]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            items: currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              items: currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
+            },
             result: siblings,
             toastMessage:
               updatedRows.length > 1
@@ -238,124 +335,6 @@ export function createOrdersItemsCrudSlice(
           await persistUpdateItem(googleWs, preExisting, patch, siblings);
         },
       });
-    },
-
-    uploadItemImage: async (file, orderId) => {
-      const { activeWorkspace, snapshot } = get();
-      if (!activeWorkspace || !snapshot || !activeWorkspace.canEdit) return null;
-      if (!(await ensureOnlineReadyForCatalogOp())) return null;
-
-      const wsId = activeWorkspace.id;
-      const startEpoch = storeRuntime.syncEpoch;
-      set({
-        busyMessage:
-          activeWorkspace.mode === 'google'
-            ? getDict().messages.compressingImage
-            : getDict().messages.uploadingImage,
-        errorMessage: null,
-      });
-
-      try {
-        return await runWorkspaceExclusive(wsId, async () => {
-          const latestSnap = get().snapshot;
-          const latestWs = get().activeWorkspace;
-          if (
-            storeRuntime.syncEpoch !== startEpoch ||
-            !latestSnap ||
-            !latestWs ||
-            latestWs.id !== wsId ||
-            !latestWs.canEdit
-          ) {
-            return null;
-          }
-
-          const order = orderId
-            ? latestSnap.orders.find((o) => o.order_id === orderId)
-            : undefined;
-          const { imageUrl, updatedOrder, updatedMeta } = await persistUploadItemImage(
-            latestWs,
-            latestSnap.meta,
-            file,
-            order,
-          );
-
-          const postSnap = get().snapshot;
-          const postWs = get().activeWorkspace;
-          if (storeRuntime.syncEpoch !== startEpoch || !postSnap || !postWs || postWs.id !== wsId) {
-            return null;
-          }
-
-          if (updatedOrder || updatedMeta) {
-            const applyFolderPatch = (snap: DatabaseSnapshot): DatabaseSnapshot => ({
-              ...snap,
-              meta: updatedMeta ?? snap.meta,
-              orders: updatedOrder
-                ? snap.orders.map((o) =>
-                    o.order_id === updatedOrder.order_id
-                      ? {
-                          ...o,
-                          attachments_folder_id: updatedOrder.attachments_folder_id,
-                          updated_at: updatedOrder.updated_at,
-                        }
-                      : o,
-                  )
-                : snap.orders,
-            });
-
-            const nextSnapshot = applyFolderPatch(postSnap);
-            const prevBase = get().baseSnapshot;
-            const nextBase = prevBase ? applyFolderPatch(prevBase) : cloneSnapshot(nextSnapshot);
-
-            let nextWorkspace = postWs;
-            const folderIdsChanged =
-              Boolean(updatedMeta) &&
-              (updatedMeta!.images_folder_id !== postWs.imagesFolderId ||
-                updatedMeta!.attachments_folder_id !== postWs.attachmentsFolderId);
-            if (folderIdsChanged && updatedMeta) {
-              nextWorkspace = {
-                ...postWs,
-                imagesFolderId: updatedMeta.images_folder_id || postWs.imagesFolderId,
-                attachmentsFolderId:
-                  updatedMeta.attachments_folder_id || postWs.attachmentsFolderId,
-              };
-              if (nextWorkspace.mode === 'google') {
-                const linkParams = buildWorkspaceLinkParams(nextWorkspace, nextSnapshot.meta);
-                setBrowserHash(buildWorkspaceHash(linkParams));
-                syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(nextWorkspace));
-                if (get().staySignedIn) saveLastWorkspaceLink(linkParams, get().userProfile?.email);
-              }
-            }
-
-            set({
-              ...buildSnapshotStatePatch(nextSnapshot),
-              baseSnapshot: nextBase,
-              activeWorkspace: nextWorkspace,
-            });
-            await persistCurrentBundleToCache({
-              workspace: nextWorkspace,
-              localSnapshot: nextSnapshot,
-              baseSnapshot: nextBase,
-            });
-          }
-          set({ toastMessage: getDict().messages.imageReady, toastAction: null });
-          return imageUrl;
-        });
-      } catch (err) {
-        if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) {
-          return null;
-        }
-        const { message, isSessionExpired, isMissingDriveScope } = handleErrorMessage(err);
-        set({
-          errorMessage: message,
-          sessionExpired: isSessionExpired,
-          ...(isMissingDriveScope ? { missingDriveScope: true } : {}),
-        });
-        return null;
-      } finally {
-        if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === wsId) {
-          set({ busyMessage: null });
-        }
-      }
     },
 
     deleteItems: async (itemIds) => {
@@ -371,13 +350,6 @@ export function createOrdersItemsCrudSlice(
           const reparented = await persistReparentAttachmentsToOrder(memWs, boundAttachments);
           const reparentedById = new Map(reparented.map((a) => [a.attachment_id, a]));
           await persistDeleteItems(memWs, itemIds);
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            items: currentSnap.items.filter((i) => !idSet.has(i.item_id)),
-            attachments: currentSnap.attachments.map(
-              (a) => reparentedById.get(a.attachment_id) ?? a,
-            ),
-          };
           const addedDriveOps: PendingDriveOp[] = reparented
             .filter((a) => a.drive_file_id)
             .map((a) => ({
@@ -386,7 +358,13 @@ export function createOrdersItemsCrudSlice(
               fileId: a.drive_file_id,
             }));
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              items: currentSnap.items.filter((i) => !idSet.has(i.item_id)),
+              attachments: currentSnap.attachments.map(
+                (a) => reparentedById.get(a.attachment_id) ?? a,
+              ),
+            },
             addedDriveOps,
             result: boundAttachments,
             toastMessage: fmt(getDict().messages.deletedItems, { count: itemIds.length }),
@@ -410,12 +388,11 @@ export function createOrdersItemsCrudSlice(
           const curTargets = currentSnap.items.filter((i) => idSet.has(i.item_id));
           const updated = await persistItemDecisions(memWs, curTargets, decision);
           const updatedMap = new Map(updated.map((u) => [u.item_id, u]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            items: currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              items: currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
+            },
             result: curTargets,
             toastMessage: getDict().messages.updatedDecisions,
           };
@@ -425,5 +402,37 @@ export function createOrdersItemsCrudSlice(
         },
       });
     },
+  };
+}
+
+export function createOrdersItemsCrudSlice(
+  set: StoreSet,
+  get: StoreGet,
+  persistCurrentBundleToCache: PersistBundleFn,
+  executeOptimisticMutation: ExecuteOptimisticMutationFn,
+  ensureOnlineReadyForCatalogOp: () => Promise<boolean>,
+): Pick<
+  AppState,
+  | 'addOrder'
+  | 'updateOrder'
+  | 'deleteOrder'
+  | 'addItemsToOrder'
+  | 'updateItem'
+  | 'uploadItemImage'
+  | 'deleteItems'
+  | 'setItemsDecision'
+> {
+  return {
+    ...createOrderCrudActions(get, executeOptimisticMutation),
+    ...createItemCrudActions(get, executeOptimisticMutation),
+    uploadItemImage: (file, orderId) =>
+      executeUploadItemImage(
+        set,
+        get,
+        persistCurrentBundleToCache,
+        ensureOnlineReadyForCatalogOp,
+        file,
+        orderId,
+      ),
   };
 }

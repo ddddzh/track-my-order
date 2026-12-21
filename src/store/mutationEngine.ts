@@ -28,6 +28,7 @@ import {
   runWorkspaceExclusive,
   storeRuntime,
 } from './storeRuntime';
+import { downgradeWorkspaceToReadOnly } from './storeStateTransitions';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
@@ -129,14 +130,7 @@ async function handleDirectOptimisticRemoteError(params: {
   }
 
   if (isForbiddenWorkspaceOrApiError(err)) {
-    const curWs = get().activeWorkspace ?? fallbackWs;
-    const roWs: WorkspaceDescriptor = {
-      ...curWs,
-      canEdit: false,
-      canRename: false,
-      canTrash: false,
-      canShare: false,
-    };
+    const roWs = downgradeWorkspaceToReadOnly(get().activeWorkspace ?? fallbackWs);
     set({ activeWorkspace: roWs, syncState: 'permission_denied' });
     void persistCurrentBundleToCache({ workspace: roWs });
     return;
@@ -151,7 +145,24 @@ async function handleDirectOptimisticRemoteError(params: {
   });
 }
 
-async function runDirectOptimisticRemoteWrite<T>(params: {
+function shouldFallbackToFullLockedFlush(p: {
+  get: StoreGet;
+  hadPriorBacklog: boolean;
+  baseChangedDuringCompute: boolean;
+  preFlushedSeq: number;
+  postOptimisticBaseVersion: number;
+  activeBase: DatabaseSnapshot;
+}): boolean {
+  return (
+    p.hadPriorBacklog ||
+    p.baseChangedDuringCompute ||
+    storeRuntime.lastFlushedMutationSeq > p.preFlushedSeq ||
+    storeRuntime.baseSnapshotVersion !== p.postOptimisticBaseVersion ||
+    p.get().baseSnapshot !== p.activeBase
+  );
+}
+
+interface DirectRemoteWriteContext<T> {
   set: StoreSet;
   get: StoreGet;
   persistCurrentBundleToCache: PersistBundleFn;
@@ -171,31 +182,76 @@ async function runDirectOptimisticRemoteWrite<T>(params: {
   computedNextSnapshot: DatabaseSnapshot;
   myAddedSplitKeys: readonly string[];
   myAddedDriveOps: readonly PendingDriveOp[];
-}): Promise<void> {
+}
+
+function commitConfirmedDirectRemoteState<T>(
+  params: DirectRemoteWriteContext<T>,
+  remoteOut: { confirmedSnapshot?: DatabaseSnapshot; confirmedWorkspace?: WorkspaceDescriptor } | void,
+): void {
+  const { set, get, persistCurrentBundleToCache, wsId, mySeq } = params;
+  storeRuntime.lastFlushedMutationSeq = Math.max(storeRuntime.lastFlushedMutationSeq, mySeq);
+  const confirmedSnap = remoteOut?.confirmedSnapshot ?? params.computedNextSnapshot;
+  const confirmedWs = remoteOut?.confirmedWorkspace ?? get().activeWorkspace ?? params.nextWs;
+
+  const liveLocal = get().snapshot ?? confirmedSnap;
+  const liveChangedDuringFlight =
+    storeRuntime.localMutationSeq > mySeq || !snapshotsEqual(liveLocal, params.computedNextSnapshot);
+  const finalLocal = liveChangedDuringFlight ? liveLocal : confirmedSnap;
+
+  const curMeta = get().syncMeta;
+  const nextSplitLineage = { ...curMeta.splitLineage };
+  for (const k of params.myAddedSplitKeys) {
+    delete nextSplitLineage[k];
+  }
+  const nextDriveOps = subtractConsumedDriveOps(curMeta.pendingDriveOps, params.myAddedDriveOps);
+
+  const clearedMeta: WorkspaceSyncMeta = {
+    splitLineage: liveChangedDuringFlight ? nextSplitLineage : {},
+    pendingDriveOps: liveChangedDuringFlight ? nextDriveOps : [],
+    pendingAttachmentCount: curMeta.pendingAttachmentCount,
+  };
+  const remainingUnsynced = countUnsyncedChanges(confirmedSnap, finalLocal, clearedMeta);
+  const syncedAt = nowIso();
+
+  set({
+    activeWorkspace: confirmedWs,
+    ...(liveChangedDuringFlight ? {} : buildSnapshotStatePatch(confirmedSnap)),
+    baseSnapshot: cloneSnapshot(confirmedSnap),
+    syncMeta: clearedMeta,
+    unsyncedCount: remainingUnsynced,
+    syncState: remainingUnsynced > 0 ? 'pending_push' : 'idle',
+    lastSyncedAt: syncedAt,
+    sessionExpired: false,
+  });
+
+  void persistCurrentBundleToCache({
+    workspace: confirmedWs,
+    localSnapshot: finalLocal,
+    baseSnapshot: confirmedSnap,
+    syncMeta: clearedMeta,
+    lastSyncedAt: syncedAt,
+  });
+  if (
+    remainingUnsynced > 0 &&
+    !hasPendingWorkspaceWriteWaiters(wsId) &&
+    confirmedWs.canEdit &&
+    isOnlineWithValidToken()
+  ) {
+    void get().flushAndRevalidateWorkspace({ silent: true });
+  }
+}
+
+async function runDirectOptimisticRemoteWrite<T>(params: DirectRemoteWriteContext<T>): Promise<void> {
   const { set, get, persistCurrentBundleToCache, runFlushLocked, wsId, startEpoch, mySeq } = params;
-  if (
-    storeRuntime.syncEpoch !== startEpoch ||
-    get().activeWorkspace?.id !== wsId ||
-    !get().activeWorkspace?.canEdit
-  ) {
+  const isInvalidLive = () =>
+    storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId;
+  if (isInvalidLive() || !get().activeWorkspace?.canEdit || storeRuntime.lastFlushedMutationSeq >= mySeq) {
     return;
   }
-
-  if (storeRuntime.lastFlushedMutationSeq >= mySeq) {
-    return;
-  }
-
-  if (
-    params.hadPriorBacklog ||
-    params.baseChangedDuringCompute ||
-    storeRuntime.lastFlushedMutationSeq > params.preFlushedSeq ||
-    storeRuntime.baseSnapshotVersion !== params.postOptimisticBaseVersion ||
-    get().baseSnapshot !== params.activeBase
-  ) {
+  if (shouldFallbackToFullLockedFlush(params)) {
     await runFlushLocked(wsId, startEpoch, { silent: true });
     return;
   }
-
   try {
     const remoteOut = await params.mutationParams.executeDirectRemote(
       params.nextWs,
@@ -203,61 +259,10 @@ async function runDirectOptimisticRemoteWrite<T>(params: {
       params.computedResult,
       params.computedNextSnapshot,
     );
-    if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) return;
-
-    storeRuntime.lastFlushedMutationSeq = Math.max(storeRuntime.lastFlushedMutationSeq, mySeq);
-    const confirmedSnap = remoteOut?.confirmedSnapshot ?? params.computedNextSnapshot;
-    const confirmedWs = remoteOut?.confirmedWorkspace ?? get().activeWorkspace ?? params.nextWs;
-
-    const liveLocal = get().snapshot ?? confirmedSnap;
-    const liveChangedDuringFlight =
-      storeRuntime.localMutationSeq > mySeq ||
-      !snapshotsEqual(liveLocal, params.computedNextSnapshot);
-    const finalLocal = liveChangedDuringFlight ? liveLocal : confirmedSnap;
-
-    const curMeta = get().syncMeta;
-    const nextSplitLineage = { ...curMeta.splitLineage };
-    for (const k of params.myAddedSplitKeys) {
-      delete nextSplitLineage[k];
-    }
-    const nextDriveOps = subtractConsumedDriveOps(curMeta.pendingDriveOps, params.myAddedDriveOps);
-
-    const clearedMeta: WorkspaceSyncMeta = {
-      splitLineage: liveChangedDuringFlight ? nextSplitLineage : {},
-      pendingDriveOps: liveChangedDuringFlight ? nextDriveOps : [],
-      pendingAttachmentCount: curMeta.pendingAttachmentCount,
-    };
-    const remainingUnsynced = countUnsyncedChanges(confirmedSnap, finalLocal, clearedMeta);
-    const syncedAt = nowIso();
-
-    set({
-      activeWorkspace: confirmedWs,
-      ...(liveChangedDuringFlight ? {} : buildSnapshotStatePatch(confirmedSnap)),
-      baseSnapshot: cloneSnapshot(confirmedSnap),
-      syncMeta: clearedMeta,
-      unsyncedCount: remainingUnsynced,
-      syncState: remainingUnsynced > 0 ? 'pending_push' : 'idle',
-      lastSyncedAt: syncedAt,
-      sessionExpired: false,
-    });
-
-    void persistCurrentBundleToCache({
-      workspace: confirmedWs,
-      localSnapshot: finalLocal,
-      baseSnapshot: confirmedSnap,
-      syncMeta: clearedMeta,
-      lastSyncedAt: syncedAt,
-    });
-    if (
-      remainingUnsynced > 0 &&
-      !hasPendingWorkspaceWriteWaiters(wsId) &&
-      confirmedWs.canEdit &&
-      isOnlineWithValidToken()
-    ) {
-      void get().flushAndRevalidateWorkspace({ silent: true });
-    }
+    if (isInvalidLive()) return;
+    commitConfirmedDirectRemoteState(params, remoteOut);
   } catch (err) {
-    if (storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId) return;
+    if (isInvalidLive()) return;
     await handleDirectOptimisticRemoteError({
       err,
       set,
@@ -266,6 +271,115 @@ async function runDirectOptimisticRemoteWrite<T>(params: {
       fallbackWs: params.nextWs,
     });
   }
+}
+
+function commitMemoryWorkspaceMutation<T>(
+  set: StoreSet,
+  computed: Awaited<ReturnType<OptimisticMutationParams<T>['computeLocal']>>,
+): T {
+  set({
+    ...(computed.nextWorkspace ? { activeWorkspace: computed.nextWorkspace } : {}),
+    ...buildSnapshotStatePatch(computed.nextSnapshot),
+    baseSnapshot: cloneSnapshot(computed.nextSnapshot),
+    syncMeta: createEmptySyncMeta(),
+    unsyncedCount: 0,
+    syncState: 'idle',
+    ...(computed.toastMessage !== undefined
+      ? { toastMessage: computed.toastMessage, toastAction: null }
+      : {}),
+    ...(computed.stateExtras ?? {}),
+  });
+  return computed.result;
+}
+
+function applyGoogleOptimisticLocalState<T>(params: {
+  set: StoreSet;
+  get: StoreGet;
+  persistCurrentBundleToCache: PersistBundleFn;
+  activeWorkspace: WorkspaceDescriptor;
+  preSnapshot: DatabaseSnapshot;
+  effectiveBase: DatabaseSnapshot;
+  preComputeBaseVersion: number;
+  computed: Awaited<ReturnType<OptimisticMutationParams<T>['computeLocal']>>;
+}) {
+  const { set, get, persistCurrentBundleToCache, activeWorkspace, preSnapshot, effectiveBase, computed } =
+    params;
+  const baseChangedDuringCompute = storeRuntime.baseSnapshotVersion !== params.preComputeBaseVersion;
+  const liveSyncMetaAfterCompute = cloneSyncMeta(get().syncMeta);
+  const myAddedSplitKeys = Object.keys(computed.addedSplitLineage ?? {});
+  const myAddedDriveOps = computed.addedDriveOps ?? [];
+  const nextSyncMeta: WorkspaceSyncMeta = {
+    splitLineage: {
+      ...liveSyncMetaAfterCompute.splitLineage,
+      ...(computed.addedSplitLineage ?? {}),
+    },
+    pendingDriveOps: [...liveSyncMetaAfterCompute.pendingDriveOps, ...myAddedDriveOps],
+    pendingAttachmentCount: liveSyncMetaAfterCompute.pendingAttachmentCount,
+  };
+
+  const liveSnapAfterCompute = get().snapshot;
+  const optimisticLocal =
+    liveSnapAfterCompute && (baseChangedDuringCompute || liveSnapAfterCompute !== preSnapshot)
+      ? mergeSnapshots3Way(preSnapshot, liveSnapAfterCompute, computed.nextSnapshot, nextSyncMeta)
+          .mergedSnapshot
+      : computed.nextSnapshot;
+
+  const activeBase = get().baseSnapshot ?? effectiveBase;
+  const nextWs = computed.nextWorkspace ?? get().activeWorkspace ?? activeWorkspace;
+  const optimisticUnsynced = countUnsyncedChanges(activeBase, optimisticLocal, nextSyncMeta);
+
+  const hasTokenNow = Boolean(getCachedSession());
+  const missingScopeNow =
+    !hasTokenNow && (get().missingDriveScope || Boolean(getScopeInsufficientSession()));
+  const canWriteNow = isOnlineWithValidToken();
+  const preFlushedSeq = storeRuntime.lastFlushedMutationSeq;
+  const mySeq = ++storeRuntime.localMutationSeq;
+
+  set({
+    activeWorkspace: nextWs,
+    ...buildSnapshotStatePatch(optimisticLocal),
+    ...(get().baseSnapshot ? {} : { baseSnapshot: activeBase }),
+    syncMeta: nextSyncMeta,
+    unsyncedCount: optimisticUnsynced,
+    syncState: canWriteNow ? 'syncing' : 'pending_push',
+    missingDriveScope: missingScopeNow ? true : get().missingDriveScope,
+    sessionExpired: !hasTokenNow && !missingScopeNow ? true : get().sessionExpired,
+    errorMessage: null,
+    ...(computed.toastMessage !== undefined
+      ? { toastMessage: computed.toastMessage, toastAction: null }
+      : {}),
+    ...(computed.stateExtras ?? {}),
+  });
+  const postOptimisticBaseVersion = storeRuntime.baseSnapshotVersion;
+
+  void persistCurrentBundleToCache({
+    workspace: nextWs,
+    localSnapshot: optimisticLocal,
+    baseSnapshot: activeBase,
+    syncMeta: nextSyncMeta,
+  });
+
+  scheduleOrphanedAttachmentReconcile({
+    set,
+    get,
+    persistCurrentBundleToCache,
+    email: get().userProfile?.email || get().rememberedAccount?.email,
+    workspaceId: nextWs.id,
+    preSnapshot,
+    optimisticLocal,
+  });
+
+  return {
+    canWriteNow,
+    nextWs,
+    activeBase,
+    baseChangedDuringCompute,
+    postOptimisticBaseVersion,
+    preFlushedSeq,
+    mySeq,
+    myAddedSplitKeys,
+    myAddedDriveOps,
+  };
 }
 
 export function createOptimisticMutationExecutor(
@@ -283,8 +397,7 @@ export function createOptimisticMutationExecutor(
       get().baseSnapshot && get().activeWorkspace?.id === activeWorkspace.id
         ? get().baseSnapshot!
         : cloneSnapshot(snapshot);
-    const prevSyncMeta = cloneSyncMeta(get().syncMeta);
-    const hadPriorBacklog = hasUnsyncedChanges(effectiveBase, snapshot, prevSyncMeta);
+    const hadPriorBacklog = hasUnsyncedChanges(effectiveBase, snapshot, cloneSyncMeta(get().syncMeta));
 
     const startEpoch = storeRuntime.syncEpoch;
     const memoryWs: WorkspaceDescriptor = { ...activeWorkspace, mode: 'memory' };
@@ -293,8 +406,7 @@ export function createOptimisticMutationExecutor(
       computed = await params.computeLocal(memoryWs, snapshot);
     } catch (err) {
       if (storeRuntime.syncEpoch === startEpoch && get().activeWorkspace?.id === activeWorkspace.id) {
-        const { message } = handleErrorMessage(err);
-        set({ errorMessage: message, busyMessage: null });
+        set({ errorMessage: handleErrorMessage(err).message, busyMessage: null });
       }
       return null;
     }
@@ -307,91 +419,24 @@ export function createOptimisticMutationExecutor(
     }
 
     if (activeWorkspace.mode !== 'google') {
-      set({
-        ...(computed.nextWorkspace ? { activeWorkspace: computed.nextWorkspace } : {}),
-        ...buildSnapshotStatePatch(computed.nextSnapshot),
-        baseSnapshot: cloneSnapshot(computed.nextSnapshot),
-        syncMeta: createEmptySyncMeta(),
-        unsyncedCount: 0,
-        syncState: 'idle',
-        ...(computed.toastMessage !== undefined
-          ? { toastMessage: computed.toastMessage, toastAction: null }
-          : {}),
-        ...(computed.stateExtras ?? {}),
-      });
-      return computed.result;
+      return commitMemoryWorkspaceMutation(set, computed);
     }
 
-    const baseChangedDuringCompute = storeRuntime.baseSnapshotVersion !== preComputeBaseVersion;
-    const liveSyncMetaAfterCompute = cloneSyncMeta(get().syncMeta);
-    const myAddedSplitKeys = Object.keys(computed.addedSplitLineage ?? {});
-    const myAddedDriveOps = computed.addedDriveOps ?? [];
-    const nextSyncMeta: WorkspaceSyncMeta = {
-      splitLineage: {
-        ...liveSyncMetaAfterCompute.splitLineage,
-        ...(computed.addedSplitLineage ?? {}),
-      },
-      pendingDriveOps: [...liveSyncMetaAfterCompute.pendingDriveOps, ...myAddedDriveOps],
-      pendingAttachmentCount: liveSyncMetaAfterCompute.pendingAttachmentCount,
-    };
-
-    const liveSnapAfterCompute = get().snapshot;
-    const optimisticLocal =
-      liveSnapAfterCompute && (baseChangedDuringCompute || liveSnapAfterCompute !== snapshot)
-        ? mergeSnapshots3Way(snapshot, liveSnapAfterCompute, computed.nextSnapshot, nextSyncMeta)
-            .mergedSnapshot
-        : computed.nextSnapshot;
-
-    const activeBase = get().baseSnapshot ?? effectiveBase;
-    const nextWs = computed.nextWorkspace ?? get().activeWorkspace ?? activeWorkspace;
-    const optimisticUnsynced = countUnsyncedChanges(activeBase, optimisticLocal, nextSyncMeta);
-
-    const hasTokenNow = Boolean(getCachedSession());
-    const missingScopeNow =
-      !hasTokenNow && (get().missingDriveScope || Boolean(getScopeInsufficientSession()));
-    const canWriteNow = isOnlineWithValidToken();
-    const preFlushedSeq = storeRuntime.lastFlushedMutationSeq;
-    const mySeq = ++storeRuntime.localMutationSeq;
-
-    set({
-      activeWorkspace: nextWs,
-      ...buildSnapshotStatePatch(optimisticLocal),
-      ...(get().baseSnapshot ? {} : { baseSnapshot: activeBase }),
-      syncMeta: nextSyncMeta,
-      unsyncedCount: optimisticUnsynced,
-      syncState: canWriteNow ? 'syncing' : 'pending_push',
-      missingDriveScope: missingScopeNow ? true : get().missingDriveScope,
-      sessionExpired: !hasTokenNow && !missingScopeNow ? true : get().sessionExpired,
-      errorMessage: null,
-      ...(computed.toastMessage !== undefined
-        ? { toastMessage: computed.toastMessage, toastAction: null }
-        : {}),
-      ...(computed.stateExtras ?? {}),
-    });
-    const postOptimisticBaseVersion = storeRuntime.baseSnapshotVersion;
-
-    void persistCurrentBundleToCache({
-      workspace: nextWs,
-      localSnapshot: optimisticLocal,
-      baseSnapshot: activeBase,
-      syncMeta: nextSyncMeta,
-    });
-
-    scheduleOrphanedAttachmentReconcile({
+    const staged = applyGoogleOptimisticLocalState({
       set,
       get,
       persistCurrentBundleToCache,
-      email: get().userProfile?.email || get().rememberedAccount?.email,
-      workspaceId: nextWs.id,
+      activeWorkspace,
       preSnapshot: snapshot,
-      optimisticLocal,
+      effectiveBase,
+      preComputeBaseVersion,
+      computed,
     });
-
-    if (!canWriteNow) {
+    if (!staged.canWriteNow) {
       return computed.result;
     }
 
-    const wsId = nextWs.id;
+    const wsId = staged.nextWs.id;
     const remotePromise = runWorkspaceExclusive(wsId, () =>
       runDirectOptimisticRemoteWrite({
         set,
@@ -401,18 +446,18 @@ export function createOptimisticMutationExecutor(
         mutationParams: params,
         wsId,
         startEpoch,
-        mySeq,
-        preFlushedSeq,
+        mySeq: staged.mySeq,
+        preFlushedSeq: staged.preFlushedSeq,
         hadPriorBacklog,
-        baseChangedDuringCompute,
-        postOptimisticBaseVersion,
-        activeBase,
+        baseChangedDuringCompute: staged.baseChangedDuringCompute,
+        postOptimisticBaseVersion: staged.postOptimisticBaseVersion,
+        activeBase: staged.activeBase,
         preSnapshot: snapshot,
-        nextWs,
+        nextWs: staged.nextWs,
         computedResult: computed.result,
         computedNextSnapshot: computed.nextSnapshot,
-        myAddedSplitKeys,
-        myAddedDriveOps,
+        myAddedSplitKeys: staged.myAddedSplitKeys,
+        myAddedDriveOps: staged.myAddedDriveOps,
       }),
     );
 

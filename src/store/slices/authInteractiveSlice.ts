@@ -1,8 +1,5 @@
 import type { GoogleUserProfile } from '../../types/domain';
-import {
-  clearAllAttachmentPreviewCaches,
-  clearNegativeAttachmentPreviewCache,
-} from '../../lib/attachmentPreview';
+import { clearNegativeAttachmentPreviewCache } from '../../lib/attachmentPreview';
 import {
   getRememberedAccount,
   getScopeInsufficientSession,
@@ -10,19 +7,13 @@ import {
   requestGoogleAccessToken,
 } from '../../lib/google/auth';
 import { getSavedApplicationsFolder } from '../../lib/google/config';
-import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import {
   clearActiveBootCache,
-  createEmptySyncMeta,
   flushPendingCacheWrites,
   normalizeCacheAccountEmail,
   purgeAllPersistedCaches,
 } from '../../lib/snapshotCache';
-import {
-  clearItemThumbnailMemoryCache,
-  clearNegativeItemThumbnailCache,
-} from '../../lib/thumbnailCache';
-import { resetAllViewSessionStates } from '../../lib/viewSessionState';
+import { clearNegativeItemThumbnailCache } from '../../lib/thumbnailCache';
 import {
   buildWorkspaceLinkParams,
   consumePendingWorkspaceLink,
@@ -30,51 +21,20 @@ import {
   savePendingWorkspaceLink,
   type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
-import { clearWorkspaceFolderCaches } from '../../services/workspaceService';
 import { loadRecentWorkspaces } from '../../services/workspaceService';
 import { fmt, getDict } from '../../i18n';
-import { bumpSyncEpoch, revokeAllPendingAttachmentRecordUrls } from '../storeRuntime';
 import {
-  buildSnapshotStatePatch,
+  buildResetWorkspaceStatePatch,
+  clearBrowserWorkspaceLocation,
+  resetInMemoryCachesForAccountChange,
+} from '../storeStateTransitions';
+import {
   handleErrorMessage,
-  setBrowserHash,
   type AppState,
   type PersistBundleFn,
   type StoreGet,
   type StoreSet,
 } from '../storeTypes';
-
-function clearCachesOnAccountSwitch(get: StoreGet): void {
-  bumpSyncEpoch();
-  revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-  clearAllAttachmentPreviewCaches();
-  clearItemThumbnailMemoryCache();
-  clearWorkspaceFolderCaches();
-  resetAllViewSessionStates();
-}
-
-function buildResetWorkspacePatch() {
-  return {
-    discoveredWorkspaces: [],
-    recentWorkspaces: [],
-    activeWorkspace: null,
-    ...buildSnapshotStatePatch(null),
-    baseSnapshot: null,
-    pendingAttachmentRecords: [],
-    permissionDeniedRemoteSnapshot: null,
-    syncMeta: createEmptySyncMeta(),
-    unsyncedCount: 0,
-    syncState: 'idle' as const,
-    lastSyncedAt: null,
-    accessBlocked: null,
-    selectedOrderId: null,
-    orderFocusTarget: null,
-    activeShipmentId: null,
-    activeReturnId: null,
-    shareModalOpen: false,
-    shareTargetWorkspace: null,
-  };
-}
 
 function resolveCurrentEmailHint(get: StoreGet): string | undefined {
   return (
@@ -221,7 +181,7 @@ async function executeSignInWithGoogle(
     const accountChanged = switchAccount || Boolean(prevEmail && normEmail && prevEmail !== normEmail);
 
     if (accountChanged) {
-      clearCachesOnAccountSwitch(get);
+      resetInMemoryCachesForAccountChange(get().pendingAttachmentRecords);
       if (switchAccount) await purgeAllPersistedCaches();
       else clearActiveBootCache();
     } else if (hasDriveScope) {
@@ -238,7 +198,7 @@ async function executeSignInWithGoogle(
       driveScopeRetryNotice: false,
       accessBlocked: null,
       errorMessage: null,
-      ...(accountChanged ? buildResetWorkspacePatch() : {}),
+      ...(accountChanged ? buildResetWorkspaceStatePatch() : {}),
       recentWorkspaces: email ? loadRecentWorkspaces(email) : [],
       applicationsFolder: getSavedApplicationsFolder(email),
       toastMessage: hasDriveScope ? buildSignedInToast(profile) : null,
@@ -282,12 +242,11 @@ async function executeGrantDrivePermission(
     const nextEmail = normalizeCacheAccountEmail(profile?.email);
     const accountChanged = Boolean(prevEmail && nextEmail && prevEmail !== nextEmail);
     if (accountChanged) {
-      clearCachesOnAccountSwitch(get);
+      resetInMemoryCachesForAccountChange(get().pendingAttachmentRecords);
       clearActiveBootCache();
       if (ws) {
         savePendingWorkspaceLink(null);
-        setBrowserHash('');
-        syncDynamicWebAppManifest(null);
+        clearBrowserWorkspaceLocation();
       }
     }
 
@@ -300,7 +259,7 @@ async function executeGrantDrivePermission(
         sessionExpired: false,
         missingDriveScope: true,
         driveScopeRetryNotice: true,
-        ...(accountChanged ? buildResetWorkspacePatch() : {}),
+        ...(accountChanged ? buildResetWorkspaceStatePatch() : {}),
         applicationsFolder: getSavedApplicationsFolder(nextProfile?.email),
         errorMessage:
           !accountChanged && get().activeWorkspace
@@ -320,7 +279,7 @@ async function executeGrantDrivePermission(
       missingDriveScope: false,
       driveScopeRetryNotice: false,
       accessBlocked: null,
-      ...(accountChanged ? buildResetWorkspacePatch() : {}),
+      ...(accountChanged ? buildResetWorkspaceStatePatch() : {}),
       applicationsFolder: getSavedApplicationsFolder(nextProfile?.email),
       errorMessage: null,
       toastMessage: getDict().drivePermission.grantedToast,
@@ -371,11 +330,10 @@ async function executeReconnectGoogle(
     });
     const nextEmail = normalizeCacheAccountEmail(profile?.email);
     if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-      clearCachesOnAccountSwitch(get);
+      resetInMemoryCachesForAccountChange(get().pendingAttachmentRecords);
       clearActiveBootCache();
       savePendingWorkspaceLink(null);
-      setBrowserHash('');
-      syncDynamicWebAppManifest(null);
+      clearBrowserWorkspaceLocation();
       set({
         isAuthenticated: true,
         userProfile: profile,
@@ -383,7 +341,7 @@ async function executeReconnectGoogle(
         sessionExpired: false,
         missingDriveScope: !hasDriveScope,
         driveScopeRetryNotice: false,
-        ...buildResetWorkspacePatch(),
+        ...buildResetWorkspaceStatePatch(),
         applicationsFolder: getSavedApplicationsFolder(profile?.email),
         toastMessage: hasDriveScope ? buildSignedInToast(profile) : null,
         toastAction: null,

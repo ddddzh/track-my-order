@@ -7,7 +7,7 @@ import type {
   ShipmentStatus,
   WorkspaceDescriptor,
 } from '../types/domain';
-import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
+import { normalizeTrackingUrl } from '../lib/carrier';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import {
   entityRecordToMap,
@@ -21,7 +21,6 @@ import {
   updateCellsByIdRaw,
   type CellPatchById,
 } from '../lib/google/sheetsClient';
-import { resolveOrCreateNamedEntity } from './workspaceCore';
 import {
   resolveCarrierEntityMutation,
   resolveLiveItemBindings,
@@ -423,18 +422,18 @@ export async function persistCreateShipmentWithBinding(
   const shipmentId = createId('shp');
   const trackingNumber = (shipmentInput.tracking_number ?? '').trim();
   const trackingUrl = normalizeTrackingUrl(shipmentInput.tracking_url);
-  let carrier =
-    (shipmentInput.carrier ?? '').trim() || detectCarrier(trackingNumber, trackingUrl);
-  let carrierId = (shipmentInput.carrier_id ?? '').trim();
-  const createdEntities: EntityRecord[] = [];
-
-  if (currentSnapshot) {
-    const entityPool = [...(currentSnapshot.entities ?? [])];
-    const resolved = resolveOrCreateNamedEntity(entityPool, 'carrier', carrier, carrierId, now);
-    carrier = resolved.name;
-    carrierId = resolved.entity_id;
-    if (resolved.created) createdEntities.push(resolved.created);
-  }
+  const carrierRes = resolveCarrierEntityMutation({
+    existingCarrier: '',
+    existingCarrierId: undefined,
+    inputCarrier: shipmentInput.carrier ?? '',
+    inputCarrierId: shipmentInput.carrier_id,
+    trackingNumber,
+    trackingUrl,
+    currentSnapshot,
+    preserveIdOnUntouchedCarrier: false,
+    now,
+  });
+  const { carrier, carrierId, createdEntities } = carrierRes;
 
   const shipment: ShipmentRecord = {
     shipment_id: shipmentId,

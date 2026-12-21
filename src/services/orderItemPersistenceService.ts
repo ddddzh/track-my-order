@@ -8,10 +8,9 @@ import type {
   ReturnWindowAnchor,
   WorkspaceDescriptor,
 } from '../types/domain';
-import { buildOrderAttachmentsFolderName } from '../lib/attachmentNaming';
 import { clearAttachmentPreviewCache } from '../lib/attachmentPreview';
 import { createId, nowIso, todayDateString } from '../lib/id';
-import { renameDriveFile, trashDriveFile } from '../lib/google/driveClient';
+import { trashDriveFile } from '../lib/google/driveClient';
 import {
   entityRecordToMap,
   itemRecordToMap,
@@ -25,9 +24,9 @@ import {
 } from '../lib/google/sheetsClient';
 import {
   evictOrderAttachmentFolderCache,
-  resolveCanonicalMerchantForFolder,
   resolveLinkedPaymentCard,
   resolveOrCreateNamedEntity,
+  syncOrderAttachmentFolderNames,
 } from './workspaceCore';
 import { buildNewItemRecords, type NewItemInput } from './itemPersistenceService';
 
@@ -315,23 +314,30 @@ function applyScalarOrderPatch(
   };
 }
 
+const SINGLE_ORDER_FOLDER_SYNC_WORKSPACE: WorkspaceDescriptor = {
+  id: '',
+  name: '',
+  mode: 'google',
+  canEdit: true,
+  canRename: false,
+  canTrash: false,
+  canShare: false,
+  lastOpenedAt: '',
+};
+
 export async function syncSingleOrderDriveFolderOnUpdate(
   existing: OrderRecord,
   order: OrderRecord,
   prevEntities: readonly EntityRecord[] | undefined,
   nextEntities: readonly EntityRecord[] | undefined,
 ): Promise<void> {
-  if (!order.attachments_folder_id) return;
-  const oldMerchant = resolveCanonicalMerchantForFolder(existing, prevEntities);
-  const newMerchant = resolveCanonicalMerchantForFolder(order, nextEntities);
-  const oldFolderName = buildOrderAttachmentsFolderName(existing, oldMerchant);
-  const newFolderName = buildOrderAttachmentsFolderName(order, newMerchant);
-  if (newFolderName === oldFolderName) return;
-  try {
-    await renameDriveFile(order.attachments_folder_id, newFolderName);
-  } catch {
-    // Best-effort: collaborators under drive.file may lack rename permission on owner-created folders
-  }
+  await syncOrderAttachmentFolderNames(
+    SINGLE_ORDER_FOLDER_SYNC_WORKSPACE,
+    [existing],
+    [order],
+    prevEntities,
+    nextEntities,
+  );
 }
 
 export async function persistUpdateOrder(

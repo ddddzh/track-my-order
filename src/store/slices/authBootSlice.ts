@@ -1,54 +1,32 @@
 import type { GoogleUserProfile } from '../../types/domain';
-import { clearAllAttachmentPreviewCaches } from '../../lib/attachmentPreview';
 import {
-  canAttemptSilentReconnect,
-  consumeOAuthRedirectHash,
-  getRememberedAccount,
-  getScopeInsufficientSession,
-  isIosStandalonePwa,
-  isPendingAccountSwitchRedirect,
-  preloadGisScript,
-  startSilentOAuthReconnect,
-  syncCachedSessionFromStorage,
-  type StoredToken,
+  canAttemptSilentReconnect, consumeOAuthRedirectHash, getRememberedAccount,
+  getScopeInsufficientSession, isIosStandalonePwa, isPendingAccountSwitchRedirect,
+  preloadGisScript, startSilentOAuthReconnect, syncCachedSessionFromStorage, type StoredToken,
 } from '../../lib/google/auth';
 import { getSavedApplicationsFolder } from '../../lib/google/config';
 import { syncDynamicWebAppManifest } from '../../lib/pwaManifest';
 import {
-  clearActiveBootCache,
-  cloneSyncMeta,
-  createEmptySyncMeta,
-  listPendingAttachments,
-  loadWorkspaceCacheBundle,
-  normalizeCacheAccountEmail,
-  purgeAllPersistedCaches,
-  readActiveBootPointer,
-  type WorkspaceSyncMeta,
+  clearActiveBootCache, cloneSyncMeta, listPendingAttachments, loadWorkspaceCacheBundle,
+  normalizeCacheAccountEmail, purgeAllPersistedCaches, readActiveBootPointer, type WorkspaceSyncMeta,
 } from '../../lib/snapshotCache';
 import { countUnsyncedChanges } from '../../lib/syncMerge';
-import { clearItemThumbnailMemoryCache } from '../../lib/thumbnailCache';
-import { resetAllViewSessionStates } from '../../lib/viewSessionState';
 import {
-  buildWorkspaceHash,
-  buildWorkspaceLinkParams,
-  consumePendingWorkspaceLink,
-  getLastWorkspaceLink,
-  getWorkspaceDisplayName,
-  loadPendingWorkspaceLink,
-  parseWorkspaceLinkFromLocation,
-  saveLastWorkspaceLink,
-  savePendingWorkspaceLink,
-  type WorkspaceLinkParams,
+  buildWorkspaceHash, buildWorkspaceLinkParams, consumePendingWorkspaceLink, getLastWorkspaceLink,
+  loadPendingWorkspaceLink, parseWorkspaceLinkFromLocation, savePendingWorkspaceLink, type WorkspaceLinkParams,
 } from '../../lib/workspaceUrl';
-import { clearWorkspaceFolderCaches, loadRecentWorkspaces } from '../../services/workspaceService';
+import { loadRecentWorkspaces } from '../../services/workspaceService';
 import { fmt, getDict } from '../../i18n';
 import {
-  bumpSyncEpoch,
   computeFrame0BootState,
   materializePendingAttachmentRecords,
-  revokeAllPendingAttachmentRecordUrls,
   storeRuntime,
 } from '../storeRuntime';
+import {
+  buildResetWorkspaceStatePatch,
+  resetInMemoryCachesForAccountChange,
+  syncBrowserWorkspaceLocation,
+} from '../storeStateTransitions';
 import {
   buildSnapshotStatePatch,
   handleErrorMessage,
@@ -60,18 +38,56 @@ import {
   type WorkspaceSyncState,
 } from '../storeTypes';
 
-type HydrateFromCacheFn = (
-  email: string | undefined | null,
-  targetSheetId: string,
-) => Promise<boolean>;
+type HydrateFromCacheFn = (email: string | undefined | null, targetSheetId: string) => Promise<boolean>;
 
-function resetInMemoryCachesForAccountChange(get: StoreGet): void {
-  bumpSyncEpoch();
-  revokeAllPendingAttachmentRecordUrls(get().pendingAttachmentRecords);
-  clearAllAttachmentPreviewCaches();
-  clearItemThumbnailMemoryCache();
-  clearWorkspaceFolderCaches();
-  resetAllViewSessionStates();
+interface BootRestoreContext {
+  set: StoreSet;
+  get: StoreGet;
+  hydrateFromCacheIfAvailable: HydrateFromCacheFn;
+  urlLink: WorkspaceLinkParams | null;
+  cachedSession: StoredToken | null;
+  missingDriveScope: boolean;
+  remembered: GoogleUserProfile | null;
+  effectiveProfile: GoogleUserProfile | null;
+}
+
+async function refreshAlreadyHydratedActiveWorkspace(
+  set: StoreSet,
+  get: StoreGet,
+  email: string,
+  targetSheetId: string,
+  startEpoch: number,
+): Promise<boolean> {
+  const pendingAtts = await listPendingAttachments(email, targetSheetId);
+  const live = get();
+  if (storeRuntime.syncEpoch !== startEpoch || live.activeWorkspace?.id !== targetSheetId || !live.snapshot) {
+    return false;
+  }
+  const nextPendingRecords = materializePendingAttachmentRecords(pendingAtts, live.pendingAttachmentRecords);
+  const mergedMeta: WorkspaceSyncMeta = { ...cloneSyncMeta(live.syncMeta), pendingAttachmentCount: pendingAtts.length };
+  const unsynced = countUnsyncedChanges(live.baseSnapshot, live.snapshot, mergedMeta);
+  const hasToken = Boolean(syncCachedSessionFromStorage());
+  const nextSyncState: WorkspaceSyncState =
+    live.syncState === 'syncing' || live.syncState === 'permission_denied'
+      ? live.syncState
+      : unsynced > 0
+        ? 'pending_push'
+        : hasToken
+          ? 'idle'
+          : 'cached_offline';
+  syncBrowserWorkspaceLocation(live.activeWorkspace, live.snapshot.meta, {
+    staySignedIn: live.staySignedIn,
+    email,
+  });
+  set({
+    pendingAttachmentRecords: nextPendingRecords,
+    syncMeta: mergedMeta,
+    unsyncedCount: unsynced,
+    syncState: nextSyncState,
+    busyMessage: null,
+    pendingLink: null,
+  });
+  return true;
 }
 
 function createHydrateFromCacheHelper(
@@ -84,53 +100,37 @@ function createHydrateFromCacheHelper(
     const startEpoch = storeRuntime.syncEpoch;
     const current = get();
     if (current.activeWorkspace?.id === targetSheetId && current.snapshot && !current.isHydratingCache) {
-      const pendingAtts = await listPendingAttachments(email, targetSheetId);
-      const live = get();
-      if (storeRuntime.syncEpoch !== startEpoch || live.activeWorkspace?.id !== targetSheetId || !live.snapshot) {
-        return false;
-      }
-      const nextPendingRecords = materializePendingAttachmentRecords(pendingAtts, live.pendingAttachmentRecords);
-      const mergedMeta: WorkspaceSyncMeta = { ...cloneSyncMeta(live.syncMeta), pendingAttachmentCount: pendingAtts.length };
-      const unsynced = countUnsyncedChanges(live.baseSnapshot, live.snapshot, mergedMeta);
-      const hasToken = Boolean(syncCachedSessionFromStorage());
-      const nextSyncState: WorkspaceSyncState =
-        live.syncState === 'syncing' || live.syncState === 'permission_denied'
-          ? live.syncState
-          : unsynced > 0
-            ? 'pending_push'
-            : hasToken
-              ? 'idle'
-              : 'cached_offline';
-      const linkParams = buildWorkspaceLinkParams(live.activeWorkspace, live.snapshot.meta);
-      if (live.staySignedIn) saveLastWorkspaceLink(linkParams, email);
-      setBrowserHash(buildWorkspaceHash(linkParams));
-      syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(live.activeWorkspace));
-      set({
-        pendingAttachmentRecords: nextPendingRecords,
-        syncMeta: mergedMeta,
-        unsyncedCount: unsynced,
-        syncState: nextSyncState,
-        busyMessage: null,
-        pendingLink: null,
-      });
-      return true;
+      return refreshAlreadyHydratedActiveWorkspace(set, get, email, targetSheetId, startEpoch);
     }
 
     const cachedBundle = await loadWorkspaceCacheBundle(email, targetSheetId);
     if (!cachedBundle || storeRuntime.syncEpoch !== startEpoch) return false;
     if (!get().staySignedIn && !cachedBundle.temporaryRedirectOnly) return false;
 
-    storeRuntime.lastAppliedCacheRevision = Math.max(storeRuntime.lastAppliedCacheRevision, cachedBundle.revision);
+    storeRuntime.lastAppliedCacheRevision = Math.max(
+      storeRuntime.lastAppliedCacheRevision,
+      cachedBundle.revision,
+    );
     const pendingAtts = await listPendingAttachments(email, targetSheetId);
     if (storeRuntime.syncEpoch !== startEpoch) return false;
-    const nextPendingRecords = materializePendingAttachmentRecords(pendingAtts, get().pendingAttachmentRecords);
-    const mergedMeta: WorkspaceSyncMeta = { ...cachedBundle.syncMeta, pendingAttachmentCount: pendingAtts.length };
-    const unsynced = countUnsyncedChanges(cachedBundle.baseSnapshot, cachedBundle.localSnapshot, mergedMeta);
+    const nextPendingRecords = materializePendingAttachmentRecords(
+      pendingAtts,
+      get().pendingAttachmentRecords,
+    );
+    const mergedMeta: WorkspaceSyncMeta = {
+      ...cachedBundle.syncMeta,
+      pendingAttachmentCount: pendingAtts.length,
+    };
+    const unsynced = countUnsyncedChanges(
+      cachedBundle.baseSnapshot,
+      cachedBundle.localSnapshot,
+      mergedMeta,
+    );
     const hasToken = Boolean(syncCachedSessionFromStorage());
-    const linkParams = buildWorkspaceLinkParams(cachedBundle.workspace, cachedBundle.localSnapshot.meta);
-    if (get().staySignedIn) saveLastWorkspaceLink(linkParams, email);
-    setBrowserHash(buildWorkspaceHash(linkParams));
-    syncDynamicWebAppManifest(linkParams, getWorkspaceDisplayName(cachedBundle.workspace));
+    syncBrowserWorkspaceLocation(cachedBundle.workspace, cachedBundle.localSnapshot.meta, {
+      staySignedIn: get().staySignedIn,
+      email,
+    });
 
     set({
       activeWorkspace: cachedBundle.workspace,
@@ -169,21 +169,13 @@ async function completeMissingScopeRedirectBoot(params: {
   bootLink: WorkspaceLinkParams | null;
   allowBootRestore: boolean;
 }): Promise<true> {
-  const {
-    set,
-    hydrateFromCacheIfAvailable,
-    profile,
-    email,
-    didSwitchAccount,
-    urlLink,
-    bootLink,
-    allowBootRestore,
-  } = params;
+  const { set, hydrateFromCacheIfAvailable, profile, email, didSwitchAccount, urlLink, bootLink } =
+    params;
   const preservedPending = !didSwitchAccount ? loadPendingWorkspaceLink() : null;
   const targetLink =
     preservedPending ||
     urlLink ||
-    (!didSwitchAccount && allowBootRestore ? bootLink || getLastWorkspaceLink(email) : null);
+    (!didSwitchAccount && params.allowBootRestore ? bootLink || getLastWorkspaceLink(email) : null);
 
   set({
     isAuthenticated: true,
@@ -201,15 +193,94 @@ async function completeMissingScopeRedirectBoot(params: {
     toastAction: null,
   });
 
+  if (targetLink && !(await hydrateFromCacheIfAvailable(email, targetLink.sheetId))) {
+    savePendingWorkspaceLink(targetLink, { persistAcrossRedirect: true });
+    setBrowserHash(buildWorkspaceHash(targetLink));
+    syncDynamicWebAppManifest(targetLink, targetLink.name);
+    set({ pendingLink: targetLink });
+  }
+  return true;
+}
+
+async function resetStateOnRedirectAccountSwitch(params: {
+  set: StoreSet;
+  get: StoreGet;
+  email: string | undefined;
+  explicitSwitchAccount: boolean;
+}): Promise<void> {
+  resetInMemoryCachesForAccountChange(params.get().pendingAttachmentRecords);
+  savePendingWorkspaceLink(null);
+  if (params.explicitSwitchAccount) {
+    await purgeAllPersistedCaches();
+  } else {
+    clearActiveBootCache();
+  }
+  params.set({
+    ...buildResetWorkspaceStatePatch(),
+    recentWorkspaces: params.email ? loadRecentWorkspaces(params.email) : [],
+  });
+}
+
+async function completeGrantedScopeRedirectBoot(params: {
+  set: StoreSet;
+  get: StoreGet;
+  hydrateFromCacheIfAvailable: HydrateFromCacheFn;
+  profile: GoogleUserProfile | null;
+  email: string | undefined;
+  silent: boolean;
+  targetLink: WorkspaceLinkParams | null;
+  urlLink: WorkspaceLinkParams | null;
+}): Promise<true> {
+  const { set, get, hydrateFromCacheIfAvailable, profile, email, silent, targetLink, urlLink } =
+    params;
+  set({
+    isAuthenticated: true,
+    userProfile: profile,
+    rememberedAccount: getRememberedAccount() ?? profile,
+    sessionExpired: false,
+    missingDriveScope: false,
+    driveScopeRetryNotice: false,
+    accessBlocked: null,
+    pendingLink: targetLink ?? null,
+    busyMessage: targetLink ? getDict().messages.syncingDb : null,
+    applicationsFolder: getSavedApplicationsFolder(email),
+    toastMessage: silent
+      ? null
+      : profile
+        ? fmt(getDict().messages.signedInAs, { email: profile.email })
+        : getDict().messages.signedInOk,
+    toastAction: null,
+  });
+
   if (targetLink) {
     const hydrated = await hydrateFromCacheIfAvailable(email, targetLink.sheetId);
-    if (!hydrated) {
-      savePendingWorkspaceLink(targetLink, { persistAcrossRedirect: true });
-      setBrowserHash(buildWorkspaceHash(targetLink));
-      syncDynamicWebAppManifest(targetLink, targetLink.name);
-      set({ pendingLink: targetLink });
+    if (hydrated) {
+      void get().flushAndRevalidateWorkspace({ silent });
+    } else {
+      await get().openGoogleWorkspaceByLink(targetLink, { isAutoRestore: !urlLink });
     }
+    void get()
+      .refreshApplicationsFolder()
+      .then((f) => get().refreshDiscoveredWorkspaces(f));
+    return true;
   }
+
+  const appsFolder = await get().refreshApplicationsFolder();
+  await get().refreshDiscoveredWorkspaces(appsFolder);
+  return true;
+}
+
+function completeSilentFailedRedirectBoot(
+  set: StoreSet,
+  urlLink: WorkspaceLinkParams | null,
+): true {
+  const preserved = loadPendingWorkspaceLink() || urlLink;
+  if (preserved) {
+    setBrowserHash(buildWorkspaceHash(preserved));
+    syncDynamicWebAppManifest(preserved, preserved.name);
+    set({ pendingLink: preserved });
+  }
+  set({ busyMessage: null, rememberedAccount: getRememberedAccount() });
   return true;
 }
 
@@ -223,16 +294,8 @@ async function tryHandleOAuthRedirectBoot(params: {
   try {
     const redirected = await consumeOAuthRedirectHash();
     if (!redirected) return false;
-
     if (redirected.kind === 'silent_failed') {
-      const preserved = loadPendingWorkspaceLink() || urlLink;
-      if (preserved) {
-        setBrowserHash(buildWorkspaceHash(preserved));
-        syncDynamicWebAppManifest(preserved, preserved.name);
-        set({ pendingLink: preserved });
-      }
-      set({ busyMessage: null, rememberedAccount: getRememberedAccount() });
-      return true;
+      return completeSilentFailedRedirectBoot(set, urlLink);
     }
 
     const prevEmail = normalizeCacheAccountEmail(
@@ -245,34 +308,11 @@ async function tryHandleOAuthRedirectBoot(params: {
       Boolean(prevEmail && normEmail && prevEmail !== normEmail);
 
     if (didSwitchAccount) {
-      resetInMemoryCachesForAccountChange(get);
-      savePendingWorkspaceLink(null);
-      if (redirected.switchAccount) {
-        await purgeAllPersistedCaches();
-      } else {
-        clearActiveBootCache();
-      }
-      set({
-        discoveredWorkspaces: [],
-        recentWorkspaces: email ? loadRecentWorkspaces(email) : [],
-        activeWorkspace: null,
-        ...buildSnapshotStatePatch(null),
-        baseSnapshot: null,
-        pendingAttachmentRecords: [],
-        permissionDeniedRemoteSnapshot: null,
-        syncMeta: createEmptySyncMeta(),
-        unsyncedCount: 0,
-        syncState: 'idle',
-        lastSyncedAt: null,
-        isHydratingCache: false,
-        pendingLink: null,
-        accessBlocked: null,
-        selectedOrderId: null,
-        orderFocusTarget: null,
-        activeShipmentId: null,
-        activeReturnId: null,
-        shareModalOpen: false,
-        shareTargetWorkspace: null,
+      await resetStateOnRedirectAccountSwitch({
+        set,
+        get,
+        email,
+        explicitSwitchAccount: Boolean(redirected.switchAccount),
       });
     }
 
@@ -301,147 +341,217 @@ async function tryHandleOAuthRedirectBoot(params: {
       urlLink ||
       (!didSwitchAccount && allowBootRestore ? bootLink || getLastWorkspaceLink(email) : null);
 
-    set({
-      isAuthenticated: true,
-      userProfile: redirected.profile,
-      rememberedAccount: getRememberedAccount() ?? redirected.profile,
-      sessionExpired: false,
-      missingDriveScope: false,
-      driveScopeRetryNotice: false,
-      accessBlocked: null,
-      pendingLink: targetLink ?? null,
-      busyMessage: targetLink ? getDict().messages.syncingDb : null,
-      applicationsFolder: getSavedApplicationsFolder(email),
-      toastMessage: redirected.silent
-        ? null
-        : redirected.profile
-          ? fmt(getDict().messages.signedInAs, { email: redirected.profile.email })
-          : getDict().messages.signedInOk,
-      toastAction: null,
+    return completeGrantedScopeRedirectBoot({
+      set,
+      get,
+      hydrateFromCacheIfAvailable,
+      profile: redirected.profile,
+      email,
+      silent: Boolean(redirected.silent),
+      targetLink,
+      urlLink,
     });
-
-    if (targetLink) {
-      const hydrated = await hydrateFromCacheIfAvailable(email, targetLink.sheetId);
-      if (hydrated) {
-        void get().flushAndRevalidateWorkspace({ silent: Boolean(redirected.silent) });
-      } else {
-        await get().openGoogleWorkspaceByLink(targetLink, { isAutoRestore: !urlLink });
-      }
-      void get()
-        .refreshApplicationsFolder()
-        .then((f) => get().refreshDiscoveredWorkspaces(f));
-      return true;
-    }
-
-    const appsFolder = await get().refreshApplicationsFolder();
-    await get().refreshDiscoveredWorkspaces(appsFolder);
-    return true;
   } catch (err) {
-    const { message } = handleErrorMessage(err);
-    set({ errorMessage: message, busyMessage: null });
+    set({ errorMessage: handleErrorMessage(err).message, busyMessage: null });
     return false;
   }
 }
 
-async function tryRestoreViaUrlOrCachedBoot(params: {
+function commitHydratedBootSession(params: BootRestoreContext): void {
+  const { set, get, cachedSession, missingDriveScope, remembered, effectiveProfile } = params;
+  set({
+    isAuthenticated: true,
+    userProfile: effectiveProfile,
+    rememberedAccount: remembered ?? effectiveProfile,
+    sessionExpired: !cachedSession && !missingDriveScope,
+    missingDriveScope,
+    ...(missingDriveScope ? {} : { driveScopeRetryNotice: false }),
+    applicationsFolder: getSavedApplicationsFolder(effectiveProfile?.email),
+  });
+  if (!missingDriveScope && (cachedSession || !isIosStandalonePwa())) {
+    void get().flushAndRevalidateWorkspace({ silent: true });
+  }
+}
+
+async function tryRestoreUrlLinkBoot(
+  params: BootRestoreContext & { urlLink: WorkspaceLinkParams },
+): Promise<boolean> {
+  const { set, get, hydrateFromCacheIfAvailable, urlLink, cachedSession, missingDriveScope } =
+    params;
+  const email = params.effectiveProfile?.email;
+  syncDynamicWebAppManifest(urlLink, urlLink.name);
+  if (email && get().staySignedIn && (await hydrateFromCacheIfAvailable(email, urlLink.sheetId))) {
+    commitHydratedBootSession(params);
+    return true;
+  }
+  if (get().isHydratingCache && !get().snapshot) {
+    clearActiveBootCache();
+    set({
+      activeWorkspace: null,
+      isHydratingCache: false,
+      isAuthenticated: Boolean(cachedSession) || missingDriveScope,
+    });
+  }
+  set({ pendingLink: urlLink });
+  if (missingDriveScope) {
+    set({
+      isAuthenticated: true,
+      userProfile: params.effectiveProfile,
+      rememberedAccount: params.remembered ?? params.effectiveProfile,
+      sessionExpired: false,
+      missingDriveScope: true,
+      busyMessage: null,
+      applicationsFolder: getSavedApplicationsFolder(email),
+    });
+    return true;
+  }
+  if (!cachedSession) return false;
+
+  set({
+    isAuthenticated: true,
+    userProfile: cachedSession.profile,
+    rememberedAccount: params.remembered ?? cachedSession.profile,
+    sessionExpired: false,
+    missingDriveScope: false,
+    driveScopeRetryNotice: false,
+    applicationsFolder: getSavedApplicationsFolder(email),
+  });
+  await get().openGoogleWorkspaceByLink(urlLink);
+  void get()
+    .refreshApplicationsFolder()
+    .then((f) => get().refreshDiscoveredWorkspaces(f));
+  return true;
+}
+
+async function tryRestoreViaUrlOrCachedBoot(params: BootRestoreContext): Promise<boolean> {
+  if (params.urlLink) {
+    return tryRestoreUrlLinkBoot({ ...params, urlLink: params.urlLink });
+  }
+  const email = params.effectiveProfile?.email;
+  if (!email) return false;
+
+  const bootPtr = readActiveBootPointer();
+  const allowBoot = Boolean(params.get().staySignedIn || bootPtr?.temporaryRedirectOnly);
+  const ptrId =
+    bootPtr && bootPtr.accountEmail === normalizeCacheAccountEmail(email)
+      ? bootPtr.workspace.id
+      : null;
+  const lastId = params.get().staySignedIn ? getLastWorkspaceLink(email)?.sheetId : null;
+  const targetId = allowBoot ? params.get().activeWorkspace?.id || ptrId || lastId || '' : '';
+  if (targetId && (await params.hydrateFromCacheIfAvailable(email, targetId))) {
+    commitHydratedBootSession(params);
+    return true;
+  }
+  return false;
+}
+
+async function finalizeCachedOrSilentFallbackBoot(params: {
   set: StoreSet;
   get: StoreGet;
-  hydrateFromCacheIfAvailable: HydrateFromCacheFn;
   urlLink: WorkspaceLinkParams | null;
   cachedSession: StoredToken | null;
-  missingDriveScope: boolean;
   remembered: GoogleUserProfile | null;
-  effectiveProfile: GoogleUserProfile | null;
-}): Promise<boolean> {
-  const {
-    set,
-    get,
-    hydrateFromCacheIfAvailable,
-    urlLink,
-    cachedSession,
-    missingDriveScope,
-    remembered,
-    effectiveProfile,
-  } = params;
+  email: string | undefined;
+}): Promise<void> {
+  const { set, get, urlLink, cachedSession, remembered, email } = params;
+  if (cachedSession) {
+    set({
+      isAuthenticated: true,
+      userProfile: cachedSession.profile,
+      rememberedAccount: remembered ?? cachedSession.profile,
+      sessionExpired: false,
+      missingDriveScope: false,
+      driveScopeRetryNotice: false,
+      applicationsFolder: getSavedApplicationsFolder(email),
+    });
+    const lastWs = !urlLink && get().staySignedIn ? getLastWorkspaceLink(email) : null;
+    if (lastWs) {
+      await get().openGoogleWorkspaceByLink(lastWs, { isAutoRestore: true });
+      void get()
+        .refreshApplicationsFolder()
+        .then((f) => get().refreshDiscoveredWorkspaces(f));
+      return;
+    }
+    const appsFolder = await get().refreshApplicationsFolder();
+    await get().refreshDiscoveredWorkspaces(appsFolder);
+    return;
+  }
+
+  if (!get().activeWorkspace && canAttemptSilentReconnect()) {
+    if (urlLink) savePendingWorkspaceLink(urlLink, { persistAcrossRedirect: true });
+    set({ busyMessage: getDict().messages.autoReconnecting, errorMessage: null });
+    if (startSilentOAuthReconnect()) return;
+    set({ busyMessage: null });
+  }
+}
+
+async function runRestoreSessionFlow(
+  set: StoreSet,
+  get: StoreGet,
+  hydrateFromCacheIfAvailable: HydrateFromCacheFn,
+): Promise<void> {
+  preloadGisScript();
+  const urlLink = parseWorkspaceLinkFromLocation(window.location.hash, window.location.search);
+  if (await tryHandleOAuthRedirectBoot({ set, get, hydrateFromCacheIfAvailable, urlLink })) {
+    return;
+  }
+
+  const cachedSession = syncCachedSessionFromStorage();
+  const scopeInsufficientSession = cachedSession ? null : getScopeInsufficientSession();
+  const missingDriveScope = Boolean(scopeInsufficientSession);
+  const remembered = getRememberedAccount();
+  const effectiveProfile =
+    cachedSession?.profile ?? scopeInsufficientSession?.profile ?? remembered ?? get().userProfile;
   const email = effectiveProfile?.email;
 
-  const commitHydratedSession = () => {
+  if (
+    await tryRestoreViaUrlOrCachedBoot({
+      set,
+      get,
+      hydrateFromCacheIfAvailable,
+      urlLink,
+      cachedSession,
+      missingDriveScope,
+      remembered,
+      effectiveProfile,
+    })
+  ) {
+    return;
+  }
+
+  if (get().isHydratingCache && !get().snapshot) {
+    clearActiveBootCache();
+    set({
+      activeWorkspace: null,
+      isHydratingCache: false,
+      isAuthenticated: Boolean(cachedSession) || missingDriveScope,
+      userProfile: cachedSession?.profile ?? scopeInsufficientSession?.profile ?? null,
+    });
+  }
+
+  if (missingDriveScope) {
+    const preservedLink = urlLink || loadPendingWorkspaceLink() || get().pendingLink;
     set({
       isAuthenticated: true,
       userProfile: effectiveProfile,
       rememberedAccount: remembered ?? effectiveProfile,
-      sessionExpired: !cachedSession && !missingDriveScope,
-      missingDriveScope,
-      ...(missingDriveScope ? {} : { driveScopeRetryNotice: false }),
+      sessionExpired: false,
+      missingDriveScope: true,
+      pendingLink: preservedLink ?? null,
+      busyMessage: null,
       applicationsFolder: getSavedApplicationsFolder(email),
     });
-    if (!missingDriveScope && (cachedSession || !isIosStandalonePwa())) {
-      void get().flushAndRevalidateWorkspace({ silent: true });
-    }
-  };
-
-  if (urlLink) {
-    syncDynamicWebAppManifest(urlLink, urlLink.name);
-    if (email && get().staySignedIn && (await hydrateFromCacheIfAvailable(email, urlLink.sheetId))) {
-      commitHydratedSession();
-      return true;
-    }
-    if (get().isHydratingCache && !get().snapshot) {
-      clearActiveBootCache();
-      set({
-        activeWorkspace: null,
-        isHydratingCache: false,
-        isAuthenticated: Boolean(cachedSession) || missingDriveScope,
-      });
-    }
-    set({ pendingLink: urlLink });
-    if (missingDriveScope) {
-      set({
-        isAuthenticated: true,
-        userProfile: effectiveProfile,
-        rememberedAccount: remembered ?? effectiveProfile,
-        sessionExpired: false,
-        missingDriveScope: true,
-        busyMessage: null,
-        applicationsFolder: getSavedApplicationsFolder(email),
-      });
-      return true;
-    }
-    if (cachedSession) {
-      set({
-        isAuthenticated: true,
-        userProfile: cachedSession.profile,
-        rememberedAccount: remembered ?? cachedSession.profile,
-        sessionExpired: false,
-        missingDriveScope: false,
-        driveScopeRetryNotice: false,
-        applicationsFolder: getSavedApplicationsFolder(email),
-      });
-      await get().openGoogleWorkspaceByLink(urlLink);
-      void get()
-        .refreshApplicationsFolder()
-        .then((f) => get().refreshDiscoveredWorkspaces(f));
-      return true;
-    }
-    return false;
+    return;
   }
 
-  if (email) {
-    const bootPtr = readActiveBootPointer();
-    const allowBoot = Boolean(get().staySignedIn || bootPtr?.temporaryRedirectOnly);
-    const ptrId =
-      bootPtr && bootPtr.accountEmail === normalizeCacheAccountEmail(email)
-        ? bootPtr.workspace.id
-        : null;
-    const lastId = get().staySignedIn ? getLastWorkspaceLink(email)?.sheetId : null;
-    const targetId = allowBoot ? get().activeWorkspace?.id || ptrId || lastId || '' : '';
-    if (targetId && (await hydrateFromCacheIfAvailable(email, targetId))) {
-      commitHydratedSession();
-      return true;
-    }
-  }
-
-  return false;
+  await finalizeCachedOrSilentFallbackBoot({
+    set,
+    get,
+    urlLink,
+    cachedSession,
+    remembered,
+    email,
+  });
 }
 
 export function createAuthBootSlice(
@@ -463,110 +573,14 @@ export function createAuthBootSlice(
           set({ ...syncBoot });
         }
       }
-
       if (storeRuntime.restoreSessionPromise) return storeRuntime.restoreSessionPromise;
-      storeRuntime.restoreSessionPromise = (async () => {
-        preloadGisScript();
-        const urlLink = parseWorkspaceLinkFromLocation(
-          window.location.hash,
-          window.location.search,
-        );
-
-        if (
-          await tryHandleOAuthRedirectBoot({
-            set,
-            get,
-            hydrateFromCacheIfAvailable,
-            urlLink,
-          })
-        ) {
-          return;
-        }
-
-        const cachedSession = syncCachedSessionFromStorage();
-        const scopeInsufficientSession = cachedSession ? null : getScopeInsufficientSession();
-        const missingDriveScope = Boolean(scopeInsufficientSession);
-        const remembered = getRememberedAccount();
-        const effectiveProfile =
-          cachedSession?.profile ??
-          scopeInsufficientSession?.profile ??
-          remembered ??
-          get().userProfile;
-        const email = effectiveProfile?.email;
-
-        if (
-          await tryRestoreViaUrlOrCachedBoot({
-            set,
-            get,
-            hydrateFromCacheIfAvailable,
-            urlLink,
-            cachedSession,
-            missingDriveScope,
-            remembered,
-            effectiveProfile,
-          })
-        ) {
-          return;
-        }
-
-        if (get().isHydratingCache && !get().snapshot) {
-          clearActiveBootCache();
-          set({
-            activeWorkspace: null,
-            isHydratingCache: false,
-            isAuthenticated: Boolean(cachedSession) || missingDriveScope,
-            userProfile: cachedSession?.profile ?? scopeInsufficientSession?.profile ?? null,
-          });
-        }
-
-        if (missingDriveScope) {
-          const preservedLink = urlLink || loadPendingWorkspaceLink() || get().pendingLink;
-          set({
-            isAuthenticated: true,
-            userProfile: effectiveProfile,
-            rememberedAccount: remembered ?? effectiveProfile,
-            sessionExpired: false,
-            missingDriveScope: true,
-            pendingLink: preservedLink ?? null,
-            busyMessage: null,
-            applicationsFolder: getSavedApplicationsFolder(email),
-          });
-          return;
-        }
-
-        if (cachedSession) {
-          set({
-            isAuthenticated: true,
-            userProfile: cachedSession.profile,
-            rememberedAccount: remembered ?? cachedSession.profile,
-            sessionExpired: false,
-            missingDriveScope: false,
-            driveScopeRetryNotice: false,
-            applicationsFolder: getSavedApplicationsFolder(email),
-          });
-          const lastWs = !urlLink && get().staySignedIn ? getLastWorkspaceLink(email) : null;
-          if (lastWs) {
-            await get().openGoogleWorkspaceByLink(lastWs, { isAutoRestore: true });
-            void get()
-              .refreshApplicationsFolder()
-              .then((f) => get().refreshDiscoveredWorkspaces(f));
-            return;
-          }
-          const appsFolder = await get().refreshApplicationsFolder();
-          await get().refreshDiscoveredWorkspaces(appsFolder);
-          return;
-        }
-
-        if (!get().activeWorkspace && canAttemptSilentReconnect()) {
-          if (urlLink) savePendingWorkspaceLink(urlLink, { persistAcrossRedirect: true });
-          set({ busyMessage: getDict().messages.autoReconnecting, errorMessage: null });
-          if (startSilentOAuthReconnect()) return;
-          set({ busyMessage: null });
-        }
-      })().finally(() => {
+      storeRuntime.restoreSessionPromise = runRestoreSessionFlow(
+        set,
+        get,
+        hydrateFromCacheIfAvailable,
+      ).finally(() => {
         storeRuntime.restoreSessionPromise = null;
       });
-
       return storeRuntime.restoreSessionPromise;
     },
   };

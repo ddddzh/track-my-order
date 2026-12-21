@@ -8,7 +8,7 @@ import type {
   ReturnStatus,
   WorkspaceDescriptor,
 } from '../types/domain';
-import { detectCarrier, normalizeTrackingUrl } from '../lib/carrier';
+import { normalizeTrackingUrl } from '../lib/carrier';
 import { createId, nowIso, todayDateString } from '../lib/id';
 import {
   entityRecordToMap,
@@ -21,7 +21,6 @@ import {
   deleteRowsById,
   updateCellsByIdRaw,
 } from '../lib/google/sheetsClient';
-import { resolveOrCreateNamedEntity } from './workspaceCore';
 import {
   resolveCarrierEntityMutation,
   splitAndBindItemsForCreate,
@@ -507,19 +506,19 @@ export async function persistCreateReturnWithBinding(
   const isMail = returnInput.return_method === 'mail';
   const trackingNumber = (returnInput.tracking_number ?? '').trim();
   const trackingUrl = normalizeTrackingUrl(returnInput.tracking_url);
-  let carrier = isMail
-    ? (returnInput.carrier ?? '').trim() || detectCarrier(trackingNumber, trackingUrl)
-    : '';
-  let carrierId = isMail ? (returnInput.carrier_id ?? '').trim() : '';
-  const createdEntities: EntityRecord[] = [];
-
-  if (isMail && currentSnapshot) {
-    const entityPool = [...(currentSnapshot.entities ?? [])];
-    const resolved = resolveOrCreateNamedEntity(entityPool, 'carrier', carrier, carrierId, now);
-    carrier = resolved.name;
-    carrierId = resolved.entity_id;
-    if (resolved.created) createdEntities.push(resolved.created);
-  }
+  const carrierRes = resolveCarrierEntityMutation({
+    existingCarrier: '',
+    existingCarrierId: undefined,
+    isMailMethod: isMail,
+    inputCarrier: returnInput.carrier ?? '',
+    inputCarrierId: returnInput.carrier_id,
+    trackingNumber,
+    trackingUrl,
+    currentSnapshot,
+    preserveIdOnUntouchedCarrier: false,
+    now,
+  });
+  const { carrier, carrierId, createdEntities } = carrierRes;
 
   const today = todayDateString();
   const effectiveStatus = clampReturnStatusForMethod(returnInput.return_method, returnInput.status);

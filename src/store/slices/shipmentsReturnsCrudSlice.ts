@@ -1,4 +1,8 @@
-import type { DatabaseSnapshot } from '../../types/domain';
+import type {
+  AttachmentRecord,
+  DatabaseSnapshot,
+  WorkspaceDescriptor,
+} from '../../types/domain';
 import type { PendingDriveOp } from '../../lib/snapshotCache';
 import {
   persistCreateReturnWithBinding,
@@ -20,23 +24,42 @@ import {
   type StoreGet,
 } from '../storeTypes';
 
-export function createShipmentsReturnsCrudSlice(
+async function reparentTargetAttachmentsForDelete(
+  memWs: WorkspaceDescriptor,
+  currentSnap: DatabaseSnapshot,
+  targetType: 'shipment' | 'return',
+  targetId: string,
+): Promise<{
+  boundAttachments: AttachmentRecord[];
+  nextAttachments: AttachmentRecord[];
+  addedDriveOps: PendingDriveOp[];
+}> {
+  const boundAttachments = currentSnap.attachments.filter(
+    (a) => a.target_type === targetType && a.target_id === targetId,
+  );
+  const reparented = await persistReparentAttachmentsToOrder(memWs, boundAttachments);
+  const reparentedMap = new Map(reparented.map((a) => [a.attachment_id, a]));
+  const nextAttachments = currentSnap.attachments.map((a) => reparentedMap.get(a.attachment_id) ?? a);
+  const addedDriveOps: PendingDriveOp[] = reparented
+    .filter((a) => a.drive_file_id)
+    .map((a) => ({
+      kind: 'rename_attachment_file' as const,
+      attachmentId: a.attachment_id,
+      fileId: a.drive_file_id,
+    }));
+  return { boundAttachments, nextAttachments, addedDriveOps };
+}
+
+function createShipmentCrudActions(
   get: StoreGet,
   executeOptimisticMutation: ExecuteOptimisticMutationFn,
 ): Pick<
   AppState,
-  | 'createShipmentForOrder'
-  | 'updateShipment'
-  | 'updateShipmentStatus'
-  | 'deleteShipment'
-  | 'createReturnForOrder'
-  | 'updateReturn'
-  | 'updateReturnStatus'
-  | 'deleteReturn'
+  'createShipmentForOrder' | 'updateShipment' | 'updateShipmentStatus' | 'deleteShipment'
 > {
   return {
-    createShipmentForOrder: async (orderId, input, bindings, options) => {
-      return executeOptimisticMutation<string>({
+    createShipmentForOrder: async (orderId, input, bindings, options) =>
+      executeOptimisticMutation<string>({
         awaitRemote: options?.awaitRemotePersist ?? true,
         computeLocal: async (memWs, currentSnap) => {
           const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
@@ -44,17 +67,16 @@ export function createShipmentsReturnsCrudSlice(
           const { shipment, updatedItems, splitNewItems, splitLineage, createdEntities } =
             await persistCreateShipmentWithBinding(memWs, orderId, input, liveBindings, currentSnap);
           const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            shipments: [...currentSnap.shipments, shipment],
-            items: [
-              ...currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
-              ...splitNewItems,
-            ],
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              shipments: [...currentSnap.shipments, shipment],
+              items: [
+                ...currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
+                ...splitNewItems,
+              ],
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             addedSplitLineage: splitLineage,
             result: shipment.shipment_id,
             toastMessage:
@@ -66,8 +88,7 @@ export function createShipmentsReturnsCrudSlice(
         executeDirectRemote: async (googleWs, preSnap, _shipmentId, nextSnap) => {
           await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
-      });
-    },
+      }),
 
     updateShipment: async (shipmentId, patch, itemAdjustments) => {
       if (Object.keys(patch).length === 0 && (!itemAdjustments || itemAdjustments.length === 0)) {
@@ -83,33 +104,21 @@ export function createShipmentsReturnsCrudSlice(
             currentSnap.shipments.find((s) => s.shipment_id === shipmentId) ?? existing;
           const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
           const liveAdjustments = itemAdjustments?.filter((b) => liveIds.has(b.item.item_id));
-          const {
-            shipment: updated,
-            updatedItems,
-            splitNewItems,
-            splitLineage,
-            createdEntities,
-          } = await persistUpdateShipment(
-            memWs,
-            curExisting,
-            patch,
-            liveAdjustments,
-            currentSnap,
-          );
+          const { shipment: updated, updatedItems, splitNewItems, splitLineage, createdEntities } =
+            await persistUpdateShipment(memWs, curExisting, patch, liveAdjustments, currentSnap);
           const updatedItemMap = new Map(updatedItems.map((u) => [u.item_id, u]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            shipments: currentSnap.shipments.map((s) =>
-              s.shipment_id === shipmentId ? updated : s,
-            ),
-            items: [
-              ...currentSnap.items.map((i) => updatedItemMap.get(i.item_id) ?? i),
-              ...splitNewItems,
-            ],
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              shipments: currentSnap.shipments.map((s) =>
+                s.shipment_id === shipmentId ? updated : s,
+              ),
+              items: [
+                ...currentSnap.items.map((i) => updatedItemMap.get(i.item_id) ?? i),
+                ...splitNewItems,
+              ],
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             addedSplitLineage: splitLineage,
             result: { splitNewItems },
             toastMessage: getDict().messages.updatedShipment,
@@ -138,16 +147,15 @@ export function createShipmentsReturnsCrudSlice(
               status,
               dateOrOptions,
             );
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            meta: nextMeta,
-            shipments: currentSnap.shipments.map((s) =>
-              s.shipment_id === shipmentId ? updated : s,
-            ),
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              meta: nextMeta,
+              shipments: currentSnap.shipments.map((s) =>
+                s.shipment_id === shipmentId ? updated : s,
+              ),
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             result: true,
             toastMessage:
               status === 'delivered'
@@ -170,28 +178,17 @@ export function createShipmentsReturnsCrudSlice(
         awaitRemote: true,
         computeLocal: async (memWs, currentSnap) => {
           const boundItems = currentSnap.items.filter((i) => i.shipment_id === shipmentId);
-          const boundAttachments = currentSnap.attachments.filter(
-            (a) => a.target_type === 'shipment' && a.target_id === shipmentId,
-          );
           const unbound = await persistDeleteShipment(memWs, shipmentId, boundItems);
-          const reparented = await persistReparentAttachmentsToOrder(memWs, boundAttachments);
           const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
-          const reparentedMap = new Map(reparented.map((a) => [a.attachment_id, a]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            shipments: currentSnap.shipments.filter((s) => s.shipment_id !== shipmentId),
-            items: currentSnap.items.map((i) => unboundMap.get(i.item_id) ?? i),
-            attachments: currentSnap.attachments.map((a) => reparentedMap.get(a.attachment_id) ?? a),
-          };
-          const addedDriveOps: PendingDriveOp[] = reparented
-            .filter((a) => a.drive_file_id)
-            .map((a) => ({
-              kind: 'rename_attachment_file' as const,
-              attachmentId: a.attachment_id,
-              fileId: a.drive_file_id,
-            }));
+          const { boundAttachments, nextAttachments, addedDriveOps } =
+            await reparentTargetAttachmentsForDelete(memWs, currentSnap, 'shipment', shipmentId);
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              shipments: currentSnap.shipments.filter((s) => s.shipment_id !== shipmentId),
+              items: currentSnap.items.map((i) => unboundMap.get(i.item_id) ?? i),
+              attachments: nextAttachments,
+            },
             addedDriveOps,
             result: { boundItems, boundAttachments },
             toastMessage: getDict().messages.deletedShipment,
@@ -207,9 +204,19 @@ export function createShipmentsReturnsCrudSlice(
         },
       });
     },
+  };
+}
 
-    createReturnForOrder: async (orderId, input, bindings, options) => {
-      return executeOptimisticMutation<string>({
+function createReturnCrudActions(
+  get: StoreGet,
+  executeOptimisticMutation: ExecuteOptimisticMutationFn,
+): Pick<
+  AppState,
+  'createReturnForOrder' | 'updateReturn' | 'updateReturnStatus' | 'deleteReturn'
+> {
+  return {
+    createReturnForOrder: async (orderId, input, bindings, options) =>
+      executeOptimisticMutation<string>({
         awaitRemote: options?.awaitRemotePersist ?? true,
         computeLocal: async (memWs, currentSnap) => {
           const liveIds = new Set(currentSnap.items.map((i) => i.item_id));
@@ -217,17 +224,16 @@ export function createShipmentsReturnsCrudSlice(
           const { ret, updatedItems, splitNewItems, splitLineage, createdEntities } =
             await persistCreateReturnWithBinding(memWs, orderId, input, liveBindings, currentSnap);
           const updatedMap = new Map(updatedItems.map((u) => [u.item_id, u]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            returns: [...currentSnap.returns, ret],
-            items: [
-              ...currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
-              ...splitNewItems,
-            ],
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              returns: [...currentSnap.returns, ret],
+              items: [
+                ...currentSnap.items.map((i) => updatedMap.get(i.item_id) ?? i),
+                ...splitNewItems,
+              ],
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             addedSplitLineage: splitLineage,
             result: ret.return_id,
             toastMessage:
@@ -239,8 +245,7 @@ export function createShipmentsReturnsCrudSlice(
         executeDirectRemote: async (googleWs, preSnap, _returnId, nextSnap) => {
           await persistDirectSnapshotDiffRemote(googleWs.id, preSnap, nextSnap);
         },
-      });
-    },
+      }),
 
     updateReturn: async (returnId, patch) => {
       if (Object.keys(patch).length === 0) return;
@@ -254,14 +259,13 @@ export function createShipmentsReturnsCrudSlice(
             currentSnap.returns.find((r) => r.return_id === returnId) ?? existing;
           const { ret: updated, createdEntities, nextMeta } =
             await persistUpdateReturnWithEntities(memWs, currentSnap, curExisting, patch);
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            meta: nextMeta,
-            returns: currentSnap.returns.map((r) => (r.return_id === returnId ? updated : r)),
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              meta: nextMeta,
+              returns: currentSnap.returns.map((r) => (r.return_id === returnId ? updated : r)),
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             result: updated,
             toastMessage: getDict().messages.updatedReturn,
           };
@@ -288,14 +292,13 @@ export function createShipmentsReturnsCrudSlice(
               status,
               options,
             );
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            meta: nextMeta,
-            returns: currentSnap.returns.map((r) => (r.return_id === returnId ? updated : r)),
-            entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
-          };
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              meta: nextMeta,
+              returns: currentSnap.returns.map((r) => (r.return_id === returnId ? updated : r)),
+              entities: mergeCreatedEntities(currentSnap.entities, createdEntities),
+            },
             result: true,
             toastMessage:
               status === 'refunded'
@@ -318,28 +321,17 @@ export function createShipmentsReturnsCrudSlice(
         awaitRemote: true,
         computeLocal: async (memWs, currentSnap) => {
           const boundItems = currentSnap.items.filter((i) => i.return_id === returnId);
-          const boundAttachments = currentSnap.attachments.filter(
-            (a) => a.target_type === 'return' && a.target_id === returnId,
-          );
           const unbound = await persistDeleteReturn(memWs, returnId, boundItems);
-          const reparented = await persistReparentAttachmentsToOrder(memWs, boundAttachments);
           const unboundMap = new Map(unbound.map((u) => [u.item_id, u]));
-          const reparentedMap = new Map(reparented.map((a) => [a.attachment_id, a]));
-          const nextSnapshot: DatabaseSnapshot = {
-            ...currentSnap,
-            returns: currentSnap.returns.filter((r) => r.return_id !== returnId),
-            items: currentSnap.items.map((i) => unboundMap.get(i.item_id) ?? i),
-            attachments: currentSnap.attachments.map((a) => reparentedMap.get(a.attachment_id) ?? a),
-          };
-          const addedDriveOps: PendingDriveOp[] = reparented
-            .filter((a) => a.drive_file_id)
-            .map((a) => ({
-              kind: 'rename_attachment_file' as const,
-              attachmentId: a.attachment_id,
-              fileId: a.drive_file_id,
-            }));
+          const { boundAttachments, nextAttachments, addedDriveOps } =
+            await reparentTargetAttachmentsForDelete(memWs, currentSnap, 'return', returnId);
           return {
-            nextSnapshot,
+            nextSnapshot: {
+              ...currentSnap,
+              returns: currentSnap.returns.filter((r) => r.return_id !== returnId),
+              items: currentSnap.items.map((i) => unboundMap.get(i.item_id) ?? i),
+              attachments: nextAttachments,
+            },
             addedDriveOps,
             result: { boundItems, boundAttachments },
             toastMessage: getDict().messages.deletedReturn,
@@ -354,5 +346,25 @@ export function createShipmentsReturnsCrudSlice(
         },
       });
     },
+  };
+}
+
+export function createShipmentsReturnsCrudSlice(
+  get: StoreGet,
+  executeOptimisticMutation: ExecuteOptimisticMutationFn,
+): Pick<
+  AppState,
+  | 'createShipmentForOrder'
+  | 'updateShipment'
+  | 'updateShipmentStatus'
+  | 'deleteShipment'
+  | 'createReturnForOrder'
+  | 'updateReturn'
+  | 'updateReturnStatus'
+  | 'deleteReturn'
+> {
+  return {
+    ...createShipmentCrudActions(get, executeOptimisticMutation),
+    ...createReturnCrudActions(get, executeOptimisticMutation),
   };
 }

@@ -29,35 +29,59 @@ import {
 import { materializePendingAttachmentRecords, storeRuntime } from './storeRuntime';
 import {
   buildSnapshotStatePatch,
+  type AppState,
   type PersistBundleFn,
+  type PersistBundleOptions,
   type RunFlushLockedFn,
   type StoreGet,
   type StoreSet,
 } from './storeTypes';
 
+function resolvePersistTargetSnapshots(state: AppState, options?: PersistBundleOptions) {
+  const ws = options?.workspace !== undefined ? options.workspace : state.activeWorkspace;
+  const localSnap =
+    options?.localSnapshot !== undefined ? options.localSnapshot : state.snapshot;
+  if (!ws || ws.mode !== 'google' || !localSnap) return null;
+  const baseSnap =
+    options?.baseSnapshot !== undefined
+      ? (options.baseSnapshot ?? localSnap)
+      : (state.baseSnapshot ?? localSnap);
+  return { ws, localSnap, baseSnap };
+}
+
+function resolvePersistBundleInputs(state: AppState, options?: PersistBundleOptions) {
+  const target = resolvePersistTargetSnapshots(state, options);
+  if (!target) return null;
+
+  const email = state.userProfile?.email || state.rememberedAccount?.email || '';
+  const forcePersist = Boolean(options?.forcePersistForRedirect);
+  if (!email || (!state.staySignedIn && !forcePersist)) return null;
+
+  const syncedAt =
+    options?.lastSyncedAt !== undefined
+      ? options.lastSyncedAt || ''
+      : state.lastSyncedAt || nowIso();
+
+  return {
+    ...target,
+    meta: options?.syncMeta ?? state.syncMeta,
+    email,
+    forcePersist,
+    syncedAt,
+    activeTab: options?.activeTab ?? state.activeTab,
+    temporaryRedirectOnly: Boolean(options?.temporaryRedirectOnly),
+    setAsActiveBoot: options?.setAsActiveBoot ?? true,
+  };
+}
+
 export function createPersistCurrentBundleToCache(get: StoreGet): PersistBundleFn {
   return async (options) => {
     const state = get();
-    const ws = options?.workspace !== undefined ? options.workspace : state.activeWorkspace;
-    const localSnap =
-      options?.localSnapshot !== undefined ? options.localSnapshot : state.snapshot;
-    if (!ws || ws.mode !== 'google' || !localSnap) return;
+    const resolved = resolvePersistBundleInputs(state, options);
+    if (!resolved) return;
 
-    const baseSnap =
-      options?.baseSnapshot !== undefined
-        ? options.baseSnapshot ?? localSnap
-        : state.baseSnapshot ?? localSnap;
-    const meta = options?.syncMeta ?? state.syncMeta;
-    const email = state.userProfile?.email || state.rememberedAccount?.email || '';
-    const forcePersist = Boolean(options?.forcePersistForRedirect);
-    if (!email || (!state.staySignedIn && !forcePersist)) return;
-
-    const unsynced = countUnsyncedChanges(baseSnap, localSnap, meta);
+    const unsynced = countUnsyncedChanges(resolved.baseSnap, resolved.localSnap, resolved.meta);
     const isClean = unsynced === 0;
-    const syncedAt =
-      options?.lastSyncedAt !== undefined
-        ? options.lastSyncedAt || ''
-        : state.lastSyncedAt || nowIso();
     const revision = nextCacheRevision();
     storeRuntime.lastAppliedCacheRevision = Math.max(
       storeRuntime.lastAppliedCacheRevision,
@@ -67,14 +91,14 @@ export function createPersistCurrentBundleToCache(get: StoreGet): PersistBundleF
     await saveWorkspaceCacheBundle(
       {
         version: 1,
-        accountEmail: email,
-        workspace: ws,
-        baseSnapshot: baseSnap,
-        localSnapshot: localSnap,
-        syncMeta: meta,
-        lastSyncedAt: syncedAt,
-        activeTab: options?.activeTab ?? state.activeTab,
-        temporaryRedirectOnly: Boolean(options?.temporaryRedirectOnly),
+        accountEmail: resolved.email,
+        workspace: resolved.ws,
+        baseSnapshot: resolved.baseSnap,
+        localSnapshot: resolved.localSnap,
+        syncMeta: resolved.meta,
+        lastSyncedAt: resolved.syncedAt,
+        activeTab: resolved.activeTab,
+        temporaryRedirectOnly: resolved.temporaryRedirectOnly,
         revision,
       },
       {
@@ -82,12 +106,81 @@ export function createPersistCurrentBundleToCache(get: StoreGet): PersistBundleF
         hasUnsyncedChanges: !isClean,
         unsyncedCount: unsynced,
         staySignedIn: state.staySignedIn,
-        forcePersistForRedirect: forcePersist,
-        temporaryRedirectOnly: Boolean(options?.temporaryRedirectOnly),
-        setAsActiveBoot: options?.setAsActiveBoot ?? true,
+        forcePersistForRedirect: resolved.forcePersist,
+        temporaryRedirectOnly: resolved.temporaryRedirectOnly,
+        setAsActiveBoot: resolved.setAsActiveBoot,
       },
     );
   };
+}
+
+async function runRemoteStructuralMergeWrites(params: {
+  wsId: string;
+  remoteWs: NonNullable<AppState['activeWorkspace']>;
+  mergeRes: ReturnType<typeof mergeSnapshots3Way>;
+  isStale: () => boolean;
+}): Promise<boolean> {
+  const { wsId, remoteWs, mergeRes, isStale } = params;
+  if (!remoteWs.canEdit) return true;
+  if (!mergeRes.remoteWritePlan.isEmpty) {
+    await executeRemoteWritePlan(wsId, mergeRes.remoteWritePlan);
+    if (isStale()) return false;
+  }
+  if (mergeRes.confirmedDriveOps.length > 0) {
+    await executeConfirmedDriveOps(remoteWs, mergeRes.mergedSnapshot, mergeRes.confirmedDriveOps);
+    if (isStale()) return false;
+  }
+  return true;
+}
+
+async function commitRebasedPostStructState(params: {
+  set: StoreSet;
+  get: StoreGet;
+  persistCurrentBundleToCache: PersistBundleFn;
+  remoteWs: NonNullable<AppState['activeWorkspace']>;
+  mergedSnapshot: NonNullable<AppState['snapshot']>;
+  capturedLocal: NonNullable<AppState['snapshot']>;
+  capturedMeta: AppState['syncMeta'];
+  initialCapturedSeq: number;
+  currentQueuedList: Awaited<ReturnType<typeof listPendingAttachments>>;
+}): Promise<void> {
+  const {
+    set,
+    get,
+    persistCurrentBundleToCache,
+    remoteWs,
+    mergedSnapshot,
+    capturedLocal,
+    capturedMeta,
+    initialCapturedSeq,
+    currentQueuedList,
+  } = params;
+  const postStruct = rebaseOptimisticWindowPostStep1({
+    get,
+    initialCapturedSeq,
+    capturedLocal,
+    capturedMeta,
+    newBaseSnap: mergedSnapshot,
+    pendingAttCount: currentQueuedList.length,
+  });
+  const postStructPendingRecords = materializePendingAttachmentRecords(
+    currentQueuedList,
+    get().pendingAttachmentRecords,
+  );
+  set({
+    activeWorkspace: remoteWs,
+    ...buildSnapshotStatePatch(postStruct.nextLocal),
+    baseSnapshot: cloneSnapshot(mergedSnapshot),
+    pendingAttachmentRecords: postStructPendingRecords,
+    syncMeta: postStruct.nextMeta,
+    unsyncedCount: countUnsyncedChanges(mergedSnapshot, postStruct.nextLocal, postStruct.nextMeta),
+  });
+  await persistCurrentBundleToCache({
+    workspace: remoteWs,
+    localSnapshot: postStruct.nextLocal,
+    baseSnapshot: mergedSnapshot,
+    syncMeta: postStruct.nextMeta,
+  });
 }
 
 export function createRunFlushLocked(
@@ -99,11 +192,11 @@ export function createRunFlushLocked(
     const silent = opts.silent;
     const isStale = () =>
       storeRuntime.syncEpoch !== startEpoch || get().activeWorkspace?.id !== wsId;
-    if (storeRuntime.syncEpoch !== startEpoch) return;
+    if (isStale()) return;
 
-    const liveWs = get().activeWorkspace;
+    const liveWs = get().activeWorkspace!;
     const liveLocal = get().snapshot;
-    if (!liveWs || liveWs.id !== wsId || !liveLocal) return;
+    if (!liveLocal) return;
 
     const liveBase = get().baseSnapshot ?? cloneSnapshot(liveLocal);
     const email = get().userProfile?.email || get().rememberedAccount?.email;
@@ -162,13 +255,8 @@ export function createRunFlushLocked(
         { pendingAttachmentOrderIds: pendingOrderIds },
       );
 
-      if (!mergeRes.remoteWritePlan.isEmpty && remoteWs.canEdit) {
-        await executeRemoteWritePlan(wsId, mergeRes.remoteWritePlan);
-        if (isStale()) return;
-      }
-      if (mergeRes.confirmedDriveOps.length > 0 && remoteWs.canEdit) {
-        await executeConfirmedDriveOps(remoteWs, mergeRes.mergedSnapshot, mergeRes.confirmedDriveOps);
-        if (isStale()) return;
+      if (!(await runRemoteStructuralMergeWrites({ wsId, remoteWs, mergeRes, isStale }))) {
+        return;
       }
 
       storeRuntime.lastFlushedMutationSeq = Math.max(
@@ -180,35 +268,16 @@ export function createRunFlushLocked(
       let currentQueuedList = await listPendingAttachments(email, wsId);
       if (isStale()) return;
 
-      const postStruct = rebaseOptimisticWindowPostStep1({
+      await commitRebasedPostStructState({
+        set,
         get,
-        initialCapturedSeq,
+        persistCurrentBundleToCache,
+        remoteWs,
+        mergedSnapshot: mergeRes.mergedSnapshot,
         capturedLocal,
         capturedMeta,
-        newBaseSnap: mergeRes.mergedSnapshot,
-        pendingAttCount: currentQueuedList.length,
-      });
-      const postStructPendingRecords = materializePendingAttachmentRecords(
+        initialCapturedSeq,
         currentQueuedList,
-        get().pendingAttachmentRecords,
-      );
-      set({
-        activeWorkspace: remoteWs,
-        ...buildSnapshotStatePatch(postStruct.nextLocal),
-        baseSnapshot: cloneSnapshot(mergeRes.mergedSnapshot),
-        pendingAttachmentRecords: postStructPendingRecords,
-        syncMeta: postStruct.nextMeta,
-        unsyncedCount: countUnsyncedChanges(
-          mergeRes.mergedSnapshot,
-          postStruct.nextLocal,
-          postStruct.nextMeta,
-        ),
-      });
-      await persistCurrentBundleToCache({
-        workspace: remoteWs,
-        localSnapshot: postStruct.nextLocal,
-        baseSnapshot: mergeRes.mergedSnapshot,
-        syncMeta: postStruct.nextMeta,
       });
 
       let confirmedRemoteSnap = mergeRes.mergedSnapshot;
