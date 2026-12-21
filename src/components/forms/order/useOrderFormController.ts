@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { OrderRecord, OrderStatusOverride, ReturnWindowAnchor } from '../../../types/domain';
+import type {
+  EntityCandidate,
+  EntityRecord,
+  OrderRecord,
+  OrderStatusOverride,
+  ReturnWindowAnchor,
+} from '../../../types/domain';
 import {
   getEntityCandidates,
   normalizeEntityName,
@@ -15,6 +21,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import {
   flushStagedAttachments,
   useStagedAttachments,
+  type StagedAttachmentsController,
 } from '../../attachments/useStagedAttachments';
 import { useAsyncModalGuard } from '../../ui/useAsyncModalGuard';
 import {
@@ -73,6 +80,247 @@ function expandDraftGroupsToItems(groups: readonly DraftItemGroup[]): NewItemInp
   return out;
 }
 
+function resolveEditingOrderBaseline(
+  editingOrder: OrderRecord,
+  entities: readonly EntityRecord[],
+): OrderFormBaseline {
+  const resolvedMerchant = resolveOrderMerchant(editingOrder, entities);
+  const resolvedCard = resolveOrderPaymentCard(editingOrder, entities);
+  const initDays =
+    editingOrder.return_window_days && editingOrder.return_window_days > 0
+      ? editingOrder.return_window_days
+      : null;
+  return {
+    merchant: resolvedMerchant.displayName || editingOrder.merchant,
+    merchantId: resolvedMerchant.entityId || editingOrder.merchant_id || '',
+    title: editingOrder.title || '',
+    orderNumber: editingOrder.order_number,
+    orderDate: editingOrder.order_date,
+    totalAmount: editingOrder.total_amount,
+    card: resolvedCard.displayName || editingOrder.card,
+    paymentCardId: resolvedCard.entityId || editingOrder.payment_card_id || '',
+    returnWindowDays: initDays,
+    returnWindowAnchor: initDays ? editingOrder.return_window_anchor || '' : '',
+    returnDeadline: editingOrder.return_deadline,
+    statusOverride: editingOrder.status_override,
+    notes: editingOrder.notes,
+  };
+}
+
+function useOrderFormFields(params: {
+  open: boolean;
+  editingOrder?: OrderRecord | null;
+  entities: readonly EntityRecord[];
+  defaultActiveCard: EntityCandidate | null;
+  resetStaged: () => void;
+}) {
+  const { open, editingOrder, entities, defaultActiveCard, resetStaged } = params;
+  const initialBaseline = editingOrder ? resolveEditingOrderBaseline(editingOrder, entities) : null;
+
+  const [merchant, setMerchant] = useState(() => initialBaseline?.merchant || '');
+  const [merchantId, setMerchantId] = useState(() => initialBaseline?.merchantId || '');
+  const [title, setTitle] = useState(() => initialBaseline?.title || '');
+  const [orderNumber, setOrderNumber] = useState(() => initialBaseline?.orderNumber || '');
+  const [orderDate, setOrderDate] = useState(() => initialBaseline?.orderDate || todayDateString());
+  const [totalAmount, setTotalAmount] = useState(() =>
+    initialBaseline && initialBaseline.totalAmount !== null
+      ? String(initialBaseline.totalAmount)
+      : '',
+  );
+  const [card, setCard] = useState(
+    () => initialBaseline?.card || (!editingOrder ? defaultActiveCard?.name ?? '' : ''),
+  );
+  const [paymentCardId, setPaymentCardId] = useState(
+    () =>
+      initialBaseline?.paymentCardId || (!editingOrder ? defaultActiveCard?.entity_id ?? '' : ''),
+  );
+  const [statusOverride, setStatusOverride] = useState<OrderStatusOverride>(
+    () => initialBaseline?.statusOverride || '',
+  );
+  const [notes, setNotes] = useState(() => initialBaseline?.notes || '');
+  const [groups, setGroups] = useState<DraftItemGroup[]>([emptyDraftItemGroup()]);
+  const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
+  const initialBaselineRef = useRef<OrderFormBaseline | null>(null);
+
+  useEffect(() => {
+    resetStaged();
+    setCommittedOrderId(null);
+    if (!open) return;
+    if (!editingOrder) {
+      initialBaselineRef.current = null;
+      setMerchant('');
+      setMerchantId('');
+      setTitle('');
+      setOrderNumber('');
+      setOrderDate(todayDateString());
+      setTotalAmount('');
+      setCard(defaultActiveCard?.name ?? '');
+      setPaymentCardId(defaultActiveCard?.entity_id ?? '');
+      setStatusOverride('');
+      setNotes('');
+      setGroups([emptyDraftItemGroup()]);
+      return;
+    }
+
+    const base = resolveEditingOrderBaseline(editingOrder, entities);
+    initialBaselineRef.current = base;
+    setMerchant(base.merchant);
+    setMerchantId(base.merchantId);
+    setTitle(base.title);
+    setOrderNumber(base.orderNumber);
+    setOrderDate(base.orderDate);
+    setTotalAmount(base.totalAmount !== null ? String(base.totalAmount) : '');
+    setCard(base.card);
+    setPaymentCardId(base.paymentCardId);
+    setStatusOverride(base.statusOverride);
+    setNotes(base.notes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingOrder?.order_id]);
+
+  const updateGroup = (key: string, patch: Partial<DraftItemGroup>) => {
+    setGroups((prev) => prev.map((g) => (g.key === key ? { ...g, ...patch } : g)));
+  };
+
+  const publicFields = {
+    initialMerchantDisplayName: initialBaseline?.merchant || '',
+    merchant,
+    merchantId,
+    title,
+    setTitle,
+    orderNumber,
+    setOrderNumber,
+    orderDate,
+    setOrderDate,
+    totalAmount,
+    setTotalAmount,
+    card,
+    setCard,
+    paymentCardId,
+    setPaymentCardId,
+    statusOverride,
+    setStatusOverride,
+    notes,
+    setNotes,
+    groups,
+    setGroups,
+    updateGroup,
+    committedOrderId,
+  };
+
+  return {
+    ...publicFields,
+    publicFields,
+    setMerchant,
+    setMerchantId,
+    setCommittedOrderId,
+    initialBaselineRef,
+  };
+}
+
+type AddOrderFn = ReturnType<typeof useAppStore.getState>['addOrder'];
+type UpdateOrderFn = ReturnType<typeof useAppStore.getState>['updateOrder'];
+type UploadAttachmentsFn = ReturnType<typeof useAppStore.getState>['uploadAttachments'];
+
+async function executeOrderFormSubmit(params: {
+  isCurrent: () => boolean;
+  editingOrder?: OrderRecord | null;
+  base: OrderFormBaseline | null;
+  merchant: string;
+  merchantId: string;
+  title: string;
+  orderNumber: string;
+  orderDate: string;
+  totalAmount: string;
+  card: string;
+  paymentCardId: string;
+  statusOverride: OrderStatusOverride;
+  returnWindowDays: string;
+  returnWindowAnchor: ReturnWindowAnchor;
+  returnDeadline: string;
+  notes: string;
+  expandedItems: NewItemInput[];
+  committedOrderId: string | null;
+  setCommittedOrderId: (id: string) => void;
+  staged: StagedAttachmentsController;
+  addOrder: AddOrderFn;
+  updateOrder: UpdateOrderFn;
+  uploadAttachments: UploadAttachmentsFn;
+  formatRetryHint: (count: number) => string;
+  onClose: () => void;
+  openOrderDetail: (orderId: string) => void;
+}): Promise<void> {
+  const validAmount = parseCurrencyAmount(params.totalAmount);
+  const parsedDays = params.returnWindowDays ? parseInt(params.returnWindowDays, 10) : null;
+  const validDays = parsedDays && parsedDays > 0 ? parsedDays : null;
+  const validAnchor: ReturnWindowAnchor = validDays ? params.returnWindowAnchor : '';
+
+  if (params.editingOrder) {
+    const dirtyPatch = buildDirtyOrderPatch({
+      base: params.base,
+      merchant: params.merchant,
+      merchantId: params.merchantId,
+      title: params.title,
+      orderNumber: params.orderNumber,
+      orderDate: params.orderDate,
+      validAmount,
+      card: params.card,
+      paymentCardId: params.paymentCardId,
+      statusOverride: params.statusOverride,
+      validDays,
+      validAnchor,
+      returnDeadline: params.returnDeadline,
+      notes: params.notes,
+    });
+    if (Object.keys(dirtyPatch).length > 0) {
+      await params.updateOrder(params.editingOrder.order_id, dirtyPatch);
+    }
+    if (params.isCurrent()) params.onClose();
+    return;
+  }
+
+  params.staged.setUploadError(null);
+  let targetOrderId = params.committedOrderId;
+  if (!targetOrderId) {
+    const hasDrafts = params.staged.drafts.length > 0;
+    const createdId = await params.addOrder(
+      {
+        merchant: params.merchant,
+        merchant_id: params.merchantId,
+        title: params.title,
+        order_number: params.orderNumber,
+        order_date: params.orderDate,
+        total_amount: validAmount,
+        card: params.card,
+        payment_card_id: params.paymentCardId,
+        return_window_days: validDays,
+        return_window_anchor: validAnchor,
+        return_deadline: params.returnDeadline,
+        notes: params.notes,
+        items: params.expandedItems,
+      },
+      { keepSheetOpen: hasDrafts, awaitRemotePersist: hasDrafts },
+    );
+    if (!createdId || !params.isCurrent()) return;
+    targetOrderId = createdId;
+    params.setCommittedOrderId(createdId);
+  }
+
+  const uploadedOk = await flushStagedAttachments({
+    staged: params.staged,
+    orderId: targetOrderId,
+    targetType: 'order',
+    targetId: targetOrderId,
+    dateStr: params.orderDate || todayDateString(),
+    uploadAttachments: params.uploadAttachments,
+    formatRetryHint: params.formatRetryHint,
+  });
+  if (!uploadedOk || !params.isCurrent()) return;
+  params.onClose();
+  if (targetOrderId) {
+    params.openOrderDetail(targetOrderId);
+  }
+}
+
 interface UseOrderFormControllerParams {
   open: boolean;
   onClose: () => void;
@@ -96,6 +344,7 @@ export function useOrderFormController({
     uploadAttachments,
   } = useAppStore();
   const canEdit = activeWorkspace ? activeWorkspace.canEdit : true;
+  const entities = snapshot?.entities ?? [];
 
   const merchantCandidates = useMemo(
     () => (snapshot ? getEntityCandidates(snapshot, 'merchant') : []),
@@ -110,152 +359,41 @@ export function useOrderFormController({
     [cardCandidates],
   );
 
-  const initialMerchant = editingOrder
-    ? resolveOrderMerchant(editingOrder, snapshot?.entities ?? [])
-    : null;
-  const initialCard = editingOrder
-    ? resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? [])
-    : null;
-
-  const [merchant, setMerchant] = useState(
-    () => initialMerchant?.displayName || editingOrder?.merchant || '',
-  );
-  const [merchantId, setMerchantId] = useState(
-    () => initialMerchant?.entityId || editingOrder?.merchant_id || '',
-  );
-  const [title, setTitle] = useState(() => editingOrder?.title || '');
-  const [orderNumber, setOrderNumber] = useState(() => editingOrder?.order_number || '');
-  const [orderDate, setOrderDate] = useState(() => editingOrder?.order_date || todayDateString());
-  const [totalAmount, setTotalAmount] = useState(() =>
-    editingOrder && editingOrder.total_amount !== null ? String(editingOrder.total_amount) : '',
-  );
-  const [card, setCard] = useState(
-    () =>
-      initialCard?.displayName ||
-      editingOrder?.card ||
-      (!editingOrder ? defaultActiveCard?.name ?? '' : ''),
-  );
-  const [paymentCardId, setPaymentCardId] = useState(
-    () =>
-      initialCard?.entityId ||
-      editingOrder?.payment_card_id ||
-      (!editingOrder ? defaultActiveCard?.entity_id ?? '' : ''),
-  );
-  const [statusOverride, setStatusOverride] = useState<OrderStatusOverride>(
-    () => editingOrder?.status_override || '',
-  );
-  const [notes, setNotes] = useState(() => editingOrder?.notes || '');
-  const [groups, setGroups] = useState<DraftItemGroup[]>([emptyDraftItemGroup()]);
-  const [committedOrderId, setCommittedOrderId] = useState<string | null>(null);
-  const initialBaselineRef = useRef<OrderFormBaseline | null>(null);
   const staged = useStagedAttachments();
   const modalGuard = useAsyncModalGuard(open, editingOrder?.order_id ?? 'new');
+  const fields = useOrderFormFields({
+    open,
+    editingOrder,
+    entities,
+    defaultActiveCard,
+    resetStaged: staged.reset,
+  });
 
   const returnPolicy = useOrderReturnPolicy({
     open,
     editingOrder,
-    entities: snapshot?.entities ?? [],
-    merchantId,
-    orderDate,
+    entities,
+    merchantId: fields.merchantId,
+    orderDate: fields.orderDate,
   });
-  const {
-    selectedMerchantEntity,
-    effectiveDefault,
-    returnWindowDays,
-    returnWindowAnchor,
-    returnDeadline,
-    canResetReturnPolicy,
-    previewWindowDates,
-    applyMerchantPolicyIfUnmodified,
-    handleReturnWindowDaysChange,
-    handleReturnWindowAnchorChange,
-    handleReturnDeadlineChange,
-    handleResetReturnPolicy,
-  } = returnPolicy;
 
   const handleMerchantChange = ({ name, entityId }: { name: string; entityId: string }) => {
-    setMerchant(name);
+    fields.setMerchant(name);
     let resolvedId = entityId;
     if (!resolvedId && name.trim()) {
       const norm = normalizeEntityName(name);
       const exactActive = merchantCandidates.find(
         (c) => c.status === 'active' && normalizeEntityName(c.normalized_name || c.name) === norm,
       );
-      if (exactActive) {
-        resolvedId = exactActive.entity_id;
-      }
+      if (exactActive) resolvedId = exactActive.entity_id;
     }
-    setMerchantId(resolvedId);
-    applyMerchantPolicyIfUnmodified(resolvedId);
+    fields.setMerchantId(resolvedId);
+    returnPolicy.applyMerchantPolicyIfUnmodified(resolvedId);
   };
 
-  useEffect(() => {
-    staged.reset();
-    setCommittedOrderId(null);
-    if (!open) {
-      return;
-    }
-    if (editingOrder) {
-      const resolvedMerchant = resolveOrderMerchant(editingOrder, snapshot?.entities ?? []);
-      const resolvedCard = resolveOrderPaymentCard(editingOrder, snapshot?.entities ?? []);
-      const initMerchant = resolvedMerchant.displayName || editingOrder.merchant;
-      const initMerchantId = resolvedMerchant.entityId || editingOrder.merchant_id || '';
-      const initCard = resolvedCard.displayName || editingOrder.card;
-      const initCardId = resolvedCard.entityId || editingOrder.payment_card_id || '';
-      const initDays =
-        editingOrder.return_window_days && editingOrder.return_window_days > 0
-          ? editingOrder.return_window_days
-          : null;
-      const initAnchor: ReturnWindowAnchor = initDays ? editingOrder.return_window_anchor || '' : '';
-
-      initialBaselineRef.current = {
-        merchant: initMerchant,
-        merchantId: initMerchantId,
-        title: editingOrder.title || '',
-        orderNumber: editingOrder.order_number,
-        orderDate: editingOrder.order_date,
-        totalAmount: editingOrder.total_amount,
-        card: initCard,
-        paymentCardId: initCardId,
-        returnWindowDays: initDays,
-        returnWindowAnchor: initAnchor,
-        returnDeadline: editingOrder.return_deadline,
-        statusOverride: editingOrder.status_override,
-        notes: editingOrder.notes,
-      };
-
-      setMerchant(initMerchant);
-      setMerchantId(initMerchantId);
-      setTitle(editingOrder.title || '');
-      setOrderNumber(editingOrder.order_number);
-      setOrderDate(editingOrder.order_date);
-      setTotalAmount(
-        editingOrder.total_amount !== null ? String(editingOrder.total_amount) : '',
-      );
-      setCard(initCard);
-      setPaymentCardId(initCardId);
-      setStatusOverride(editingOrder.status_override);
-      setNotes(editingOrder.notes);
-    } else {
-      initialBaselineRef.current = null;
-      setMerchant('');
-      setMerchantId('');
-      setTitle('');
-      setOrderNumber('');
-      setOrderDate(todayDateString());
-      setTotalAmount('');
-      setCard(defaultActiveCard?.name ?? '');
-      setPaymentCardId(defaultActiveCard?.entity_id ?? '');
-      setStatusOverride('');
-      setNotes('');
-      setGroups([emptyDraftItemGroup()]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editingOrder?.order_id]);
-
   const expandedItems = useMemo<NewItemInput[]>(
-    () => expandDraftGroupsToItems(groups),
-    [groups],
+    () => expandDraftGroupsToItems(fields.groups),
+    [fields.groups],
   );
 
   const autoGeneratedTitle = useMemo(() => {
@@ -268,105 +406,63 @@ export function useOrderFormController({
           size: it.size,
           quantity: it.quantity ?? 1,
         }));
-    return generateOrderTitle({ merchant: merchant || editingOrder?.merchant || '' }, sourceItems);
-  }, [editingOrder, snapshot?.items, expandedItems, merchant]);
+    return generateOrderTitle(
+      { merchant: fields.merchant || editingOrder?.merchant || '' },
+      sourceItems,
+    );
+  }, [editingOrder, snapshot?.items, expandedItems, fields.merchant]);
 
   const handleFinishAndClose = (createdOrderId?: string | null) => {
     if (modalGuard.submitting) return;
-    const targetId = createdOrderId ?? committedOrderId;
+    const targetId = createdOrderId ?? fields.committedOrderId;
     onClose();
-    if (targetId) {
-      openOrderDetail(targetId);
-    }
+    if (targetId) openOrderDetail(targetId);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || (!committedOrderId && !merchant.trim()) || staged.hasCompressingDrafts) return;
-
-    if (committedOrderId && staged.drafts.length === 0) {
-      handleFinishAndClose(committedOrderId);
+    if (
+      !canEdit ||
+      (!fields.committedOrderId && !fields.merchant.trim()) ||
+      staged.hasCompressingDrafts
+    ) {
+      return;
+    }
+    if (fields.committedOrderId && staged.drafts.length === 0) {
+      handleFinishAndClose(fields.committedOrderId);
       return;
     }
 
-    const validAmount = parseCurrencyAmount(totalAmount);
-    const parsedDays = returnWindowDays ? parseInt(returnWindowDays, 10) : null;
-    const validDays = parsedDays && parsedDays > 0 ? parsedDays : null;
-    const validAnchor: ReturnWindowAnchor = validDays ? returnWindowAnchor : '';
-
-    await modalGuard.runGuardedAsync(async (isCurrent) => {
-      if (editingOrder) {
-        const dirtyPatch = buildDirtyOrderPatch({
-          base: initialBaselineRef.current,
-          merchant,
-          merchantId,
-          title,
-          orderNumber,
-          orderDate,
-          validAmount,
-          card,
-          paymentCardId,
-          statusOverride,
-          validDays,
-          validAnchor,
-          returnDeadline,
-          notes,
-        });
-        if (Object.keys(dirtyPatch).length > 0) {
-          await updateOrder(editingOrder.order_id, dirtyPatch);
-        }
-        if (isCurrent()) onClose();
-        return;
-      }
-
-      staged.setUploadError(null);
-      let targetOrderId = committedOrderId;
-      if (!targetOrderId) {
-        const createdId = await addOrder(
-          {
-            merchant,
-            merchant_id: merchantId,
-            title,
-            order_number: orderNumber,
-            order_date: orderDate,
-            total_amount: validAmount,
-            card,
-            payment_card_id: paymentCardId,
-            return_window_days: validDays,
-            return_window_anchor: validAnchor,
-            return_deadline: returnDeadline,
-            notes,
-            items: expandedItems,
-          },
-          {
-            keepSheetOpen: staged.drafts.length > 0,
-            awaitRemotePersist: staged.drafts.length > 0,
-          },
-        );
-        if (!createdId || !isCurrent()) return;
-        targetOrderId = createdId;
-        setCommittedOrderId(createdId);
-      }
-
-      const uploadedOk = await flushStagedAttachments({
+    await modalGuard.runGuardedAsync((isCurrent) =>
+      executeOrderFormSubmit({
+        isCurrent,
+        editingOrder,
+        base: fields.initialBaselineRef.current,
+        merchant: fields.merchant,
+        merchantId: fields.merchantId,
+        title: fields.title,
+        orderNumber: fields.orderNumber,
+        orderDate: fields.orderDate,
+        totalAmount: fields.totalAmount,
+        card: fields.card,
+        paymentCardId: fields.paymentCardId,
+        statusOverride: fields.statusOverride,
+        returnWindowDays: returnPolicy.returnWindowDays,
+        returnWindowAnchor: returnPolicy.returnWindowAnchor,
+        returnDeadline: returnPolicy.returnDeadline,
+        notes: fields.notes,
+        expandedItems,
+        committedOrderId: fields.committedOrderId,
+        setCommittedOrderId: fields.setCommittedOrderId,
         staged,
-        orderId: targetOrderId,
-        targetType: 'order',
-        targetId: targetOrderId,
-        dateStr: orderDate || todayDateString(),
+        addOrder,
+        updateOrder,
         uploadAttachments,
         formatRetryHint: (count) => fmt(dict.attachments.uploadFailedRetryHint, { count }),
-      });
-      if (!uploadedOk || !isCurrent()) return;
-      onClose();
-      if (targetOrderId) {
-        openOrderDetail(targetOrderId);
-      }
-    });
-  };
-
-  const updateGroup = (key: string, patch: Partial<DraftItemGroup>) => {
-    setGroups((prev) => prev.map((g) => (g.key === key ? { ...g, ...patch } : g)));
+        onClose,
+        openOrderDetail,
+      }),
+    );
   };
 
   return {
@@ -378,44 +474,22 @@ export function useOrderFormController({
     uploadItemImage,
     merchantCandidates,
     cardCandidates,
-    initialMerchantDisplayName: initialMerchant?.displayName || editingOrder?.merchant || '',
-    merchant,
-    merchantId,
+    ...fields.publicFields,
     handleMerchantChange,
-    selectedMerchantName: selectedMerchantEntity?.name ?? '',
-    effectiveReturnPolicySource: effectiveDefault.source,
-    title,
-    setTitle,
-    orderNumber,
-    setOrderNumber,
-    orderDate,
-    setOrderDate,
-    totalAmount,
-    setTotalAmount,
-    card,
-    setCard,
-    paymentCardId,
-    setPaymentCardId,
-    returnWindowDays,
-    setReturnWindowDays: handleReturnWindowDaysChange,
-    returnWindowAnchor,
-    setReturnWindowAnchor: handleReturnWindowAnchorChange,
-    returnDeadline,
-    setReturnDeadline: handleReturnDeadlineChange,
-    canResetReturnPolicy,
-    handleResetReturnPolicy,
-    statusOverride,
-    setStatusOverride,
-    notes,
-    setNotes,
-    groups,
-    setGroups,
-    updateGroup,
-    committedOrderId,
+    selectedMerchantName: returnPolicy.selectedMerchantEntity?.name ?? '',
+    effectiveReturnPolicySource: returnPolicy.effectiveDefault.source,
+    returnWindowDays: returnPolicy.returnWindowDays,
+    setReturnWindowDays: returnPolicy.handleReturnWindowDaysChange,
+    returnWindowAnchor: returnPolicy.returnWindowAnchor,
+    setReturnWindowAnchor: returnPolicy.handleReturnWindowAnchorChange,
+    returnDeadline: returnPolicy.returnDeadline,
+    setReturnDeadline: returnPolicy.handleReturnDeadlineChange,
+    canResetReturnPolicy: returnPolicy.canResetReturnPolicy,
+    handleResetReturnPolicy: returnPolicy.handleResetReturnPolicy,
     staged,
     expandedItems,
     autoGeneratedTitle,
-    previewWindowDates,
+    previewWindowDates: returnPolicy.previewWindowDates,
     handleFinishAndClose,
     handleSubmit,
   };
