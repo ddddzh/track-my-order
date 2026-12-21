@@ -22,8 +22,8 @@ import { SheetModal } from '../ui/SheetModal';
 import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from './ContextualAttachmentDropzone';
 import {
+  flushStagedAttachments,
   resolveSmartAttachmentTarget,
-  stagedDraftsToUploadItems,
   useStagedAttachments,
 } from './useStagedAttachments';
 
@@ -134,24 +134,19 @@ export function AttachmentUploadSheet({
     await modalGuard.runGuardedAsync(async (isCurrent) => {
       staged.setUploadError(null);
       const resolvedTargetId = targetType === 'order' ? order.order_id : targetId || order.order_id;
-      const res = await uploadAttachments(
-        order.order_id,
-        stagedDraftsToUploadItems(drafts, targetType, resolvedTargetId, {
-          dateStr: todayDateString(),
-          notes,
-        }),
-      );
-      if (!isCurrent()) return;
-
-      if (res.uploadedDraftIds.length > 0) {
-        staged.pruneUploadedDrafts(res.uploadedDraftIds);
-      }
-
-      if (res.failed.length === 0 && (res.uploaded.length > 0 || (res.queuedCount ?? 0) > 0)) {
-        staged.reset();
+      const ok = await flushStagedAttachments({
+        staged,
+        orderId: order.order_id,
+        targetType,
+        targetId: resolvedTargetId,
+        dateStr: todayDateString(),
+        notes,
+        silentSuccessToast: false,
+        requireUploadedOrQueued: true,
+        uploadAttachments,
+      });
+      if (ok && isCurrent()) {
         onClose();
-      } else if (res.failed.length > 0) {
-        staged.setUploadError(res.failed.map((f) => `${f.fileName}: ${f.reason}`).join(' · '));
       }
     });
   };

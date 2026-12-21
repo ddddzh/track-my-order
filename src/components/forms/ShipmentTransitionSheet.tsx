@@ -11,7 +11,6 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
-import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
 import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
@@ -19,6 +18,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
+import { TrackingFieldsGroup } from './TrackingFieldsGroup';
 
 interface ShipmentTransitionSheetProps {
   open: boolean;
@@ -201,52 +201,19 @@ export function ShipmentTransitionSheet({
           </div>
 
           {!isDelivered && (
-            <>
-              <div className="p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[12px] font-medium text-[#8E8E93]">
-                    {t.trackingOptional}
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {detectedCarrier && (
-                      <span className="rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                        {detectedCarrier}
-                      </span>
-                    )}
-                    <TrackingBarcodeScanButton
-                      disabled={statusCommitted || isBusy}
-                      testId="shipment-transition-scan-barcode-btn"
-                      onDetected={(res) => {
-                        setTrackingNumber(res.trackingNumber);
-                        if (!trackingUrl.trim() && res.trackingUrl) {
-                          setTrackingUrl(res.trackingUrl);
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={trackingNumber}
-                  onChange={(e) => setTrackingNumber(e.target.value)}
-                  placeholder={dict.forms.shipment.trackingNumberPlaceholder}
-                  className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-
-              <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {t.trackingUrlOptional}
-                </label>
-                <input
-                  type="text"
-                  value={trackingUrl}
-                  onChange={(e) => setTrackingUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-            </>
+            <TrackingFieldsGroup
+              trackingNumberLabel={t.trackingOptional}
+              trackingNumberPlaceholder={dict.forms.shipment.trackingNumberPlaceholder}
+              trackingNumber={trackingNumber}
+              onTrackingNumberChange={setTrackingNumber}
+              trackingUrlLabel={t.trackingUrlOptional}
+              trackingUrl={trackingUrl}
+              onTrackingUrlChange={setTrackingUrl}
+              detectedCarrierBadge={detectedCarrier || undefined}
+              showDetectedTruckIcon={false}
+              scanDisabled={statusCommitted || isBusy}
+              scanTestId="shipment-transition-scan-barcode-btn"
+            />
           )}
         </fieldset>
 

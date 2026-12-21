@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CreditCard, Mail, Pencil, Store, Trash2 } from 'lucide-react';
+import { ArrowRight, CreditCard, Mail, Store, Trash2 } from 'lucide-react';
 import type { CanonicalAttachmentTag, ItemRecord } from '../../types/domain';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import { formatUsd } from '../../lib/id';
@@ -9,7 +9,6 @@ import {
   resolveOrderPaymentCard,
   resolveReturnCarrier,
 } from '../../lib/google/schema';
-import { resolveItemImageUrl } from '../../lib/itemImage';
 import { isReturnSettled } from '../../lib/statusEngine';
 import { getReturnNextAction } from '../../lib/statusTransitions';
 import { getDefaultTagForReturnForm } from '../../lib/attachmentTags';
@@ -18,7 +17,6 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { buildCanonicalOrderTitle } from '../views/OrdersView';
 import { SheetModal } from '../ui/SheetModal';
-import { ItemThumbnail } from '../ui/ItemThumbnail';
 import { OrderTitleText } from '../ui/OrderTitleText';
 import { TrackingLinkWithCopy } from '../ui/TrackingLinkWithCopy';
 import { HairlineStrip } from '../ui/HairlineStrip';
@@ -33,9 +31,8 @@ import {
   AttachmentListSection,
   ReturnProofStrip,
 } from '../attachments/AttachmentListSection';
-
-const HAIRLINE_CARD_SHADOW =
-  '0 0 0 0.5px rgba(60, 60, 67, 0.10), 0 1px 2px rgba(0, 0, 0, 0.03)';
+import { OrderDetailItemRow } from './detail/OrderDetailItemRow';
+import { HAIRLINE_CARD_SHADOW } from './detail/orderDetailLifecycle';
 
 export function ReturnDetailSheet() {
   const { dict, fmt } = useI18n();
@@ -307,56 +304,19 @@ export function ReturnDetailSheet() {
                   {d.noItemsInReturn}
                 </div>
               ) : (
-                returnItems.map((item) => {
-                  const thumbUrl = resolveItemImageUrl(item, snapshot.items);
-                  return (
-                    <div key={item.item_id} className="flex items-start gap-2.5 px-3.5 py-2.5">
-                      <ItemThumbnail imageUrl={thumbUrl} alt={item.name} size="md" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-[13.5px] font-semibold leading-snug text-[#1C1C1E]">
-                            {item.name}
-                          </div>
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => setEditingItem(item)}
-                              className="shrink-0 rounded-md p-1 text-[#8E8E93] hover:bg-black/[0.05] hover:text-[#1C1C1E]"
-                              title={d.editItemTooltip}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                        <div className="mt-1.5 text-[11px]">
-                          <HairlineStrip
-                            items={[
-                              item.variant.trim() && (
-                                <span className="text-[#52525B]">{item.variant.trim()}</span>
-                              ),
-                              item.sku.trim() && (
-                                <span className="font-mono text-[#6E6E73]">{item.sku.trim()}</span>
-                              ),
-                              item.size.trim() && (
-                                <span className="font-semibold text-[#1C1C1E]">
-                                  {item.size.trim()}
-                                </span>
-                              ),
-                              item.quantity > 1 && (
-                                <span className="font-semibold text-[#1D4ED8]">×{item.quantity}</span>
-                              ),
-                              item.unit_price !== null && (
-                                <span className="tabular-nums text-[#6E6E73]">
-                                  {formatUsd(item.unit_price)}
-                                </span>
-                              ),
-                            ]}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
+                returnItems.map((item) => (
+                  <OrderDetailItemRow
+                    key={item.item_id}
+                    item={item}
+                    allDbItems={snapshot.items}
+                    canEdit={canEdit}
+                    busy={Boolean(busyMessage)}
+                    checked={false}
+                    onToggleSelect={() => {}}
+                    onSetDecision={() => {}}
+                    onEditItem={setEditingItem}
+                  />
+                ))
               )}
             </div>
           </section>

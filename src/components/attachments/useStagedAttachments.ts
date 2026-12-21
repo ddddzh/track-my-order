@@ -5,7 +5,6 @@ import type {
 } from '../../types/domain';
 import { compressAttachmentFile } from '../../lib/attachmentCompression';
 import {
-  getAttachmentTagMeta,
   isImageFileLike,
   isPdfFileLike,
 } from '../../lib/attachmentTags';
@@ -29,7 +28,6 @@ export {
   MAX_PDF_INPUT_BYTES,
   resolveSmartAttachmentTarget,
   shouldIgnoreClipboardImagePaste,
-  stagedDraftsToUploadItems,
   type StagedAttachmentDraft,
 };
 
@@ -89,15 +87,20 @@ export async function flushStagedAttachments(params: {
   targetType: AttachmentTargetType;
   targetId: string;
   dateStr?: string;
+  notes?: string;
+  silentSuccessToast?: boolean;
+  requireUploadedOrQueued?: boolean;
   uploadAttachments: (
     orderId: string,
     items: readonly UploadAttachmentItemInput[],
     options?: { silentSuccessToast?: boolean },
   ) => Promise<{
+    uploaded?: readonly unknown[];
     uploadedDraftIds: string[];
+    queuedCount?: number;
     failed: Array<{ fileName: string; reason: string }>;
   }>;
-  formatRetryHint: (failedCount: number) => string;
+  formatRetryHint?: (failedCount: number) => string;
 }): Promise<boolean> {
   const {
     staged,
@@ -105,6 +108,9 @@ export async function flushStagedAttachments(params: {
     targetType,
     targetId,
     dateStr,
+    notes,
+    silentSuccessToast = true,
+    requireUploadedOrQueued = false,
     uploadAttachments,
     formatRetryHint,
   } = params;
@@ -115,19 +121,28 @@ export async function flushStagedAttachments(params: {
 
   const uploadItems = stagedDraftsToUploadItems(staged.drafts, targetType, targetId, {
     dateStr,
+    notes,
   });
-  const res = await uploadAttachments(orderId, uploadItems, {
-    silentSuccessToast: true,
-  });
+  const res = await uploadAttachments(
+    orderId,
+    uploadItems,
+    silentSuccessToast ? { silentSuccessToast: true } : undefined,
+  );
   if (res.uploadedDraftIds.length > 0) {
     staged.pruneUploadedDrafts(res.uploadedDraftIds);
   }
   if (res.failed.length > 0) {
+    const detail = res.failed.map((item) => `${item.fileName}: ${item.reason}`).join(' · ');
     staged.setUploadError(
-      `${formatRetryHint(res.failed.length)} (${res.failed
-        .map((item) => `${item.fileName}: ${item.reason}`)
-        .join(' · ')})`,
+      formatRetryHint ? `${formatRetryHint(res.failed.length)} (${detail})` : detail,
     );
+    return false;
+  }
+  if (
+    requireUploadedOrQueued &&
+    (res.uploaded?.length ?? 0) === 0 &&
+    (res.queuedCount ?? 0) === 0
+  ) {
     return false;
   }
   staged.reset();
@@ -342,32 +357,18 @@ export function useStagedAttachments(): StagedAttachmentsController {
       const target = currentDrafts.find((d) => d.id === id);
       if (!target || target.category === nextCategory) return;
 
-      const prevProfile = getAttachmentTagMeta(target.category).compressionProfile;
-      const nextProfile = getAttachmentTagMeta(nextCategory).compressionProfile;
-      const needsRecompress = !target.isPdf && (prevProfile !== nextProfile || target.compressing);
-      const nextEpoch = needsRecompress ? target.compressionEpoch + 1 : target.compressionEpoch;
-
-      if (needsRecompress) {
-        latestEpochByIdRef.current.set(id, nextEpoch);
-      }
-
-      const updatedDrafts = currentDrafts.map((d) =>
-        d.id === id
-          ? {
-              ...d,
-              category: nextCategory,
-              tagPinned: true,
-              compressing: needsRecompress ? true : d.compressing,
-              compressionEpoch: nextEpoch,
-            }
-          : d,
+      const { updatedDrafts, recompressJobs } = computeRetaggedDrafts(
+        currentDrafts,
+        () => nextCategory,
+        { onlyDraftId: id, pinMatched: true },
       );
-
+      for (const job of recompressJobs) {
+        latestEpochByIdRef.current.set(job.id, job.epoch);
+      }
       draftsRef.current = updatedDrafts;
       setDrafts(updatedDrafts);
-
-      if (needsRecompress) {
-        void runCompressionForDraft(id, target.originalFile, nextCategory, nextEpoch);
+      for (const job of recompressJobs) {
+        void runCompressionForDraft(job.id, job.file, job.category, job.epoch);
       }
     },
     [runCompressionForDraft],

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { type KeyboardEvent, type MouseEvent } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
 import { sanitizeExternalHttpUrl } from '../../lib/attachmentPreview';
 import { resolveTracking } from '../../lib/carrier';
 import { useI18n } from '../../i18n';
+import { useCopyFeedback } from './useCopyFeedback';
 
 interface TrackingLinkWithCopyProps {
   seq?: number | string;
@@ -111,16 +112,8 @@ export function TrackingLinkWithCopy({
   className = '',
 }: TrackingLinkWithCopyProps) {
   const { dict } = useI18n();
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const { copiedKey, markCopied } = useCopyFeedback(1500);
+  const copied = copiedKey === 'copied';
 
   const resolved = resolveTracking({
     carrier,
@@ -142,16 +135,7 @@ export function TrackingLinkWithCopy({
       e,
       textToCopy,
       (text) => navigator.clipboard.writeText(text),
-      () => {
-        setCopied(true);
-        if (copyTimerRef.current !== null) {
-          window.clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = window.setTimeout(() => {
-          setCopied(false);
-          copyTimerRef.current = null;
-        }, 1500);
-      },
+      () => markCopied('copied'),
     );
   };
 

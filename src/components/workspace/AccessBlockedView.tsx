@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -17,7 +17,7 @@ import {
 } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
-import { copyTextSafely } from './copyTextSafely';
+import { useCopyFeedback } from '../ui/useCopyFeedback';
 import {
   AccessBlockedRequestCard,
   AccessBlockedUnlockCard,
@@ -109,16 +109,7 @@ export function AccessBlockedView() {
   } = useAppStore();
 
   const [desiredRole, setDesiredRole] = useState<'writer' | 'reader'>('writer');
-  const [copiedKey, setCopiedKey] = useState<AccessBlockedCopiedKey | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const { copiedKey, copyWithFeedback } = useCopyFeedback<AccessBlockedCopiedKey>(1800);
 
   if (!accessBlocked) return null;
 
@@ -151,16 +142,7 @@ export function AccessBlockedView() {
   });
 
   const handleCopy = async (key: AccessBlockedCopiedKey, value: string) => {
-    const ok = await copyTextSafely(value);
-    if (!ok) return;
-    setCopiedKey(key);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedKey(null);
-      copyTimerRef.current = null;
-    }, 1800);
+    await copyWithFeedback(key, value);
   };
 
   const unlockCard = !isReadOnlyUninit ? (

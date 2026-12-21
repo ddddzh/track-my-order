@@ -29,6 +29,7 @@ import {
   parseCurrencyAmount,
   type ReturnFormBaseline,
 } from '../formDirtyPatch';
+import { useItemQuantitySelection } from '../SelectableItemQtyList';
 
 interface UseReturnFormControllerParams {
   open: boolean;
@@ -96,7 +97,7 @@ export function useReturnFormController({
   const [completedDate, setCompletedDate] = useState(() => editingReturn?.completed_date ?? '');
   const [refundedDate, setRefundedDate] = useState(() => editingReturn?.refunded_date ?? '');
 
-  const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
+  const { selectedQty, setSelectedQty, toggleItem, adjustQty } = useItemQuantitySelection();
   const [committedReturnId, setCommittedReturnId] = useState<string | null>(null);
   const initialBaselineRef = useRef<ReturnFormBaseline | null>(null);
   const staged = useStagedAttachments();
@@ -240,26 +241,6 @@ export function useReturnFormController({
       ),
     [order, orderItems, editingReturn, boundItemsForEditing, selectedBindings, locale],
   );
-
-  const toggleItem = (item: ItemRecord) => {
-    setSelectedQty((prev) => {
-      const next = { ...prev };
-      if ((next[item.item_id] ?? 0) > 0) delete next[item.item_id];
-      else next[item.item_id] = item.quantity;
-      return next;
-    });
-  };
-
-  const adjustQty = (item: ItemRecord, delta: number) => {
-    setSelectedQty((prev) => {
-      const cur = prev[item.item_id] ?? 0;
-      const nextVal = Math.max(0, Math.min(item.quantity, cur + delta));
-      const next = { ...prev };
-      if (nextVal === 0) delete next[item.item_id];
-      else next[item.item_id] = nextVal;
-      return next;
-    });
-  };
 
   const syncStagedTagsForReturnContext = (
     nextMethod: ReturnMethod,

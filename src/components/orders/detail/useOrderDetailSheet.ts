@@ -25,6 +25,7 @@ import { getReturnNextAction } from '../../../lib/statusTransitions';
 import { getCustomShipmentLabel } from '../../../lib/stageStyles';
 import { useI18n, type Locale } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
+import { useCopyFeedback } from '../../ui/useCopyFeedback';
 import { buildCanonicalOrderTitle } from '../../views/OrdersView';
 import {
   buildOrderDetailZoneSlots,
@@ -287,14 +288,14 @@ export function useOrderDetailSheet(nowMs?: number) {
   } = useAppStore();
 
   const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
-  const [copiedOrderNo, setCopiedOrderNo] = useState(false);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [confirmDeleteOrder, setConfirmDeleteOrder] = useState(false);
   const [keptExpanded, setKeptExpanded] = useState(true);
   const [expandedDeliveredIds, setExpandedDeliveredIds] = useState<Record<string, boolean>>({});
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { copiedKey, markCopied } = useCopyFeedback(1500, selectedOrderId);
+  const copiedOrderNo = copiedKey === 'copied';
 
   const modals = useOrderDetailSheetModals(selectedOrderId);
 
@@ -324,21 +325,7 @@ export function useOrderDetailSheet(nowMs?: number) {
     setSelectedItemIds([]);
     setConfirmDeleteOrder(false);
     setExpandedDeliveredIds({});
-    setCopiedOrderNo(false);
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
   }, [selectedOrderId]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const lifecycleGroups = useMemo(
     () => (data ? deriveOrderDetailLifecycle(data.items, data.shipments, data.returns) : null),
@@ -444,12 +431,7 @@ export function useOrderDetailSheet(nowMs?: number) {
       try {
         await navigator.clipboard.writeText(order.order_number);
         if (useAppStore.getState().selectedOrderId !== targetOrderId) return;
-        setCopiedOrderNo(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => {
-          copyTimerRef.current = null;
-          setCopiedOrderNo(false);
-        }, 1500);
+        markCopied('copied');
       } catch {
         // ignore
       }

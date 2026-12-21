@@ -8,6 +8,7 @@ import { buildWorkspaceLinkParams } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { lazyComponent } from '../ui/LazyBoundary';
+import { mergeAvailableWorkspaces } from '../views/settings/SwitchDatabaseSheetParts';
 import {
   ConnectBrandHeader,
   ConnectOpeningDirectDbCard,
@@ -37,18 +38,6 @@ const WorkspaceMoveModal = lazyComponent(() =>
 const WorkspaceDeleteModal = lazyComponent(() =>
   import('./WorkspaceActionModals').then((m) => m.WorkspaceDeleteModal),
 );
-
-function mergeDiscoveredAndRecentWorkspaces(
-  discovered: readonly WorkspaceDescriptor[],
-  recent: readonly WorkspaceDescriptor[],
-): WorkspaceDescriptor[] {
-  const map = new Map<string, WorkspaceDescriptor>();
-  for (const ws of discovered) map.set(ws.id, ws);
-  for (const ws of recent) {
-    if (!map.has(ws.id)) map.set(ws.id, ws);
-  }
-  return Array.from(map.values());
-}
 
 function useConnectWorkspaceModals() {
   const [infoWorkspace, setInfoWorkspace] = useState<WorkspaceDescriptor | null>(null);
@@ -201,7 +190,7 @@ export function ConnectScreen() {
     [discoveredWorkspaces],
   );
   const mergedWorkspaces = useMemo(
-    () => mergeDiscoveredAndRecentWorkspaces(discoveredWorkspaces, recentWorkspaces),
+    () => mergeAvailableWorkspaces(null, discoveredWorkspaces, recentWorkspaces),
     [discoveredWorkspaces, recentWorkspaces],
   );
   const hasExistingDbs = mergedWorkspaces.length > 0;

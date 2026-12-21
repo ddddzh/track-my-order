@@ -15,6 +15,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
+import { parseCurrencyAmount } from './formDirtyPatch';
 
 interface RefundConfirmSheetProps {
   open: boolean;
@@ -70,9 +71,7 @@ export function RefundConfirmSheet({
     await modalGuard.runGuardedAsync(async (isCurrent) => {
       staged.setUploadError(null);
       if (!statusCommitted) {
-        const cleaned = actualAmount.replace(/[$,\s]/g, '');
-        const parsed = cleaned ? Number(cleaned) : null;
-        const validAmount = parsed !== null && Number.isFinite(parsed) ? parsed : null;
+        const validAmount = parseCurrencyAmount(actualAmount);
 
         const ok = await updateReturnStatus(
           ret.return_id,

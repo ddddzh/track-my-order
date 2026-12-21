@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CanonicalAttachmentTag,
   ItemRecord,
@@ -26,6 +26,7 @@ import {
   buildDirtyShipmentPatch,
   type ShipmentFormBaseline,
 } from '../formDirtyPatch';
+import { useItemQuantitySelection } from '../SelectableItemQtyList';
 
 interface UseShipmentFormControllerParams {
   open: boolean;
@@ -85,12 +86,16 @@ export function useShipmentFormController({
   const [shipDate, setShipDate] = useState(() => editingShipment?.ship_date ?? todayDateString());
   const [deliverDate, setDeliverDate] = useState(() => editingShipment?.deliver_date ?? '');
   const [notes, setNotes] = useState(() => editingShipment?.notes ?? '');
-  const [selectedQty, setSelectedQty] = useState<Record<string, number>>({});
   const [deliveredTagMode, setDeliveredTagMode] =
     useState<CanonicalAttachmentTag>('delivery_proof');
   const [committedShipmentId, setCommittedShipmentId] = useState<string | null>(null);
   const initialBaselineRef = useRef<ShipmentFormBaseline | null>(null);
   const touchedItemIdsRef = useRef<Set<string>>(new Set());
+  const markItemTouched = useCallback((itemId: string) => {
+    touchedItemIdsRef.current.add(itemId);
+  }, []);
+  const { selectedQty, setSelectedQty, toggleItem, adjustQty, toggleGroupAll } =
+    useItemQuantitySelection(markItemTouched);
   const staged = useStagedAttachments();
   const modalGuard = useAsyncModalGuard(
     open,
@@ -243,48 +248,6 @@ export function useShipmentFormController({
     () => selectedBindings.reduce((sum, b) => sum + b.bindQty, 0),
     [selectedBindings],
   );
-
-  const toggleItem = (item: ItemRecord) => {
-    touchedItemIdsRef.current.add(item.item_id);
-    setSelectedQty((prev) => {
-      const next = { ...prev };
-      if ((next[item.item_id] ?? 0) > 0) {
-        delete next[item.item_id];
-      } else {
-        next[item.item_id] = item.quantity;
-      }
-      return next;
-    });
-  };
-
-  const adjustQty = (item: ItemRecord, delta: number) => {
-    touchedItemIdsRef.current.add(item.item_id);
-    setSelectedQty((prev) => {
-      const cur = prev[item.item_id] ?? 0;
-      const nextVal = Math.max(0, Math.min(item.quantity, cur + delta));
-      const next = { ...prev };
-      if (nextVal === 0) delete next[item.item_id];
-      else next[item.item_id] = nextVal;
-      return next;
-    });
-  };
-
-  const toggleGroupAll = (group: readonly ItemRecord[], currentlyAllSelected: boolean) => {
-    for (const it of group) {
-      touchedItemIdsRef.current.add(it.item_id);
-    }
-    setSelectedQty((prev) => {
-      const next = { ...prev };
-      for (const it of group) {
-        if (currentlyAllSelected) {
-          delete next[it.item_id];
-        } else {
-          next[it.item_id] = it.quantity;
-        }
-      }
-      return next;
-    });
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

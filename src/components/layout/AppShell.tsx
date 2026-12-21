@@ -14,6 +14,7 @@ import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { AppBrandIcon } from '../ui/AppBrandIcon';
+import { formatRelativeSyncAge } from './syncTimeFormat';
 import { SyncPermissionBanners } from './SyncPermissionBanners';
 
 type ShellNavTab = 'inbox' | 'orders' | 'settings';
@@ -24,21 +25,8 @@ function formatRelativeSyncTime(
   dictSync: ReturnType<typeof useI18n>['dict']['sync'],
   fmtFn: ReturnType<typeof useI18n>['fmt'],
 ): string {
-  if (!lastSyncedAt) return dictSync.cachedStatus;
-  const parsed = Date.parse(lastSyncedAt);
-  if (!Number.isFinite(parsed)) return dictSync.cachedStatus;
-  const diffMin = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
-  let rel: string;
-  if (diffMin < 1) {
-    rel = dictSync.justNow;
-  } else if (diffMin < 60) {
-    rel = fmtFn(dictSync.minutesAgo, { count: diffMin });
-  } else if (diffMin < 24 * 60) {
-    rel = fmtFn(dictSync.hoursAgo, { count: Math.floor(diffMin / 60) });
-  } else {
-    rel = fmtFn(dictSync.daysAgo, { count: Math.floor(diffMin / (24 * 60)) });
-  }
-  return fmtFn(dictSync.cachedWithTime, { time: rel });
+  const rel = formatRelativeSyncAge(lastSyncedAt, dictSync, fmtFn, nowMs);
+  return rel ? fmtFn(dictSync.cachedWithTime, { time: rel }) : dictSync.cachedStatus;
 }
 
 export function AppShell({ children, nowMs }: { children: ReactNode; nowMs?: number }) {

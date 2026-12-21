@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Mail, Store, Truck } from 'lucide-react';
+import { CheckCircle2, Mail, Store } from 'lucide-react';
 import type { ReturnRecord } from '../../types/domain';
 import type { ReturnTransitionDialogKind } from '../../lib/statusTransitions';
 import {
@@ -12,7 +12,6 @@ import { todayDateString } from '../../lib/id';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
-import { TrackingBarcodeScanButton } from '../ui/TrackingBarcodeScanButton';
 import { useAsyncModalGuard } from '../ui/useAsyncModalGuard';
 import { ContextualAttachmentDropzone } from '../attachments/ContextualAttachmentDropzone';
 import { buildTrackingAutoDetect } from '../attachments/DropzoneBarcodeAutoDetect';
@@ -20,6 +19,7 @@ import {
   flushStagedAttachments,
   useStagedAttachments,
 } from '../attachments/useStagedAttachments';
+import { TrackingFieldsGroup } from './TrackingFieldsGroup';
 
 interface ReturnTransitionSheetProps {
   open: boolean;
@@ -284,53 +284,18 @@ export function ReturnTransitionSheet({
           )}
 
           {(dialogKind === 'shipped' || dialogKind === 'requested') && (
-            <>
-              <div className="p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[12px] font-medium text-[#8E8E93]">
-                    {t.trackingOptional}
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {detectedCarrier && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-semibold text-[#007AFF]">
-                        <Truck className="h-3 w-3" />
-                        {detectedCarrier}
-                      </span>
-                    )}
-                    <TrackingBarcodeScanButton
-                      disabled={statusCommitted || isBusy}
-                      testId="return-transition-scan-barcode-btn"
-                      onDetected={(res) => {
-                        setTrackingNumber(res.trackingNumber);
-                        if (!trackingUrl.trim() && res.trackingUrl) {
-                          setTrackingUrl(res.trackingUrl);
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={trackingNumber}
-                  onChange={(e) => setTrackingNumber(e.target.value)}
-                  placeholder={dict.forms.ret.trackingNumberPlaceholder}
-                  className="mt-1 w-full bg-transparent font-mono text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-
-              <div className="p-3.5">
-                <label className="block text-[12px] font-medium text-[#8E8E93]">
-                  {t.trackingUrlOptional}
-                </label>
-                <input
-                  type="text"
-                  value={trackingUrl}
-                  onChange={(e) => setTrackingUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="mt-1 w-full bg-transparent text-[#1C1C1E] placeholder:text-[#C7C7CC] focus:outline-none"
-                />
-              </div>
-            </>
+            <TrackingFieldsGroup
+              trackingNumberLabel={t.trackingOptional}
+              trackingNumberPlaceholder={dict.forms.ret.trackingNumberPlaceholder}
+              trackingNumber={trackingNumber}
+              onTrackingNumberChange={setTrackingNumber}
+              trackingUrlLabel={t.trackingUrlOptional}
+              trackingUrl={trackingUrl}
+              onTrackingUrlChange={setTrackingUrl}
+              detectedCarrierBadge={detectedCarrier || undefined}
+              scanDisabled={statusCommitted || isBusy}
+              scanTestId="return-transition-scan-barcode-btn"
+            />
           )}
 
           {dialogKind === 'in_store_completed' && (

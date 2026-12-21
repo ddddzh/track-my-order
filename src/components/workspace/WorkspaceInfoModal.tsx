@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -14,15 +13,14 @@ import { deriveWorkspaceAccessSummary } from '../../lib/workspaceAccessState';
 import {
   buildWorkspaceAppUrl,
   buildWorkspaceLinkParams,
-  getDriveFolderUrl,
-  getSpreadsheetEditUrl,
   getWorkspaceDisplayName,
   getWorkspaceLocationText,
 } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import { SheetModal } from '../ui/SheetModal';
-import { copyTextSafely } from './copyTextSafely';
+import { useCopyFeedback } from '../ui/useCopyFeedback';
+import { resolveWorkspaceDriveUrls } from './WorkspaceDriveLinks';
 
 interface WorkspaceInfoModalProps {
   workspace: WorkspaceDescriptor | null;
@@ -38,18 +36,8 @@ export function WorkspaceInfoModal({
   const { dict } = useI18n();
   const { activeWorkspace, snapshot, discoveredWorkspaces, applicationsFolder, busyMessage } =
     useAppStore();
-
-  const [copiedAppUrl, setCopiedAppUrl] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    setCopiedAppUrl(false);
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, [workspace?.id]);
+  const { copiedKey, copyWithFeedback } = useCopyFeedback(1800, workspace?.id);
+  const copiedAppUrl = copiedKey === 'copied';
 
   if (!workspace || workspace.mode !== 'google') return null;
 
@@ -72,18 +60,12 @@ export function WorkspaceInfoModal({
   );
   const isAutoDiscovered = access.isCloudVerified;
   const isDedicatedFolder = access.isDedicatedFolder;
-  const dedicatedFolderId = isDedicatedFolder
-    ? workspace.rootFolderId || activeMeta?.root_folder_id || ''
-    : '';
-  const imagesFolderId = workspace.imagesFolderId || activeMeta?.images_folder_id || '';
-  const attachmentsFolderId =
-    workspace.attachmentsFolderId || activeMeta?.attachments_folder_id || '';
-
   const appUrl = buildWorkspaceAppUrl(buildWorkspaceLinkParams(workspace, activeMeta));
-  const sheetUrl = getSpreadsheetEditUrl(workspace.id);
-  const folderUrl = dedicatedFolderId ? getDriveFolderUrl(dedicatedFolderId) : null;
-  const imagesUrl = imagesFolderId ? getDriveFolderUrl(imagesFolderId) : null;
-  const attachmentsUrl = attachmentsFolderId ? getDriveFolderUrl(attachmentsFolderId) : null;
+  const { sheetUrl, folderUrl, imagesUrl, attachmentsUrl } = resolveWorkspaceDriveUrls(
+    workspace,
+    activeMeta,
+    isDedicatedFolder,
+  );
 
   const { canRename, canMove, canShare, canTrash } = access;
 
@@ -104,18 +86,7 @@ export function WorkspaceInfoModal({
     { label: dict.dbInfoModal.capTrash, allowed: canTrash },
   ];
 
-  const handleCopyAppUrl = async () => {
-    const ok = await copyTextSafely(appUrl);
-    if (!ok) return;
-    setCopiedAppUrl(true);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedAppUrl(false);
-      copyTimerRef.current = null;
-    }, 1800);
-  };
+  const handleCopyAppUrl = () => copyWithFeedback('copied', appUrl);
 
   return (
     <SheetModal

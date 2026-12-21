@@ -15,12 +15,14 @@ import {
 import { useI18n } from '../../../i18n';
 
 export function mergeAvailableWorkspaces(
-  activeWorkspace: WorkspaceDescriptor,
+  activeWorkspace: WorkspaceDescriptor | null,
   discoveredWorkspaces: readonly WorkspaceDescriptor[],
   recentWorkspaces: readonly WorkspaceDescriptor[],
 ): WorkspaceDescriptor[] {
   const byId = new Map<string, WorkspaceDescriptor>();
-  byId.set(activeWorkspace.id, activeWorkspace);
+  if (activeWorkspace) {
+    byId.set(activeWorkspace.id, activeWorkspace);
+  }
   for (const ws of discoveredWorkspaces) {
     const existing = byId.get(ws.id);
     byId.set(ws.id, existing ? { ...ws, ...existing } : ws);

@@ -2,8 +2,6 @@ import { useState } from 'react';
 import {
   CheckCircle2,
   Database,
-  ExternalLink,
-  FolderOpen,
   Lock,
   ShieldCheck,
   Table2,
@@ -15,13 +13,13 @@ import {
   SHEET_HEADERS,
   SHEET_TABS,
 } from '../../lib/google/schema';
-import {
-  getDriveFolderUrl,
-  getSpreadsheetEditUrl,
-  getWorkspaceDisplayName,
-} from '../../lib/workspaceUrl';
+import { getWorkspaceDisplayName } from '../../lib/workspaceUrl';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
+import {
+  resolveWorkspaceDriveUrls,
+  WorkspaceDriveActionPills,
+} from './WorkspaceDriveLinks';
 
 export function DatabaseInspector() {
   const { dict, fmt } = useI18n();
@@ -162,50 +160,19 @@ export function DatabaseInspector() {
 
           <div className="flex flex-wrap items-center gap-2">
             {activeWorkspace.mode === 'google' && (
-              <>
-                <a
-                  href={getSpreadsheetEditUrl(activeWorkspace.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  {dict.inspector.openSheet}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-                {activeWorkspace.isDedicatedRootFolder && snapshot.meta.root_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.root_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-amber-600" />
-                    {dict.inspector.openRoot}
-                  </a>
+              <WorkspaceDriveActionPills
+                urls={resolveWorkspaceDriveUrls(
+                  activeWorkspace,
+                  snapshot.meta,
+                  Boolean(activeWorkspace.isDedicatedRootFolder),
                 )}
-                {snapshot.meta.images_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.images_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-teal-600" />
-                    {dict.inspector.openImages}
-                  </a>
-                )}
-                {snapshot.meta.attachments_folder_id && (
-                  <a
-                    href={getDriveFolderUrl(snapshot.meta.attachments_folder_id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5 text-sky-600" />
-                    {dict.inspector.openAttachments}
-                  </a>
-                )}
-              </>
+                labels={{
+                  sheet: dict.inspector.openSheet,
+                  root: dict.inspector.openRoot,
+                  images: dict.inspector.openImages,
+                  attachments: dict.inspector.openAttachments,
+                }}
+              />
             )}
           </div>
         </div>

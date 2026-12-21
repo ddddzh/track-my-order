@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { deriveWorkspaceAccessSummary } from '../../../lib/workspaceAccessState';
 import {
   buildShareInviteMessage,
   buildWorkspaceAppUrl,
   buildWorkspaceLinkParams,
   getShareTargetPlan,
+  getWorkspaceDisplayName,
   type WorkspaceLinkParams,
 } from '../../../lib/workspaceUrl';
 import type { DrivePermission } from '../../../services/workspaceShareService';
 import { useI18n } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
-import { copyTextSafely } from '../copyTextSafely';
+import { useCopyFeedback } from '../../ui/useCopyFeedback';
 
 const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -68,19 +70,11 @@ export function useShareWorkspaceController() {
     return getShareTargetPlan(targetWs, targetMeta);
   }, [targetWs, targetMeta]);
 
-  const dbName = targetWs
-    ? targetWs.isDedicatedRootFolder
-      ? targetWs.rootFolderName || targetWs.name
-      : targetWs.name
-    : '';
+  const dbName = targetWs ? getWorkspaceDisplayName(targetWs) : '';
   const appUrl = useMemo(() => (linkParams ? buildWorkspaceAppUrl(linkParams) : ''), [linkParams]);
   const shareTargetId = sharePlan?.primaryTargetId ?? '';
   const driveUrl = sharePlan?.driveUrl ?? '';
-  const canManageSharing = targetWs
-    ? targetWs.canShare !== undefined
-      ? targetWs.canShare
-      : targetWs.canEdit
-    : false;
+  const canManageSharing = deriveWorkspaceAccessSummary(targetWs).canShare;
   const currentUserEmail = (userProfile?.email ?? '').trim().toLowerCase();
 
   const [emailInput, setEmailInput] = useState('');
@@ -99,8 +93,7 @@ export function useShareWorkspaceController() {
   const [busyPermissionId, setBusyPermissionId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
-  const [copiedKey, setCopiedKey] = useState<'link' | 'message' | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copiedKey, copyWithFeedback } = useCopyFeedback<'link' | 'message'>(1800);
   const shareSessionEpochRef = useRef(0);
 
   const canSystemShare =
@@ -119,9 +112,6 @@ export function useShareWorkspaceController() {
   useEffect(() => {
     return () => {
       shareSessionEpochRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
     };
   }, []);
 
@@ -203,16 +193,7 @@ export function useShareWorkspaceController() {
   const parsedEmailResult = useMemo(() => parseEmailList(emailInput), [emailInput]);
 
   const triggerCopy = async (key: 'link' | 'message', value: string) => {
-    const ok = await copyTextSafely(value);
-    if (!ok) return;
-    setCopiedKey(key);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopiedKey(null);
-      copyTimerRef.current = null;
-    }, 1800);
+    await copyWithFeedback(key, value);
   };
 
   const handleSystemShareLink = async () => {
