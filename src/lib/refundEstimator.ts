@@ -1,15 +1,11 @@
 import type { ItemRecord, OrderRecord, ReturnRecord } from '../types/domain';
 import { fmt, getDict, type Locale } from '../i18n';
-import { formatUsd } from './id';
+import { formatUsd, roundCents } from './id';
 
 interface RefundSuggestion {
   label: string;
   amount: number;
   hint: string;
-}
-
-function roundCents(n: number): number {
-  return Math.round(n * 100) / 100;
 }
 
 export function computeRefundSuggestions(

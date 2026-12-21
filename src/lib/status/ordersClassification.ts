@@ -13,6 +13,7 @@ import {
   resolveOrderPaymentCard,
   type ResolvedEntityGroup,
 } from '../google/schema';
+import { formatLocalIsoDate, groupByOrderId } from '../id';
 import {
   computeReturnWindow,
   diffDaysFromToday,
@@ -96,13 +97,6 @@ export function deriveCompletedOutcome(
 
 export function getCompletedOutcomeLabel(outcome: CompletedOutcome, locale?: Locale): string {
   return getDict(locale).status.completedOutcome[outcome];
-}
-
-function formatLocalIsoDate(dt: Date): string {
-  const yy = dt.getFullYear();
-  const mm = String(dt.getMonth() + 1).padStart(2, '0');
-  const dd = String(dt.getDate()).padStart(2, '0');
-  return `${yy}-${mm}-${dd}`;
 }
 
 function extractIsoDate(value: string | undefined): string {
@@ -273,16 +267,6 @@ interface OrdersViewClassification {
   archived: ClassifiedOrderEntry[];
   archivedByMonth: ArchiveMonthGroup<ClassifiedOrderEntry>[];
   all: ClassifiedOrderEntry[];
-}
-
-function groupByOrderId<T extends { order_id: string }>(rows: readonly T[]): Map<string, T[]> {
-  const map = new Map<string, T[]>();
-  for (const row of rows) {
-    const list = map.get(row.order_id);
-    if (list) list.push(row);
-    else map.set(row.order_id, [row]);
-  }
-  return map;
 }
 
 export function classifyOrdersForView(

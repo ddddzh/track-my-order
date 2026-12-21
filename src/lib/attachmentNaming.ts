@@ -161,7 +161,7 @@ function extractShortAttachmentId(attachmentId: string | undefined): string {
   return Array.from(sanitized).slice(-6).join('').replace(/^[.-]+|[.-]+$/g, '') || 'file';
 }
 
-function resolveFileExtension(mimeType: string | undefined, originalFileName: string | undefined): string {
+export function inferMediaExtensionFromMime(mimeType: string | undefined): string | null {
   const mime = (mimeType ?? '').trim().toLowerCase();
   if (mime === 'image/webp') return 'webp';
   if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
@@ -171,6 +171,12 @@ function resolveFileExtension(mimeType: string | undefined, originalFileName: st
   if (mime === 'image/gif') return 'gif';
   if (mime === 'image/avif') return 'avif';
   if (mime === 'application/pdf') return 'pdf';
+  return null;
+}
+
+function resolveFileExtension(mimeType: string | undefined, originalFileName: string | undefined): string {
+  const fromMime = inferMediaExtensionFromMime(mimeType);
+  if (fromMime) return fromMime;
 
   const name = (originalFileName ?? '').trim();
   const dotIdx = name.lastIndexOf('.');

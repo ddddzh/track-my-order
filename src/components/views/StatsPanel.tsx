@@ -1,9 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CreditCard, Store } from 'lucide-react';
-import { formatUsd } from '../../lib/id';
+import { formatLocalIsoDate, formatUsd } from '../../lib/id';
 import {
   computeWorkspaceStats,
-  formatLocalIsoDate,
   resolveDefaultStatsPeriod,
   type StatsTimePeriod,
   type WorkspaceStatsSummary,

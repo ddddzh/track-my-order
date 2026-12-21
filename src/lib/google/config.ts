@@ -26,6 +26,8 @@ export const APP_ROLE_IMAGES_ROOT = 'images_root';
 export const APP_ROLE_README_FILE = 'readme_file';
 export const SERVERLESS_APPS_ROOT_KEY = 'serverless_apps_root';
 export const SERVERLESS_APPS_ROOT_VALUE = 'applications';
+export const DRIVE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
+export const DRIVE_SPREADSHEET_MIME_TYPE = 'application/vnd.google-apps.spreadsheet';
 export const DEFAULT_APPLICATIONS_FOLDER_NAME = 'Applications';
 export const DEFAULT_DB_FOLDER_NAME = 'Track-My-Order';
 

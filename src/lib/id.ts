@@ -31,12 +31,34 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function todayDateString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
+export function formatLocalIsoDate(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+export function todayDateString(): string {
+  return formatLocalIsoDate();
+}
+
+export function roundCents(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function groupByOrderId<T extends { order_id: string }>(
+  records: readonly T[],
+): Map<string, T[]> {
+  const map = new Map<string, T[]>();
+  for (const rec of records) {
+    const bucket = map.get(rec.order_id);
+    if (bucket) {
+      bucket.push(rec);
+    } else {
+      map.set(rec.order_id, [rec]);
+    }
+  }
+  return map;
 }
 
 export function formatUsd(amount: number | null | undefined): string {

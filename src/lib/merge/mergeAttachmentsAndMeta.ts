@@ -152,6 +152,48 @@ export function dropEmptyLocalShellsPhaseE(params: {
   }
 }
 
+function mergeExistingAttachmentTriplet(
+  bA: AttachmentRecord,
+  rA: AttachmentRecord,
+  lA: AttachmentRecord,
+  autoReparentedAttachmentIds: Set<string>,
+): AttachmentRecord {
+  const targetChangedLocally = lA.target_type !== bA.target_type || lA.target_id !== bA.target_id;
+  const targetChangedRemotely = rA.target_type !== bA.target_type || rA.target_id !== bA.target_id;
+  const targetWinner = targetChangedLocally && !targetChangedRemotely ? lA : rA;
+
+  const notesRes = mergeNotesField(bA.notes, rA.notes, lA.notes);
+  const mergedCategory = mergeScalarField(bA.category, rA.category, lA.category, true);
+  let candidateFileName = mergeScalarField(bA.file_name, rA.file_name, lA.file_name, true);
+  if (targetWinner === rA && targetChangedRemotely && rA.target_type === 'order') {
+    candidateFileName = buildAttachmentFileName({
+      category: mergedCategory,
+      targetType: 'order',
+      targetSeq: undefined,
+      attachmentId: rA.attachment_id,
+      dateStr: rA.created_at,
+      originalFileName: rA.file_name,
+      mimeType: rA.mime_type,
+    });
+    if (
+      candidateFileName !== rA.file_name &&
+      rA.drive_file_id &&
+      !rA.drive_file_id.startsWith('mem_')
+    ) {
+      autoReparentedAttachmentIds.add(rA.attachment_id);
+    }
+  }
+
+  return {
+    ...rA,
+    target_type: targetWinner.target_type,
+    target_id: targetWinner.target_id,
+    category: mergedCategory,
+    file_name: candidateFileName,
+    notes: notesRes.value,
+  };
+}
+
 export function mergeAttachmentsTable(params: {
   baseAttachmentsById: ReadonlyMap<string, AttachmentRecord>;
   remoteAttachmentsById: ReadonlyMap<string, AttachmentRecord>;
@@ -219,38 +261,11 @@ export function mergeAttachmentsTable(params: {
     }
     if (!lA || !rA) continue;
 
-    const targetChangedLocally = lA.target_type !== bA.target_type || lA.target_id !== bA.target_id;
-    const targetChangedRemotely = rA.target_type !== bA.target_type || rA.target_id !== bA.target_id;
-    const targetWinner = targetChangedLocally && !targetChangedRemotely ? lA : rA;
-
-    const notesRes = mergeNotesField(bA.notes, rA.notes, lA.notes);
-    const mergedCategory = mergeScalarField(bA.category, rA.category, lA.category, true);
-    let candidateFileName = mergeScalarField(bA.file_name, rA.file_name, lA.file_name, true);
-    if (targetWinner === rA && targetChangedRemotely && rA.target_type === 'order') {
-      candidateFileName = buildAttachmentFileName({
-        category: mergedCategory,
-        targetType: 'order',
-        targetSeq: undefined,
-        attachmentId: rA.attachment_id,
-        dateStr: rA.created_at,
-        originalFileName: rA.file_name,
-        mimeType: rA.mime_type,
-      });
-      if (candidateFileName !== rA.file_name && rA.drive_file_id && !rA.drive_file_id.startsWith('mem_')) {
-        autoReparentedAttachmentIds.add(rA.attachment_id);
-      }
-    }
-
     mergedAttachmentsMap.set(
       attachmentId,
-      sanitizeAttachmentTarget({
-        ...rA,
-        target_type: targetWinner.target_type,
-        target_id: targetWinner.target_id,
-        category: mergedCategory,
-        file_name: candidateFileName,
-        notes: notesRes.value,
-      }),
+      sanitizeAttachmentTarget(
+        mergeExistingAttachmentTriplet(bA, rA, lA, autoReparentedAttachmentIds),
+      ),
     );
   }
 

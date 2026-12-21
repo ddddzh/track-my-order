@@ -1,5 +1,6 @@
 import type { ReturnStatus, ShipmentRecord, ShipmentStatus } from '../types/domain';
 import type { S5aTier } from './returnWindow';
+import { isDropoffReturnStatus } from './statusEngine';
 
 interface StageSurfaceTheme {
   cardBg: string;
@@ -369,9 +370,7 @@ export const QUICK_ACTION_BUTTON_STYLES: Record<QuickActionTone, QuickActionButt
 };
 
 export function getReturnActionTone(status: ReturnStatus): QuickActionTone {
-  return status === 'pending' || status === 'requested' || status === 'packed'
-    ? 'purple'
-    : 'indigo';
+  return isDropoffReturnStatus(status) ? 'purple' : 'indigo';
 }
 
 interface S5aCountdownStyle {

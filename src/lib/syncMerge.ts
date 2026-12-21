@@ -8,11 +8,11 @@ import {
   resolveSplitLineagePhaseC,
 } from './merge/mergeAttachmentsAndMeta';
 import {
-  mergeItemsTable,
   mergeOrdersTable,
   mergeReturnsTable,
   mergeShipmentsTable,
 } from './merge/mergeDomainTables';
+import { mergeItemsTable } from './merge/mergeItemsTable';
 import {
   mergeEntitiesPhaseA,
   resurrectReferencedDeletedEntities,
@@ -54,6 +54,46 @@ export type {
   RestoreDeletedPayload,
 };
 
+function buildFastNoLocalChangesResult(
+  remote: DatabaseSnapshot,
+  local: DatabaseSnapshot,
+  pendingAttachmentCount: number,
+): MergeSnapshots3WayResult {
+  return {
+    mergedSnapshot: remote,
+    remoteWritePlan: {
+      appends: {},
+      cellUpdates: [],
+      deletes: {},
+      metaPatch: {},
+      isEmpty: true,
+    },
+    confirmedDriveOps: [],
+    nextSyncMeta: {
+      splitLineage: {},
+      pendingDriveOps: [],
+      pendingAttachmentCount,
+    },
+    uxNotices: [],
+    remoteChangedFromLocal: !snapshotsEqual(local, remote),
+  };
+}
+
+function indexBaseAndRemoteTables(base: DatabaseSnapshot, remote: DatabaseSnapshot) {
+  return {
+    baseOrdersById: new Map(base.orders.map((o) => [o.order_id, o])),
+    remoteOrdersById: new Map(remote.orders.map((o) => [o.order_id, o])),
+    baseItemsById: new Map(base.items.map((i) => [i.item_id, i])),
+    remoteItemsById: new Map(remote.items.map((i) => [i.item_id, i])),
+    baseShipmentsById: new Map(base.shipments.map((s) => [s.shipment_id, s])),
+    remoteShipmentsById: new Map(remote.shipments.map((s) => [s.shipment_id, s])),
+    baseReturnsById: new Map(base.returns.map((r) => [r.return_id, r])),
+    remoteReturnsById: new Map(remote.returns.map((r) => [r.return_id, r])),
+    baseAttachmentsById: new Map(base.attachments.map((a) => [a.attachment_id, a])),
+    remoteAttachmentsById: new Map(remote.attachments.map((a) => [a.attachment_id, a])),
+  };
+}
+
 /**
  * Domain-aware 3-way snapshot merge (`base`, `remote`, `local`, `syncMeta`).
  */
@@ -68,26 +108,8 @@ export function mergeSnapshots3Way(
   },
 ): MergeSnapshots3WayResult {
   const syncMeta = inputSyncMeta ? cloneSyncMeta(inputSyncMeta) : createEmptySyncMeta();
-
   if (!hasUnsyncedChanges(base, local, { ...syncMeta, pendingAttachmentCount: 0 })) {
-    return {
-      mergedSnapshot: remote,
-      remoteWritePlan: {
-        appends: {},
-        cellUpdates: [],
-        deletes: {},
-        metaPatch: {},
-        isEmpty: true,
-      },
-      confirmedDriveOps: [],
-      nextSyncMeta: {
-        splitLineage: {},
-        pendingDriveOps: [],
-        pendingAttachmentCount: syncMeta.pendingAttachmentCount,
-      },
-      uxNotices: [],
-      remoteChangedFromLocal: !snapshotsEqual(local, remote),
-    };
+    return buildFastNoLocalChangesResult(remote, local, syncMeta.pendingAttachmentCount);
   }
 
   const uxNotices: MergeUxNotice[] = [];
@@ -109,20 +131,10 @@ export function mergeSnapshots3Way(
     pendingAttachmentOrderIds: options?.pendingAttachmentOrderIds,
   });
 
-  const baseOrdersById = new Map(base.orders.map((o) => [o.order_id, o]));
-  const remoteOrdersById = new Map(remote.orders.map((o) => [o.order_id, o]));
-  const baseItemsById = new Map(base.items.map((i) => [i.item_id, i]));
-  const remoteItemsById = new Map(remote.items.map((i) => [i.item_id, i]));
-  const baseShipmentsById = new Map(base.shipments.map((s) => [s.shipment_id, s]));
-  const remoteShipmentsById = new Map(remote.shipments.map((s) => [s.shipment_id, s]));
-  const baseReturnsById = new Map(base.returns.map((r) => [r.return_id, r]));
-  const remoteReturnsById = new Map(remote.returns.map((r) => [r.return_id, r]));
-  const baseAttachmentsById = new Map(base.attachments.map((a) => [a.attachment_id, a]));
-  const remoteAttachmentsById = new Map(remote.attachments.map((a) => [a.attachment_id, a]));
-
+  const idx = indexBaseAndRemoteTables(base, remote);
   const droppedSplitChildIds = resolveSplitLineagePhaseC({
-    baseItemsById,
-    remoteItemsById,
+    baseItemsById: idx.baseItemsById,
+    remoteItemsById: idx.remoteItemsById,
     syncMeta,
     tables,
     uxNotices,
@@ -135,8 +147,8 @@ export function mergeSnapshots3Way(
   };
 
   const mergedOrdersMap = mergeOrdersTable({
-    baseOrdersById,
-    remoteOrdersById,
+    baseOrdersById: idx.baseOrdersById,
+    remoteOrdersById: idx.remoteOrdersById,
     workingLocalOrders: tables.orders,
     finalizeEntityTuple: phaseA.finalizeEntityTuple,
     flags,
@@ -146,8 +158,8 @@ export function mergeSnapshots3Way(
   const survivingOrderIds = new Set(mergedOrdersMap.keys());
 
   const mergedShipmentsMap = mergeShipmentsTable({
-    baseShipmentsById,
-    remoteShipmentsById,
+    baseShipmentsById: idx.baseShipmentsById,
+    remoteShipmentsById: idx.remoteShipmentsById,
     workingLocalShipments: tables.shipments,
     survivingOrderIds,
     finalizeEntityTuple: phaseA.finalizeEntityTuple,
@@ -157,8 +169,8 @@ export function mergeSnapshots3Way(
   });
 
   const mergedReturnsMap = mergeReturnsTable({
-    baseReturnsById,
-    remoteReturnsById,
+    baseReturnsById: idx.baseReturnsById,
+    remoteReturnsById: idx.remoteReturnsById,
     workingLocalReturns: tables.returns,
     survivingOrderIds,
     finalizeEntityTuple: phaseA.finalizeEntityTuple,
@@ -168,8 +180,8 @@ export function mergeSnapshots3Way(
   });
 
   const mergedItemsMap = mergeItemsTable({
-    baseItemsById,
-    remoteItemsById,
+    baseItemsById: idx.baseItemsById,
+    remoteItemsById: idx.remoteItemsById,
     workingLocalItems: tables.items,
     survivingOrderIds,
     droppedSplitChildIds,
@@ -182,10 +194,10 @@ export function mergeSnapshots3Way(
 
   dropEmptyLocalShellsPhaseE({
     local,
-    baseShipmentsById,
-    remoteShipmentsById,
-    baseReturnsById,
-    remoteReturnsById,
+    baseShipmentsById: idx.baseShipmentsById,
+    remoteShipmentsById: idx.remoteShipmentsById,
+    baseReturnsById: idx.baseReturnsById,
+    remoteReturnsById: idx.remoteReturnsById,
     mergedShipmentsMap,
     mergedReturnsMap,
     mergedItemsMap,
@@ -203,8 +215,8 @@ export function mergeSnapshots3Way(
   });
 
   const { mergedAttachmentsMap, autoReparentedAttachmentIds } = mergeAttachmentsTable({
-    baseAttachmentsById,
-    remoteAttachmentsById,
+    baseAttachmentsById: idx.baseAttachmentsById,
+    remoteAttachmentsById: idx.remoteAttachmentsById,
     workingLocalAttachments: tables.attachments,
     survivingOrderIds,
     mergedShipmentsMap,
@@ -212,10 +224,8 @@ export function mergeSnapshots3Way(
     mergedItemsMap,
   });
 
-  const mergedMeta = mergeDatabaseMetaPhaseF(remote, local);
-
   const mergedSnapshot: DatabaseSnapshot = {
-    meta: mergedMeta,
+    meta: mergeDatabaseMetaPhaseF(remote, local),
     orders: preserveOrderWithAdditions(remote.orders, mergedOrdersMap, tables.orders, (o) => o.order_id, true),
     items: preserveOrderWithAdditions(remote.items, mergedItemsMap, tables.items, (i) => i.item_id),
     shipments: preserveOrderWithAdditions(remote.shipments, mergedShipmentsMap, tables.shipments, (s) => s.shipment_id),
@@ -234,7 +244,7 @@ export function mergeSnapshots3Way(
     pendingDriveOps: syncMeta.pendingDriveOps,
     mergedOrdersMap,
     mergedAttachmentsMap,
-    remoteAttachmentsById,
+    remoteAttachmentsById: idx.remoteAttachmentsById,
     resurrectedAttachmentIds: tables.resurrectedAttachmentIds,
     autoReparentedAttachmentIds,
   });

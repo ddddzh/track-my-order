@@ -1,3 +1,4 @@
+import { loadImageElementFromObjectUrl } from './attachmentCompression';
 import { decode1dBarcodesFromGrayscale, type GrayscaleBuffer } from './barcode1dDecoder';
 import {
   selectBestShippingBarcode,
@@ -97,15 +98,6 @@ export function scanShippingBarcodeFromImageData(
   return selectBestShippingBarcode(rawCandidates);
 }
 
-function loadImageFromObjectUrl(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Failed to decode image for barcode scan'));
-    img.src = url;
-  });
-}
-
 /**
  * Scans a static image `File` / `Blob` (e.g. a photographed shipping label taped on a box or
  * a label screenshot) for a valid carrier tracking barcode, freeing Canvas & ObjectURL memory
@@ -130,7 +122,7 @@ export async function scanShippingBarcodeFromImageFile(
 
   try {
     objectUrl = URL.createObjectURL(file);
-    img = await loadImageFromObjectUrl(objectUrl);
+    img = await loadImageElementFromObjectUrl(objectUrl);
 
     const nativeHit = await tryNativeBarcodeDetect(img);
     if (nativeHit) return nativeHit;
